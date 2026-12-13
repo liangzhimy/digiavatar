@@ -1,0 +1,25 @@
+{
+  "id": "01_mateo_return_es",
+  "title": "Mateo 傍晚归来接图筒上楼显猫耳（30秒·西班牙语）",
+  "type": "positive",
+  "input": {
+    "durationSec": 30,
+    "dialogueLanguage": "es",
+    "mountedImageCount": 6,
+    "assets": [
+      "Mateo",
+      "Carlos",
+      "黑色建筑图纸筒",
+      "黑色四门轿车",
+      "蓝花楹公寓楼门前与楼梯间",
+      "行李箱"
+    ],
+    "scriptExcerpt": "傍晚蓝花楹公寓楼门前，Mateo下车接过Carlos递来的建筑图纸筒，Carlos告知行李已放进202室。Mateo道谢后接通母亲来电边走边上楼，在转角处察觉头顶异样，摸到发间显露的猫耳。"
+  },
+  "outputPromptFile": "examples/gold_30s_es_dialogue.md",
+  "outputPrompt": "",
+  "expected": {
+    "passed": true,
+    "failedHardChecks": []
+  }
+}

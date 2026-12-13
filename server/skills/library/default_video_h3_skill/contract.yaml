@@ -1,0 +1,72 @@
+id: default_video_h3_skill
+version: "1.0.0"
+category: default
+targetModel: minimax-h3
+readonly: true
+selectable: true
+engineDefaultFor: [minimax-h3]
+
+duration:
+  default: 15
+  min: 4
+  max: 15
+  lastSegmentMin: 4
+  cutWindow: [10, 15]
+
+density:
+  - { maxSec: 6, chars: [300, 650] }
+  - { maxSec: 10, chars: [550, 1050] }
+  - { maxSec: 15, chars: [800, 1500] }
+
+structure:
+  sections: [多模态参考层, 全局设定, 时间戳戏剧分镜, 最终状态锁定]
+  optionalSections: [未采用素材]
+  timeline:
+    format: decimal-seconds
+    mustStartAt: 0
+    mustEndAtDuration: true
+    continuous: true
+    linePattern: "^shot\\d+\\.\\s*\\d+(?:\\.\\d+)?\\s*[-—–~～]\\s*\\d+(?:\\.\\d+)?秒\\s*\\|"
+
+dialogue:
+  syntax: quote
+  sfxSyntax: none
+  language: "${turn.dialogueLanguage}"
+  requireLanguageTag: auto
+  maxSpeechRatio: 0.85
+  speechRate: platform
+  forbidBilingualDuplicate: true
+
+references:
+  requireEveryMountedImageUsed: true
+  forbidUnmountedIndex: true
+
+mustInclude:
+  - { id: no_frown, text: "全员禁止皱眉", section: 全局设定 }
+
+forbid:
+  - platform.render_params
+  - platform.static_image_boilerplate
+  - platform.colon_timecode
+  - platform.duplicate_constraint
+
+continuity:
+  requireOpeningHandoff: true
+  requireEndingState: true
+
+fanout:
+  longSegmentSec: 15
+  batchSizeLong: 2
+  batchSizeShort: 2
+  maxTokens: 8192
+
+repair:
+  maxAttempts: 1
+  hardChecks: [sections, timeline, density, dialogue_language, dialogue_fit, bilingual_duplicate, references, forbid]
+  softChecks: [mustInclude, continuity, duplicate_constraint]
+
+examplesPolicy:
+  - { maxSec: 6, file: gold_06s_none_h3.md }
+  - { maxSec: 15, lang: zh, file: gold_15s_zh_h3.md }
+  - { maxSec: 15, lang: en, file: gold_12s_en_h3.md }
+  - { maxSec: 15, fallback: true, file: gold_15s_zh_h3.md }

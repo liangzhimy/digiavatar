@@ -1,0 +1,29 @@
+{
+  "record_id": "",
+  "project_id": "",
+  "character_id": "",
+  "stage_id": "",
+  "asset_id": "",
+  "version": "",
+  "task": "portrait",
+  "standard_sheet": false,
+  "requires_reference": false,
+  "has_traits": false,
+  "has_result": false,
+  "result_ref": "",
+  "image_reviewed": false,
+  "state": "DRAFT",
+  "allowed_changes": [],
+  "frozen_groups": [],
+  "masters": {},
+  "references": [],
+  "checks": {},
+  "additional_hard_checks": {},
+  "user_approval": {
+    "approved": false,
+    "asset_id": "",
+    "version": "",
+    "evidence": ""
+  },
+  "body_visible": false
+}

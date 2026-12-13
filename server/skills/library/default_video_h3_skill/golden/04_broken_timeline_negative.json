@@ -1,0 +1,26 @@
+{
+  "id": "04_broken_timeline_negative",
+  "title": "反例：缺段落、时间轴断档、字数不足且遗漏参考图的 H3 违规稿",
+  "type": "negative",
+  "input": {
+    "durationSec": 15,
+    "dialogueLanguage": "zh",
+    "mountedImageCount": 3,
+    "assets": [
+      "酒店化妆间",
+      "沈知意",
+      "铂金婚戒"
+    ],
+    "scriptExcerpt": "沈知意在化妆间看手机。"
+  },
+  "outputPrompt": "【多模态参考层】\n- 沈知意 @图片1。\n\n【时间戳戏剧分镜】\n0-5秒：沈知意看手机说：\"有人来了。\"",
+  "expected": {
+    "passed": false,
+    "failedHardChecks": [
+      "sections",
+      "timeline",
+      "density",
+      "references"
+    ]
+  }
+}

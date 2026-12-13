@@ -1,0 +1,22 @@
+{
+  "id": "01_dressing_room_zh",
+  "title": "H3 默认三模块：暴雨夜化妆间收短信警觉转身（15秒·中文）",
+  "type": "positive",
+  "input": {
+    "durationSec": 15,
+    "dialogueLanguage": "zh",
+    "mountedImageCount": 3,
+    "assets": [
+      "酒店化妆间",
+      "沈知意",
+      "铂金婚戒"
+    ],
+    "scriptExcerpt": "暴雨夜化妆间手机亮屏，沈知意扣紧婚戒听见门外脚步声警觉回头。"
+  },
+  "outputPromptFile": "examples/gold_15s_zh_h3.md",
+  "outputPrompt": "",
+  "expected": {
+    "passed": true,
+    "failedHardChecks": []
+  }
+}

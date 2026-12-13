@@ -1,0 +1,28 @@
+{
+  "id": "06_mateo_short_draft_negative",
+  "title": "反例：Mateo 原始不达标短稿（缺主体与关系、字数不足、中文台词、超密对话、多余参考图、重复BGM约束）",
+  "type": "negative",
+  "input": {
+    "durationSec": 15,
+    "dialogueLanguage": "es",
+    "mountedImageCount": 4,
+    "assets": [
+      "Mateo",
+      "Carlos",
+      "公寓楼门前",
+      "行李箱"
+    ],
+    "scriptExcerpt": "Mateo傍晚回到墨西哥城公寓，与Carlos告别后上楼。"
+  },
+  "outputPrompt": "【生成目标】\n傍晚公寓楼门前，Mateo下车拿图筒后接电话上楼，电影质感。\n\n【参考素材职责】\nMateo对应@图片1，采用五官与服装。\nCarlos对应@图片2，采用五官与服装。\n公寓楼门前参考@图片3，采用场景。\n\n【事件脚本】\n0-3秒：中景，Carlos递过图筒说：{Mateo，行李都已经帮你放到202了，你待会儿上去直接开锁就行，我明天早上八点再来接你去工地。} Mateo笑着回复：{太谢谢你了Carlos，今天真的辛苦你跑这一趟，你开车回去路上一定慢点注意安全！}\n3-9秒：近景，Mateo掏出手机接通妈妈电话说：{妈，我刚到公寓楼下，现在就上楼休息。}\n9-15秒：Mateo走到楼梯转角，突然摸到头顶猫耳惊呆了。\n\n【保持一致】\n保持人物和场景稳定，无BGM，不产出任何音乐、BGM或配乐，画面不显示字幕。",
+  "expected": {
+    "passed": false,
+    "failedHardChecks": [
+      "sections",
+      "density",
+      "dialogue_language",
+      "dialogue_fit",
+      "references"
+    ]
+  }
+}

@@ -1,0 +1,650 @@
+import type {
+  AccountMeResponse,
+  AccountProfile,
+  AdminOverviewResponse,
+  AdminRedemptionCode,
+  AvatarStageClipKind,
+  AvatarStageEntity,
+  AvatarStageExportItem,
+  CandidateImage,
+  CharacterRefinePart,
+  CharacterStandardId,
+  PersonaEntity,
+  PersonaProfile,
+  PersonaVisualStyle,
+  PromoConfig,
+  RefineReferenceAttachment,
+  VaultCatalogItem,
+  VaultCatalogResponse,
+  VideoAspectRatio,
+  VideoClipEntity,
+  VideoCreditCosts,
+  VideoReferenceSlot,
+  VideoResolution,
+  VisualStylePresetPublic,
+} from '../types.js';
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers || {}),
+    },
+  });
+  const text = await res.text();
+  let data: any = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = null;
+  }
+  if (!res.ok) {
+    throw new ApiError(data?.error || `请求失败 (${res.status})`, res.status, data?.code);
+  }
+  return data as T;
+}
+
+export const api = {
+  listVisualStyles: () =>
+    requestJson<{ styles: VisualStylePresetPublic[] }>('/api/visual-styles'),
+
+  // ==================== 视频工作台 API ====================
+  listVideoClips: () =>
+    requestJson<{ clips: VideoClipEntity[]; creditCosts: VideoCreditCosts }>(
+      '/api/video/clips'
+    ),
+
+  getVideoClip: (clipId: string) =>
+    requestJson<{ clip: VideoClipEntity; creditCosts: VideoCreditCosts }>(
+      `/api/video/clips/${encodeURIComponent(clipId)}`
+    ),
+
+  createVideoClip: (payload: {
+    title?: string;
+    synopsis?: string;
+    personaIds?: string[];
+    aspectRatio?: VideoAspectRatio;
+    durationSec?: number;
+    resolution?: VideoResolution;
+    visualStyle?: PersonaVisualStyle;
+  }) =>
+    requestJson<{ clip: VideoClipEntity; creditCosts: VideoCreditCosts }>(
+      '/api/video/clips',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  updateVideoClip: (
+    clipId: string,
+    payload: {
+      title?: string;
+      synopsis?: string;
+      aspectRatio?: VideoAspectRatio;
+      durationSec?: number;
+      resolution?: VideoResolution;
+      visualStyle?: PersonaVisualStyle;
+      referenceSlots?: VideoReferenceSlot[];
+      addPersonaIds?: string[];
+      removePersonaId?: string;
+    }
+  ) =>
+    requestJson<{ clip: VideoClipEntity }>(
+      `/api/video/clips/${encodeURIComponent(clipId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  deleteVideoClip: (clipId: string) =>
+    requestJson<{ ok: boolean }>(`/api/video/clips/${encodeURIComponent(clipId)}`, {
+      method: 'DELETE',
+    }),
+
+  uploadVideoReference: (
+    clipId: string,
+    payload: {
+      dataUrl: string;
+      name?: string;
+      roleHint?: string;
+      replaceSlotIndex?: number;
+    }
+  ) =>
+    requestJson<{ clip: VideoClipEntity; imageUrl: string }>(
+      `/api/video/clips/${encodeURIComponent(clipId)}/upload-reference`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  planVideoClip: (
+    clipId: string,
+    payload: { synopsis?: string; instruction?: string }
+  ) =>
+    requestJson<{ clip: VideoClipEntity }>(
+      `/api/video/clips/${encodeURIComponent(clipId)}/plan`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  generateVideoClip: (clipId: string, payload?: { synopsis?: string }) =>
+    requestJson<{
+      clip: VideoClipEntity;
+      creditsCost: number;
+      account?: AccountProfile;
+    }>(`/api/video/clips/${encodeURIComponent(clipId)}/generate`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+
+  commitVideoCandidate: (clipId: string, candidateId: string) =>
+    requestJson<{ clip: VideoClipEntity }>(
+      `/api/video/clips/${encodeURIComponent(clipId)}/commit`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ candidateId }),
+      }
+    ),
+
+  deleteVideoCandidate: (clipId: string, candidateId: string) =>
+    requestJson<{ clip: VideoClipEntity }>(
+      `/api/video/clips/${encodeURIComponent(clipId)}/candidates/${encodeURIComponent(candidateId)}`,
+      { method: 'DELETE' }
+    ),
+
+  continueVideoClip: (
+    clipId: string,
+    payload?: { candidateId?: string; synopsis?: string }
+  ) =>
+    requestJson<{ clip: VideoClipEntity; tailFrameExtracted: boolean }>(
+      `/api/video/clips/${encodeURIComponent(clipId)}/continue`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload || {}),
+      }
+    ),
+
+  // ==================== 真人感数字主播台 API ====================
+  listAvatarStages: () =>
+    requestJson<{ stages: AvatarStageEntity[]; creditCosts: VideoCreditCosts }>(
+      '/api/avatar-stages'
+    ),
+
+  getAvatarStage: (stageId: string) =>
+    requestJson<{ stage: AvatarStageEntity; creditCosts: VideoCreditCosts }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}`
+    ),
+
+  createAvatarStage: (payload: {
+    personaId: string;
+    name?: string;
+    voiceDescriptor?: string;
+    aspectRatio?: VideoAspectRatio;
+    resolution?: VideoResolution;
+    visualStyle?: PersonaVisualStyle;
+  }) =>
+    requestJson<{ stage: AvatarStageEntity; creditCosts: VideoCreditCosts }>(
+      '/api/avatar-stages',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  updateAvatarStage: (
+    stageId: string,
+    payload: {
+      name?: string;
+      voiceDescriptor?: string;
+      aspectRatio?: VideoAspectRatio;
+      resolution?: VideoResolution;
+      visualStyle?: PersonaVisualStyle;
+      defaultSceneId?: string;
+    }
+  ) =>
+    requestJson<{ stage: AvatarStageEntity }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) }
+    ),
+
+  deleteAvatarStage: (stageId: string) =>
+    requestJson<{ ok: boolean }>(`/api/avatar-stages/${encodeURIComponent(stageId)}`, {
+      method: 'DELETE',
+    }),
+
+  addAvatarStageScene: (
+    stageId: string,
+    payload: {
+      name: string;
+      description: string;
+      anchorImageUrl?: string;
+      autoCreateDefaultIdleAndBridge?: boolean;
+    }
+  ) =>
+    requestJson<{ stage: AvatarStageEntity }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/scenes`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  updateAvatarStageScene: (
+    stageId: string,
+    sceneId: string,
+    payload: { name?: string; description?: string; anchorImageUrl?: string }
+  ) =>
+    requestJson<{ stage: AvatarStageEntity }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/scenes/${encodeURIComponent(sceneId)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) }
+    ),
+
+  deleteAvatarStageScene: (stageId: string, sceneId: string) =>
+    requestJson<{ stage: AvatarStageEntity }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/scenes/${encodeURIComponent(sceneId)}`,
+      { method: 'DELETE' }
+    ),
+
+  uploadSceneAnchorImage: (stageId: string, sceneId: string, dataUrl: string) =>
+    requestJson<{ stage: AvatarStageEntity; imageUrl: string }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/scenes/${encodeURIComponent(sceneId)}/upload-anchor`,
+      { method: 'POST', body: JSON.stringify({ dataUrl }) }
+    ),
+
+  generateSceneAnchorImage: (
+    stageId: string,
+    sceneId: string,
+    payload?: { outfitNote?: string }
+  ) =>
+    requestJson<{ stage: AvatarStageEntity }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/scenes/${encodeURIComponent(sceneId)}/generate-anchor`,
+      { method: 'POST', body: JSON.stringify(payload || {}) }
+    ),
+
+  addAvatarStageClip: (
+    stageId: string,
+    payload: {
+      kind: AvatarStageClipKind;
+      title?: string;
+      commandKey?: string;
+      commandLabel?: string;
+      sceneId: string;
+      targetSceneId?: string;
+      durationSec?: number;
+      resolution?: VideoResolution;
+      synopsis?: string;
+      speechScript?: string;
+      extraProductImageUrl?: string;
+      strictFirstLastFrame?: boolean;
+      autoPolishEdges?: boolean;
+    }
+  ) =>
+    requestJson<{ stage: AvatarStageEntity }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/clips`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  updateAvatarStageClip: (
+    stageId: string,
+    clipId: string,
+    payload: Record<string, unknown>
+  ) =>
+    requestJson<{ stage: AvatarStageEntity }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/clips/${encodeURIComponent(clipId)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) }
+    ),
+
+  deleteAvatarStageClip: (stageId: string, clipId: string) =>
+    requestJson<{ stage: AvatarStageEntity }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/clips/${encodeURIComponent(clipId)}`,
+      { method: 'DELETE' }
+    ),
+
+  uploadStageClipProduct: (stageId: string, clipId: string, dataUrl: string) =>
+    requestJson<{ stage: AvatarStageEntity; imageUrl: string }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/clips/${encodeURIComponent(clipId)}/upload-product`,
+      { method: 'POST', body: JSON.stringify({ dataUrl }) }
+    ),
+
+  planAvatarStageClip: (
+    stageId: string,
+    clipId: string,
+    payload?: { instruction?: string }
+  ) =>
+    requestJson<{ stage: AvatarStageEntity }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/clips/${encodeURIComponent(clipId)}/plan`,
+      { method: 'POST', body: JSON.stringify(payload || {}) }
+    ),
+
+  generateAvatarStageClip: (stageId: string, clipId: string) =>
+    requestJson<{
+      stage: AvatarStageEntity;
+      creditsCost: number;
+      account?: AccountProfile;
+    }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/clips/${encodeURIComponent(clipId)}/generate`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+
+  demoPreviewStageClip: (stageId: string, clipId: string) =>
+    requestJson<{ stage: AvatarStageEntity }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/clips/${encodeURIComponent(clipId)}/demo-preview`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+
+  demoPackAvatarStage: (stageId: string) =>
+    requestJson<{ stage: AvatarStageEntity }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/demo-pack`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+
+  sendAvatarStageCommand: (
+    stageId: string,
+    payload: {
+      currentSceneId?: string;
+      commandKey?: string;
+      clipId?: string;
+      targetSceneId?: string;
+      switchMode?: 'beat' | 'instant';
+      source?: string;
+    }
+  ) =>
+    requestJson<{
+      ok: boolean;
+      event: { id: string; createdAt: string };
+      plan: {
+        stepClipIds: string[];
+        stepLabels: string[];
+        finalSceneId: string;
+        usedBridgeCount: number;
+        missingBridge: boolean;
+        reason?: string;
+      };
+    }>(`/api/avatar-stages/${encodeURIComponent(stageId)}/command`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  exportAvatarStageSequence: (
+    stageId: string,
+    payload: {
+      clipIds: string[];
+      title?: string;
+      transitionMode?: 'direct' | 'micro-blend';
+      autoInsertBridges?: boolean;
+    }
+  ) =>
+    requestJson<{ stage: AvatarStageEntity; exportItem: AvatarStageExportItem }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/export`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  listPersonas: () => requestJson<{ personas: PersonaEntity[] }>('/api/personas'),
+  getPersona: (id: string) =>
+    requestJson<{ persona: PersonaEntity }>(`/api/personas/${encodeURIComponent(id)}`),
+
+  expandPersonaBrief: (brief: string, visualStyle?: PersonaVisualStyle) =>
+    requestJson<{
+      draft: {
+        name: string;
+        tagline: string;
+        roleBadge: string;
+        profile: PersonaProfile;
+      };
+    }>('/api/personas/expand-brief', {
+      method: 'POST',
+      body: JSON.stringify({ brief, visualStyle }),
+    }),
+
+  createPersona: (payload: {
+    name: string;
+    tagline?: string;
+    roleBadge?: string;
+    profile?: Partial<PersonaProfile>;
+    initialImageUrl?: string;
+    defaultStandard?: CharacterStandardId;
+  }) =>
+    requestJson<{ persona: PersonaEntity }>('/api/personas', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updatePersona: (
+    personaId: string,
+    payload: {
+      name?: string;
+      tagline?: string;
+      roleBadge?: string;
+      profile?: Partial<PersonaProfile>;
+    }
+  ) =>
+    requestJson<{ persona: PersonaEntity }>(
+      `/api/personas/${encodeURIComponent(personaId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  createVariant: (
+    personaId: string,
+    payload: {
+      variantLabel: string;
+      contextNote?: string;
+      isFaceLockMaster?: boolean;
+    }
+  ) =>
+    requestJson<{ persona: PersonaEntity }>(
+      `/api/personas/${encodeURIComponent(personaId)}/variants`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  chatRefine: (
+    personaId: string,
+    variantId: string,
+    payload: {
+      message: string;
+      attachments?: RefineReferenceAttachment[];
+      baseCandidateImageUrl?: string;
+      batchCount?: 1 | 2 | 4;
+      discardSelfBase?: boolean;
+    }
+  ) =>
+    requestJson<{
+      persona: PersonaEntity;
+      account?: AccountProfile;
+      executedCandidates?: CandidateImage[];
+    }>(
+      `/api/personas/${encodeURIComponent(personaId)}/variants/${encodeURIComponent(variantId)}/chat`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  generateVariant: (
+    personaId: string,
+    variantId: string,
+    payload?: { batchCount?: 1 | 2 | 4; forceRefreshPrompt?: boolean }
+  ) =>
+    requestJson<{
+      persona: PersonaEntity;
+      account?: AccountProfile;
+      candidates: CandidateImage[];
+    }>(
+      `/api/personas/${encodeURIComponent(personaId)}/variants/${encodeURIComponent(variantId)}/generate`,
+      { method: 'POST', body: JSON.stringify(payload || {}) }
+    ),
+
+  applyQaFix: (personaId: string, variantId: string, candidateId: string) =>
+    requestJson<{
+      persona: PersonaEntity;
+      account?: AccountProfile;
+      executedCandidates?: CandidateImage[];
+    }>(
+      `/api/personas/${encodeURIComponent(personaId)}/variants/${encodeURIComponent(variantId)}/qa-fix`,
+      { method: 'POST', body: JSON.stringify({ candidateId }) }
+    ),
+
+  commitCandidate: (personaId: string, variantId: string, candidateId: string) =>
+    requestJson<{ persona: PersonaEntity }>(
+      `/api/personas/${encodeURIComponent(personaId)}/variants/${encodeURIComponent(variantId)}/commit`,
+      { method: 'POST', body: JSON.stringify({ candidateId }) }
+    ),
+
+  uploadVariantImage: (personaId: string, variantId: string, dataUrl: string) =>
+    requestJson<{ persona: PersonaEntity }>(
+      `/api/personas/${encodeURIComponent(personaId)}/variants/${encodeURIComponent(variantId)}/upload`,
+      { method: 'POST', body: JSON.stringify({ dataUrl }) }
+    ),
+
+  deleteCandidate: (personaId: string, variantId: string, candId: string) =>
+    requestJson<{ persona: PersonaEntity }>(
+      `/api/personas/${encodeURIComponent(personaId)}/variants/${encodeURIComponent(variantId)}/candidates/${encodeURIComponent(candId)}`,
+      { method: 'DELETE' }
+    ),
+
+  getVaultCatalog: (params?: {
+    part?: CharacterRefinePart | 'all';
+    scope?: 'community' | 'mine';
+    subCategory?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.part) qs.set('part', params.part);
+    if (params?.scope) qs.set('scope', params.scope);
+    if (params?.subCategory) qs.set('subCategory', params.subCategory);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.offset) qs.set('offset', String(params.offset));
+    return requestJson<VaultCatalogResponse>(`/api/vault/catalog?${qs.toString()}`);
+  },
+
+  uploadCommunityAsset: (payload: {
+    part: CharacterRefinePart;
+    title: string;
+    categoryLabel: string;
+    visibility: 'private' | 'public';
+    dataUrl: string;
+    agreedCopyright: boolean;
+  }) =>
+    requestJson<{ item: VaultCatalogItem }>('/api/vault/uploads', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteCommunityAsset: (assetId: string) =>
+    requestJson<{ ok: boolean }>(`/api/vault/uploads/${encodeURIComponent(assetId)}`, {
+      method: 'DELETE',
+    }),
+
+  reportCopyright: (payload: {
+    itemId: string;
+    itemTitle: string;
+    itemThumbUrl?: string;
+    contact: string;
+    reason: string;
+  }) =>
+    requestJson<{ message: string }>('/api/copyright/report', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getAccountMe: () => requestJson<AccountMeResponse>('/api/account/me'),
+
+  authAccount: (payload: {
+    mode: 'login' | 'register';
+    username: string;
+    password: string;
+    displayName?: string;
+    agreedCopyright?: boolean;
+  }) =>
+    requestJson<{ user: AccountProfile }>('/api/account/auth', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  logoutAccount: () =>
+    requestJson<{ ok: boolean; user: AccountProfile }>('/api/account/logout', {
+      method: 'POST',
+    }),
+
+  redeemCode: (code: string) =>
+    requestJson<{
+      user: AccountProfile;
+      redeemed: {
+        code: string;
+        planName: string;
+        daysGrant: number;
+        creditsGrant: number;
+      };
+    }>('/api/billing/redeem', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
+
+  // ==================== 独立发卡与合规后台 API ====================
+  adminLogin: (password: string) =>
+    requestJson<{ ok: boolean; token: string }>('/api/admin/login', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
+
+  adminLogout: () =>
+    requestJson<{ ok: boolean }>('/api/admin/logout', {
+      method: 'POST',
+    }),
+
+  adminOverview: (params?: { status?: string; batch?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (params?.batch) qs.set('batch', params.batch);
+    return requestJson<AdminOverviewResponse>(`/api/admin/overview?${qs.toString()}`);
+  },
+
+  adminGenerateCodes: (payload: {
+    skuId: string;
+    count: number;
+    batchTag?: string;
+    validDays?: number;
+  }) =>
+    requestJson<{
+      created: AdminRedemptionCode[];
+      metrics: AdminOverviewResponse['metrics'];
+    }>('/api/admin/codes/generate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminRevokeCode: (code: string) =>
+    requestJson<{ ok: boolean }>(`/api/admin/codes/${encodeURIComponent(code)}/revoke`, {
+      method: 'POST',
+    }),
+
+  adminUpdateConfig: (payload: {
+    promo?: Partial<PromoConfig>;
+    compliance?: { strictPublicFaceMode?: boolean; hiddenCatalogItemIds?: string[] };
+  }) =>
+    requestJson<{ promo: PromoConfig; compliance: { strictPublicFaceMode: boolean; hiddenCatalogItemIds: string[] } }>(
+      '/api/admin/config',
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  adminResolveReport: (reportId: string, action: 'take_down' | 'dismiss', note?: string) =>
+    requestJson<{ ok?: boolean }>(`/api/admin/copyright/${encodeURIComponent(reportId)}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify({ action, note }),
+    }),
+};

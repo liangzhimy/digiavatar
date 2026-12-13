@@ -1,0 +1,24 @@
+{
+  "id": "04_boardroom_clash_en",
+  "title": "曼哈顿高层会议室并购对峙（30秒·英语）",
+  "type": "positive",
+  "input": {
+    "durationSec": 30,
+    "dialogueLanguage": "en",
+    "mountedImageCount": 5,
+    "assets": [
+      "Claire",
+      "Marcus",
+      "蓝色审计文件夹",
+      "黑色钢笔与并购合约",
+      "高层玻璃会议室"
+    ],
+    "scriptExcerpt": "Claire带蓝色审计文件夹推门打断Marcus并购签字，亮出红章页逼迫对峙。"
+  },
+  "outputPromptFile": "examples/gold_30s_en_dialogue.md",
+  "outputPrompt": "",
+  "expected": {
+    "passed": true,
+    "failedHardChecks": []
+  }
+}

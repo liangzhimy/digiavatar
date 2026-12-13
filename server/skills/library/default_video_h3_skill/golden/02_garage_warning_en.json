@@ -1,0 +1,22 @@
+{
+  "id": "02_garage_warning_en",
+  "title": "H3 默认三模块：地下车库紧握钥匙冷静警告（12秒·英语）",
+  "type": "positive",
+  "input": {
+    "durationSec": 12,
+    "dialogueLanguage": "en",
+    "mountedImageCount": 3,
+    "assets": [
+      "地下车库",
+      "Elena",
+      "金属钥匙"
+    ],
+    "scriptExcerpt": "地下车库内Elena察觉脚步声紧握钥匙，用英语出声喝止。"
+  },
+  "outputPromptFile": "examples/gold_12s_en_h3.md",
+  "outputPrompt": "",
+  "expected": {
+    "passed": true,
+    "failedHardChecks": []
+  }
+}

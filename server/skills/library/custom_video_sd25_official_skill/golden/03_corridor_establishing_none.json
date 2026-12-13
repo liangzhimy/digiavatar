@@ -1,0 +1,18 @@
+{
+  "id": "03_corridor_establishing_none",
+  "title": "蓝花楹公寓二层傍晚走廊建立空镜（8秒·无对白）",
+  "type": "positive",
+  "input": {
+    "durationSec": 8,
+    "dialogueLanguage": "es",
+    "mountedImageCount": 1,
+    "assets": ["蓝花楹公寓二层走廊"],
+    "scriptExcerpt": "傍晚公寓二层走廊空镜，缓慢推进扫过左右201与202房门，定格在尽头半掩储物间门缝。"
+  },
+  "outputPromptFile": "examples/gold_08s_none_establishing.md",
+  "outputPrompt": "",
+  "expected": {
+    "passed": true,
+    "failedHardChecks": []
+  }
+}

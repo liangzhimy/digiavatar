@@ -1,0 +1,20 @@
+{
+  "id": "03_rooftop_rain_none",
+  "title": "H3 默认三模块：暴雨夜天台空镜建立（6秒·无对白）",
+  "type": "positive",
+  "input": {
+    "durationSec": 6,
+    "dialogueLanguage": "none",
+    "mountedImageCount": 1,
+    "assets": [
+      "暴雨夜天台"
+    ],
+    "scriptExcerpt": "暴雨夜城市天台空镜，镜头推进定格于铁丝护栏。"
+  },
+  "outputPromptFile": "examples/gold_06s_none_h3.md",
+  "outputPrompt": "",
+  "expected": {
+    "passed": true,
+    "failedHardChecks": []
+  }
+}

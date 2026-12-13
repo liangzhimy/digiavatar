@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="museaBg" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22201D"/>
+      <stop offset="100%" stop-color="#11100E"/>
+    </linearGradient>
+    <linearGradient id="museaGold" x1="16" y1="12" x2="50" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF2C4"/>
+      <stop offset="50%" stop-color="#F2CC74"/>
+      <stop offset="100%" stop-color="#D9A546"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#museaBg)"/>
+  <circle cx="30" cy="25" r="9.5" fill="url(#museaGold)"/>
+  <path d="M16 49.5C16 40.9 22.3 35.5 30 35.5C37.7 35.5 44 40.9 44 49.5" stroke="url(#museaGold)" stroke-width="5.2" stroke-linecap="round"/>
+  <path d="M46.5 13L48.1 17.4L52.5 19L48.1 20.6L46.5 25L44.9 20.6L40.5 19L44.9 17.4L46.5 13Z" fill="#FFF3C8"/>
+</svg>

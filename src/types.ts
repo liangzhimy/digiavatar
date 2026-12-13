@@ -1,0 +1,401 @@
+export type AspectRatio = '16:9' | '3:4' | '4:3' | '9:16' | '1:1';
+export type CharacterStandardId =
+  | 'model-gray-9head'
+  | 'tt-face-master'
+  | 'classic-white-8head';
+export type CharacterRefinePart = 'face' | 'hair' | 'eyes' | 'outfit';
+export type PersonaGender = 'female' | 'male' | 'nonbinary' | 'unspecified';
+export type VisualStyleCategory = 'realistic' | 'cg' | 'comic';
+export type VideoResolution = '480p' | '720p' | '1080p';
+export type VideoAspectRatio = '9:16' | '16:9' | '1:1' | '3:4' | '4:3';
+export type VideoReferenceSource =
+  | 'persona_face'
+  | 'persona_turnaround'
+  | 'persona_candidate'
+  | 'tail_frame'
+  | 'upload';
+
+export interface VideoReferenceSlot {
+  id: string;
+  name: string;
+  imageUrl: string;
+  source: VideoReferenceSource;
+  personaId?: string;
+  personaName?: string;
+  roleHint?: string;
+}
+
+export interface VideoStoryBeat {
+  shotIndex: number;
+  timeRange: string;
+  shotType: string;
+  visualSummary: string;
+  dialogue?: string;
+}
+
+export interface VideoCandidate {
+  id: string;
+  videoUrl: string;
+  coverImageUrl?: string;
+  storyBeats: VideoStoryBeat[];
+  durationSec: number;
+  aspectRatio: VideoAspectRatio;
+  resolution: VideoResolution;
+  createdAt: string;
+}
+
+export interface VideoDirectorMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  createdAt: string;
+}
+
+export interface VideoClipEntity {
+  id: string;
+  title: string;
+  synopsis: string;
+  primaryPersonaId?: string;
+  referencedPersonaIds: string[];
+  visualStyle?: PersonaVisualStyle;
+  aspectRatio: VideoAspectRatio;
+  durationSec: number;
+  resolution: VideoResolution;
+  referenceSlots: VideoReferenceSlot[];
+  storyBeats: VideoStoryBeat[];
+  directorSummary: string;
+  hasPlannedScript: boolean;
+  continueFromClipId?: string;
+  continueFromFrameUrl?: string;
+  committedCandidateId?: string;
+  committedVideoUrl?: string;
+  generationStatus: 'idle' | 'planning' | 'generating' | 'ready' | 'error';
+  generationProgressStage?: string;
+  generationError?: string;
+  directorMessages: VideoDirectorMessage[];
+  candidates: VideoCandidate[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type VideoCreditCosts = Record<VideoResolution, number>;
+
+export type AvatarStageClipKind =
+  | 'idle_loop'
+  | 'action_clip'
+  | 'scene_transition'
+  | 'talking_script';
+
+export interface AvatarStageSeamReport {
+  seamScore: number;
+  startMatchScore: number;
+  endMatchScore: number;
+  loopSelfMatchScore: number;
+  grade: 'seamless' | 'good' | 'noticeable';
+  note: string;
+  checkedAt: string;
+}
+
+export interface AvatarStageScene {
+  id: string;
+  name: string;
+  description: string;
+  anchorImageUrl?: string;
+  anchorStatus: 'idle' | 'generating' | 'ready' | 'error';
+  anchorError?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AvatarStageClip {
+  id: string;
+  kind: AvatarStageClipKind;
+  title: string;
+  commandKey: string;
+  commandLabel: string;
+  sceneId: string;
+  targetSceneId?: string;
+  durationSec: number;
+  resolution: VideoResolution;
+  synopsis: string;
+  speechScript?: string;
+  extraProductImageUrl?: string;
+  strictFirstLastFrame: boolean;
+  autoPolishEdges: boolean;
+  storyBeats: VideoStoryBeat[];
+  directorSummary: string;
+  hasPlannedScript: boolean;
+  videoUrl?: string;
+  coverImageUrl?: string;
+  seamReport?: AvatarStageSeamReport;
+  generationStatus: 'idle' | 'planning' | 'generating' | 'ready' | 'error';
+  generationProgressStage?: string;
+  generationError?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AvatarStageExportItem {
+  id: string;
+  title: string;
+  clipIds: string[];
+  videoUrl: string;
+  durationSec: number;
+  transitionMode: 'direct' | 'micro-blend';
+  createdAt: string;
+}
+
+export interface AvatarStageEntity {
+  id: string;
+  name: string;
+  personaId: string;
+  personaName: string;
+  voiceDescriptor: string;
+  aspectRatio: VideoAspectRatio;
+  resolution: VideoResolution;
+  visualStyle?: PersonaVisualStyle;
+  defaultSceneId: string;
+  scenes: AvatarStageScene[];
+  clips: AvatarStageClip[];
+  exports: AvatarStageExportItem[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PersonaVisualStyle {
+  category: VisualStyleCategory;
+  presetId: string;
+}
+
+export interface VisualStylePresetPublic {
+  id: string;
+  category: VisualStyleCategory;
+  name: string;
+  shortLabel: string;
+  tagline: string;
+  order: number;
+  isDefault?: boolean;
+}
+
+export interface PersonaProfile {
+  archetype: string;
+  gender: PersonaGender;
+  ageAndIdentity: string;
+  countryAndEthnicity: string;
+  backgroundAndOrigin: string;
+  personalityAndTension: string;
+  temperamentAndAppeal: string;
+  facialAndBodyAnchor: string;
+  hairstyleSummary: string[];
+  outfitSummary: string[];
+  colorPaletteNotes?: string;
+  visualStyle?: PersonaVisualStyle;
+  tags: string[];
+}
+
+export interface VisionQaIssue {
+  category: string;
+  severity: 'high' | 'medium' | 'low';
+  description: string;
+  fixHint: string;
+}
+
+export interface VisionQaReview {
+  status: 'pending' | 'pass' | 'warning' | 'error';
+  summary: string;
+  issues: VisionQaIssue[];
+  hasAutoFix?: boolean;
+  checkedAt: string;
+}
+
+export interface CandidateImage {
+  id: string;
+  imageUrl: string;
+  aspectRatio: AspectRatio;
+  qaReview?: VisionQaReview;
+  createdAt: string;
+}
+
+export interface PersonaVariant {
+  id: string;
+  personaId: string;
+  name: string;
+  variantLabel: string;
+  isFaceLockMaster: boolean;
+  characterStandard: CharacterStandardId;
+  aspectRatio: AspectRatio;
+  viewSpec: string;
+  committedImageUrl?: string;
+  committedCandidateId?: string;
+  candidates: CandidateImage[];
+  generationStatus: 'idle' | 'generating' | 'ready' | 'error';
+  generationError?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RefineReferenceAttachment {
+  id: string;
+  name: string;
+  imageUrl: string;
+  source: 'yolioku' | 'upload' | 'face_lock' | 'self_base' | 'candidate';
+  partHint?: CharacterRefinePart;
+}
+
+export interface PersonaEntity {
+  id: string;
+  name: string;
+  tagline: string;
+  roleBadge: string;
+  coverImageUrl?: string;
+  faceLockVariantId?: string;
+  profile: PersonaProfile;
+  variants: PersonaVariant[];
+  starred?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VaultCatalogItem {
+  id: string;
+  part: CharacterRefinePart;
+  title: string;
+  categoryLabel: string;
+  tags: string[];
+  thumbUrl?: string;
+  fullImageUrl?: string;
+  uploaderName?: string;
+  uploadedAtLabel?: string;
+  usageCount?: number;
+  originBadge?: '用户分享' | '我的上传';
+  visibility?: 'public' | 'private';
+  isOwner?: boolean;
+}
+
+export interface VaultCatalogResponse {
+  items: VaultCatalogItem[];
+  totalMatched: number;
+  counts: {
+    all: number;
+    face: number;
+    hair: number;
+    eyes: number;
+    outfit: number;
+  };
+  totalLibraryCount: number;
+  subCategories?: Array<{ label: string; count: number }>;
+  strictPublicFaceMode?: boolean;
+}
+
+export type MembershipTier = 'free' | 'pro' | 'studio';
+
+export interface AccountProfile {
+  id: string;
+  username: string;
+  displayName: string;
+  tier: MembershipTier;
+  expiresAt: string | null;
+  creditsRemaining: number;
+  totalCreditsUsed: number;
+  usedFirstMonthPromo: boolean;
+  agreedCopyrightAt: string | null;
+}
+
+export interface BillingSkuSpec {
+  id: string;
+  name: string;
+  shortLabel: string;
+  tierGrant: MembershipTier | null;
+  daysGrant: number;
+  creditsGrant: number;
+  originalPriceCny: number;
+  salePriceCny: number;
+  isFirstMonthPromo: boolean;
+  highlight?: string;
+  features: string[];
+}
+
+export interface PromoConfig {
+  firstMonthPromoEnabled: boolean;
+  discountRate: number;
+  bannerTitle: string;
+  bannerSubtitle: string;
+  purchaseGuideText: string;
+}
+
+export interface LedgerSummaryEntry {
+  id: string;
+  type: 'grant' | 'redeem' | 'consume' | 'refund';
+  creditsDelta: number;
+  balanceAfter: number;
+  note: string;
+  createdAt: string;
+}
+
+export interface AccountMeResponse {
+  user: AccountProfile;
+  promo: PromoConfig;
+  plans: BillingSkuSpec[];
+  recentLedger: LedgerSummaryEntry[];
+}
+
+export interface AdminRedemptionCode {
+  code: string;
+  skuId: string;
+  planName: string;
+  tierGrant: MembershipTier | null;
+  daysGrant: number;
+  creditsGrant: number;
+  faceValueCny: number;
+  isFirstMonthPromo: boolean;
+  batchTag: string;
+  status: 'unused' | 'redeemed' | 'revoked';
+  createdAt: string;
+  expiresAt?: string;
+  redeemedByName?: string;
+  redeemedAt?: string;
+}
+
+export interface AdminCopyrightReport {
+  id: string;
+  itemId: string;
+  itemTitle: string;
+  itemThumbUrl?: string;
+  reporterName: string;
+  contact: string;
+  reason: string;
+  status: 'open' | 'taken_down' | 'dismissed';
+  createdAt: string;
+  resolvedAt?: string;
+  resolutionNote?: string;
+}
+
+export interface AdminOverviewResponse {
+  metrics: {
+    userCount: number;
+    paidMemberCount: number;
+    totalCodes: number;
+    redeemedCount: number;
+    unusedCount: number;
+    totalRevenueCny: number;
+    totalGenerations: number;
+    unitImageCostCny: number;
+    unitAllInCostCny: number;
+    estimatedImageOnlyCostCny: number;
+    estimatedAllInCostCny: number;
+    grossProfitCny: number;
+    grossMarginPct: number;
+    openCopyrightReports: number;
+    hiddenItemCount: number;
+    userUploadCount: number;
+  };
+  promo: PromoConfig;
+  compliance: {
+    strictPublicFaceMode: boolean;
+    hiddenCatalogItemIds: string[];
+  };
+  skus: BillingSkuSpec[];
+  codes: AdminRedemptionCode[];
+  users: AccountProfile[];
+  copyrightReports: AdminCopyrightReport[];
+}

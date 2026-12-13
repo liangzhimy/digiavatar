@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.env
+current_tunnel_url.txt
+data/media/
+data/yolioku/media/
+data/yolioku/raw-sources/
+data/store.json
+data/store.json.bak
+data/billing.json
+data/billing.json.bak
+.DS_Store

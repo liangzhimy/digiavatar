@@ -1,0 +1,39 @@
+{
+  "record_id": "",
+  "project_id": "",
+  "character_id": "",
+  "stage_id": "",
+  "asset_id": "",
+  "version": "",
+  "task": "display",
+  "state": "DRAFT",
+  "view": "front",
+  "display_spec": {
+    "aspect_ratio": "3:4",
+    "headless": true,
+    "shoes": true,
+    "override_evidence": ""
+  },
+  "has_traits": false,
+  "has_result": false,
+  "result_ref": "",
+  "image_reviewed": false,
+  "allowed_changes": [],
+  "frozen_groups": [],
+  "masters": {},
+  "references": [],
+  "checks": {},
+  "additional_hard_checks": {},
+  "character_qa": {
+    "passed": false,
+    "result_ref": "",
+    "evidence": ""
+  },
+  "approval": {
+    "approved": false,
+    "asset_id": "",
+    "version": "",
+    "result_ref": "",
+    "evidence": ""
+  }
+}

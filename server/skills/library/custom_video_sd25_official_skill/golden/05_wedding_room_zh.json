@@ -1,0 +1,23 @@
+{
+  "id": "05_wedding_room_zh",
+  "title": "酒店新娘化妆间退婚交锋（30秒·中文）",
+  "type": "positive",
+  "input": {
+    "durationSec": 30,
+    "dialogueLanguage": "zh",
+    "mountedImageCount": 4,
+    "assets": [
+      "沈知意",
+      "周砚",
+      "铂金婚戒",
+      "新娘化妆间"
+    ],
+    "scriptExcerpt": "沈知意取下铂金婚戒放上梳妆台，正面告知推门而入的周砚取消婚礼。"
+  },
+  "outputPromptFile": "examples/gold_30s_zh_dialogue.md",
+  "outputPrompt": "",
+  "expected": {
+    "passed": true,
+    "failedHardChecks": []
+  }
+}

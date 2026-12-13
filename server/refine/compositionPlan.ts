@@ -1,0 +1,295 @@
+import type {
+  CharacterRefinePart,
+  PersonaEntity,
+  PersonaVariant,
+  RefineReferenceAttachment,
+} from '../types.js';
+import { isFaceLockVariant } from '../skills/characterStandard.js';
+
+export type RefineSlotRole =
+  | 'face_lock_master'
+  | 'self_base'
+  | 'blend_face_a'
+  | 'blend_face_b'
+  | 'external_outfit'
+  | 'external_hair'
+  | 'external_face'
+  | 'external_general';
+
+export interface PlannedRefSlot {
+  index: number;
+  name: string;
+  imageUrl: string;
+  role: RefineSlotRole;
+  cropRightFace: boolean;
+  descriptionForLlm: string;
+}
+
+export interface CompositionPlanResult {
+  slots: PlannedRefSlot[];
+  refSlotDescriptions: string[];
+  genRefUrls: string[];
+  cropRightFaceUrls: Set<string>;
+  hasFaceLockSlot: boolean;
+  hasSelfBaseSlot: boolean;
+  isFullOutfitSwap: boolean;
+  isHairSwap: boolean;
+  isFaceBlend: boolean;
+  inputFidelity: 'high' | 'low';
+}
+
+const DISCARD_SELF_BASE_RE =
+  /完全重做|抛弃原图|不要参考原图|不参考原图|从零重新生成|从零生成|重头生成|彻底推翻|\b(?:discard\s+original|start\s+from\s+scratch)\b/i;
+
+const FULL_OUTFIT_SWAP_RE =
+  /(?:上下装|全套|整套|全身|这套|该套)?(?:服饰|服装|穿搭|衣服|礼服|西装|婚服|连衣裙|长裙|套装|旗袍|汉服|古装|睡衣|制服)[^。；;\n]{0,12}(?:替换|更换|换成|改为|改成|换为|参考)|(?:替换|更换|换上|换成|换一套|换一身|换套|换件)[^。；;\n]{0,12}(?:服饰|服装|穿搭|衣服|礼服|西装|婚服|连衣裙|外套|套装)|(?:^|[，,。；;\s])(?:换装|换服装|换衣服|换穿搭)(?:$|[，,。；;\s])|\b(?:swap|replace|change)\s+(?:the\s+|her\s+|his\s+)?(?:outfit|costume|clothes|dress|suit)\b/i;
+
+const KEEP_OUTFIT_RE =
+  /(?:衣服|服装|服饰|穿搭)(?:不要?变|别变|不变|别换|保持不变|保持原样)|(?:只|仅)(?:换|改)(?:一下|一个)?(?:发型|头发|发色|刘海|眼睛|眼神|脸型|脸|头)/i;
+
+const HAIR_SWAP_RE =
+  /(?:发型|头发|刘海|发色)[^。；;\n]{0,10}(?:替换|更换|换成|改为|改成|换为|参考)|(?:换|改)[^。；;\n]{0,10}(?:发型|头发|短发|长发|卷发|直发|盘发|马尾|背头|碎盖|狼尾)|\b(?:change|swap|replace)\s+(?:her\s+|his\s+|the\s+)?(?:hair|hairstyle)\b/i;
+
+const FACE_BLEND_RE =
+  /融脸|双脸融合|两张脸融合|面部融合|脸部融合|融合这两张脸|融合参考图|\b(?:face\s*blend|blend\s+faces?|merge\s+faces?|dual[\s-]face)\b/i;
+
+const FACE_SWAP_RE =
+  /(?:换脸|换头|替换脸|替换头|换张脸|换个头|换掉脸|脸型|五官|骨相|头部)[^。；;\n]{0,16}(?:替换|更换|参考|改为|换成|造型)|^(?:换脸|换头)[：:\s]/i;
+
+function inferRoleFromAttachment(
+  att: RefineReferenceAttachment
+): RefineSlotRole {
+  if (att.source === 'face_lock') return 'face_lock_master';
+  if (att.source === 'self_base') return 'self_base';
+  const part: CharacterRefinePart | undefined = att.partHint;
+  if (part === 'outfit') return 'external_outfit';
+  if (part === 'hair') return 'external_hair';
+  if (part === 'face' || part === 'eyes') return 'external_face';
+
+  const n = (att.name || '').toLowerCase();
+  if (/发型|盘发|马尾|卷发|短发|长发|刘海|hair/i.test(n)) return 'external_hair';
+  if (/穿搭|礼服|服装|衣服|西装|裙|外套|套装|outfit|dress|suit/i.test(n)) {
+    return 'external_outfit';
+  }
+  if (/肖像|大头|锁脸|脸|五官|portrait|face/i.test(n)) return 'external_face';
+  return 'external_general';
+}
+
+export function resolveFaceLockImageForPersona(
+  persona: PersonaEntity
+): { imageUrl: string; isPortraitMaster: boolean } | null {
+  const faceVar =
+    persona.variants.find((v) => v.id === persona.faceLockVariantId) ||
+    persona.variants.find((v) => isFaceLockVariant(v));
+  const faceImg =
+    faceVar?.committedImageUrl || faceVar?.candidates[0]?.imageUrl;
+  if (faceImg) {
+    return {
+      imageUrl: faceImg,
+      isPortraitMaster: faceVar?.aspectRatio === '3:4',
+    };
+  }
+  return null;
+}
+
+/**
+ * 人物精修多参考图正交槽位编排器：
+ * - 生成/修改 16:9 造型时，若人设已有 3:4 锁脸母版且本轮非显式换脸，自动置于 <Picture 1> 锁死五官；
+ * - 整套换装时自动丢弃旧三视图底图（保留 3:4 锁脸母版 + 外部服装图），根治旧衣服残留；
+ * - 单纯换发型/局部微调时保留当前造型底图，防止衣服走样。
+ */
+export function buildCompositionPlan(params: {
+  persona: PersonaEntity;
+  variant: PersonaVariant;
+  directorInstruction: string;
+  attachments?: RefineReferenceAttachment[];
+  baseCandidateImageUrl?: string;
+  discardSelfBase?: boolean;
+}): CompositionPlanResult {
+  const text = (params.directorInstruction || '').trim();
+  const isFaceVar = isFaceLockVariant(params.variant);
+  const incoming = params.attachments || [];
+
+  const hasExplicitDiscard =
+    Boolean(params.discardSelfBase) || DISCARD_SELF_BASE_RE.test(text);
+
+  const externalAttachments = incoming.filter(
+    (a) => a.source !== 'face_lock' && a.source !== 'self_base'
+  );
+  const categorizedExternals = externalAttachments.map((att) => ({
+    att,
+    role: inferRoleFromAttachment(att),
+  }));
+
+  const hasExternalOutfit = categorizedExternals.some(
+    (x) => x.role === 'external_outfit'
+  );
+  const hasExternalHair = categorizedExternals.some(
+    (x) => x.role === 'external_hair'
+  );
+  const hasExternalFace = categorizedExternals.some(
+    (x) => x.role === 'external_face'
+  );
+
+  const keepOutfit = KEEP_OUTFIT_RE.test(text);
+  const isFaceBlend = FACE_BLEND_RE.test(text);
+  const isFullOutfitSwap =
+    !isFaceVar &&
+    !isFaceBlend &&
+    !keepOutfit &&
+    (hasExternalOutfit || FULL_OUTFIT_SWAP_RE.test(text));
+  const isHairSwap = !isFaceBlend && (hasExternalHair || HAIR_SWAP_RE.test(text));
+  const isFaceSwap = !isFaceBlend && hasExternalFace && FACE_SWAP_RE.test(text);
+
+  const slots: PlannedRefSlot[] = [];
+  const seenUrls = new Set<string>();
+  const cropRightFaceUrls = new Set<string>();
+
+  const pushSlot = (
+    item: Omit<PlannedRefSlot, 'index'>
+  ) => {
+    const cleanUrl = (item.imageUrl || '').trim();
+    if (!cleanUrl || seenUrls.has(cleanUrl)) return;
+    seenUrls.add(cleanUrl);
+    const index = slots.length + 1;
+    if (item.cropRightFace) {
+      cropRightFaceUrls.add(cleanUrl);
+    }
+    slots.push({
+      ...item,
+      index,
+      descriptionForLlm: item.descriptionForLlm.replace(/\{IDX\}/g, String(index)),
+    });
+  };
+
+  // ==================== 专用融脸模式（双脸特征融合 + 全新高清重绘防发糊） ====================
+  if (isFaceBlend) {
+    const faceLock = resolveFaceLockImageForPersona(params.persona);
+    const currentFaceUrl =
+      (isFaceVar
+        ? params.baseCandidateImageUrl ||
+          params.variant.committedImageUrl ||
+          params.variant.candidates[0]?.imageUrl
+        : undefined) ||
+      faceLock?.imageUrl ||
+      params.baseCandidateImageUrl ||
+      params.variant.committedImageUrl ||
+      params.variant.candidates[0]?.imageUrl;
+
+    const currentFaceNeedsCrop = Boolean(
+      currentFaceUrl &&
+        !isFaceVar &&
+        (!faceLock || !faceLock.isPortraitMaster)
+    );
+
+    if (currentFaceUrl) {
+      pushSlot({
+        name: `${params.persona.name} · 当前人物脸部`,
+        imageUrl: currentFaceUrl,
+        role: 'blend_face_a',
+        cropRightFace: currentFaceNeedsCrop,
+        descriptionForLlm:
+          '- <Picture {IDX}>：融脸来源 A（当前人物面部基准）——仅提取五官骨相与气质特征，严禁直接在原图像素上叠绘修改，必须从零全新高清重绘',
+      });
+    }
+
+    for (const { att } of categorizedExternals) {
+      pushSlot({
+        name: att.name,
+        imageUrl: att.imageUrl,
+        role: 'blend_face_b',
+        cropRightFace: false,
+        descriptionForLlm: `- <Picture {IDX}>：融脸来源 B（融合参考脸：${att.name}）——与来源 A 融合骨相五官生成全新面孔，仅提取面部特征，必须全新高清渲染出图`,
+      });
+    }
+
+    return {
+      slots,
+      refSlotDescriptions: slots.map((s) => s.descriptionForLlm),
+      genRefUrls: slots.map((s) => s.imageUrl),
+      cropRightFaceUrls,
+      hasFaceLockSlot: false,
+      hasSelfBaseSlot: false,
+      isFullOutfitSwap: false,
+      isHairSwap: false,
+      isFaceBlend: true,
+      // 融脸严格使用 low 保真度 + 全新渲染指令，防止生图模型锁死旧底图像素导致涂抹发糊
+      inputFidelity: 'low',
+    };
+  }
+
+  // 1) 锁脸母版优先占 <Picture 1>（非换脸、非正在生成锁脸母版自身）
+  if (!isFaceVar && !isFaceSwap) {
+    const faceLock = resolveFaceLockImageForPersona(params.persona);
+    if (faceLock) {
+      pushSlot({
+        name: `${params.persona.name} · 3:4 锁脸母版`,
+        imageUrl: faceLock.imageUrl,
+        role: 'face_lock_master',
+        cropRightFace: !faceLock.isPortraitMaster,
+        descriptionForLlm:
+          '- <Picture {IDX}>：该人设唯一锁脸正面母版（唯一面部五官、骨相、肤色与眼神身份基准；不照搬其单人素领构图）',
+      });
+    }
+  }
+
+  // 2) 当前造型底图（若不是整套换装且未显式抛弃原图）
+  const activeSelfBase =
+    params.baseCandidateImageUrl ||
+    params.variant.committedImageUrl ||
+    params.variant.candidates[0]?.imageUrl;
+
+  const shouldIncludeSelfBase =
+    Boolean(activeSelfBase) &&
+    !hasExplicitDiscard &&
+    (!isFullOutfitSwap || keepOutfit);
+
+  if (shouldIncludeSelfBase && activeSelfBase) {
+    pushSlot({
+      name: `${params.variant.variantLabel}（当前底图）`,
+      imageUrl: activeSelfBase,
+      role: 'self_base',
+      cropRightFace: false,
+      descriptionForLlm: isHairSwap
+        ? '- <Picture {IDX}>：当前造型历史底图（保持原版服饰款式、配色、体态与面部五官不变，仅替换发型与发丝）'
+        : '- <Picture {IDX}>：当前造型历史底图（作为局部微调基线，保留未提及区域不变）',
+    });
+  }
+
+  // 3) 外部参考图（造型库素材 / 本地上传）
+  for (const { att, role } of categorizedExternals) {
+    const descMap: Record<RefineSlotRole, string> = {
+      external_outfit: `- <Picture {IDX}>：目标服装穿搭参考图（${att.name}）——仅提取整套上下装剪裁、面料、配色与鞋履，严禁照搬原模特脸部与背景`,
+      external_hair: `- <Picture {IDX}>：目标发型参考图（${att.name}）——仅提取发型结构、发长、刘海、发色与卷度，严禁改变人物五官骨相与服饰`,
+      external_face: `- <Picture {IDX}>：目标人物五官/骨相参考图（${att.name}）——提取面部比例、骨相轮廓与气质神态`,
+      external_general: `- <Picture {IDX}>：用户附带参考图（${att.name}）——按用户指令提取所需视觉特征`,
+      face_lock_master: `- <Picture {IDX}>：锁脸母版参考图（${att.name}）`,
+      self_base: `- <Picture {IDX}>：当前底图（${att.name}）`,
+      blend_face_a: `- <Picture {IDX}>：融脸来源 A（${att.name}）`,
+      blend_face_b: `- <Picture {IDX}>：融脸来源 B（${att.name}）`,
+    };
+    pushSlot({
+      name: att.name,
+      imageUrl: att.imageUrl,
+      role,
+      cropRightFace: false,
+      descriptionForLlm: descMap[role],
+    });
+  }
+
+  const hasFaceLockSlot = slots.some((s) => s.role === 'face_lock_master');
+  const hasSelfBaseSlot = slots.some((s) => s.role === 'self_base');
+
+  return {
+    slots,
+    refSlotDescriptions: slots.map((s) => s.descriptionForLlm),
+    genRefUrls: slots.map((s) => s.imageUrl),
+    cropRightFaceUrls,
+    hasFaceLockSlot,
+    hasSelfBaseSlot,
+    isFullOutfitSwap,
+    isHairSwap,
+    isFaceBlend: false,
+    inputFidelity: hasFaceLockSlot || hasSelfBaseSlot ? 'high' : 'low',
+  };
+}
