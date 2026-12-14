@@ -13,6 +13,7 @@ export interface StageWizardStepperProps {
   onSelectStage: (stageId: string) => void;
   onOpenCreateModal: () => void;
   onOpenAdvancedDrawer: () => void;
+  onBackToSimple?: () => void;
   onToggleTheme: () => void;
 }
 
@@ -25,6 +26,7 @@ export const StageWizardStepper: React.FC<StageWizardStepperProps> = ({
   onSelectStage,
   onOpenCreateModal,
   onOpenAdvancedDrawer,
+  onBackToSimple,
   onToggleTheme,
 }) => {
   const progress = computeWizardProgress(activeStage);
@@ -73,8 +75,19 @@ export const StageWizardStepper: React.FC<StageWizardStepperProps> = ({
 
   return (
     <header className="stage-topbar vwb-topbar avs-topbar avs-wizard-topbar">
-      {/* 左侧：1 → 2 → 3 向导进度条 */}
+      {/* 左侧：返回极简生成 + 1 → 2 → 3 向导进度条 */}
       <nav className="avs-stepper" aria-label="数字主播台操作步骤">
+        {onBackToSimple && (
+          <button
+            type="button"
+            className="avs-back-simple-btn"
+            onClick={onBackToSimple}
+            title="返回极简模式（选择人物 + 模板 + 文案生成）"
+            data-testid="back-to-simple-mode-btn"
+          >
+            ← 极简生成
+          </button>
+        )}
         {steps.map((item, idx) => {
           const isActive = currentStep === item.step;
           return (
