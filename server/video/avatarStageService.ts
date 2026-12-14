@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import type {
   AvatarStageClip,
+  AvatarStageClipCandidate,
   AvatarStageClipKind,
   AvatarStageEntity,
   AvatarStageExportItem,
@@ -12,6 +14,7 @@ import type {
   VideoClipEntity,
   VideoReferenceSlot,
   VideoResolution,
+  VisionQaReview,
 } from '../types.js';
 import { getEffectiveSettings, loadStore, mutateStore } from '../store.js';
 import {
@@ -23,6 +26,10 @@ import {
   resolveActiveVideoSkillId,
   runVideoDirectorAgent,
 } from '../agents/videoDirectorAgent.js';
+import {
+  runSceneAnchorVisionQa,
+  runStageClipVisionQa,
+} from '../agents/stageVisionQa.js';
 import {
   generateVideoWithProvider,
   type VideoGenerationRequest,
@@ -189,6 +196,7 @@ export function createAvatarStage(
         description:
           '现代轻奢暖光带货直播间，背景有柔和书架与绿植虚化景深、暖白柔光主灯与轮廓发丝光，桌面简洁干净',
         anchorImageUrl: faceUrl,
+        anchorSource: faceUrl ? 'persona_face' : undefined,
         anchorStatus: faceUrl ? 'ready' : 'idle',
         createdAt: now,
         updatedAt: now,
@@ -213,7 +221,7 @@ export function createAvatarStage(
         commandKey: 'idle_main_a',
         commandLabel: '自然待机 A',
         sceneId: sceneMainId,
-        durationSec: 4,
+        durationSec: 8,
         resolution,
         synopsis:
           '主播全程双眼明亮自然睁开直视镜头（严禁长时间闭眼），面带亲切温柔的浅笑，肩颈与身体重心极轻柔地左右松弛微晃、微微偏头倾听回应镜头，末尾平稳回到初始锚点站姿。',
@@ -233,7 +241,7 @@ export function createAvatarStage(
         commandKey: 'idle_main_b',
         commandLabel: '轻盈待机 B',
         sceneId: sceneMainId,
-        durationSec: 5,
+        durationSec: 9,
         resolution,
         synopsis:
           '主播保持固定机位正中，柔和微笑轻轻偏头回应镜头，肩部随呼吸自然放松轻晃并轻整理衣领，末尾平稳回归初始锚点站姿。',
@@ -253,7 +261,7 @@ export function createAvatarStage(
         commandKey: 'heart',
         commandLabel: '比小心心',
         sceneId: sceneMainId,
-        durationSec: 5,
+        durationSec: 6,
         resolution,
         synopsis:
           '主播眼神瞬间亮起，微笑着自然抬起双手在胸前比出一个精致可爱的小心心，伴随温柔俏皮的歪头与眨眼互动，随后双手从容放下精准回到初始锚点站姿。',
@@ -319,7 +327,7 @@ export function createAvatarStage(
         commandLabel: '切到午后书房',
         sceneId: sceneMainId,
         targetSceneId: sceneSecondId,
-        durationSec: 5,
+        durationSec: 7,
         resolution,
         synopsis:
           '主播面带微笑向镜头轻声示意“跟我来这边聊聊”，随后自然侧身迈步移动，镜头如一镜到底般平稳跟拍横移，光线与环境连续流畅地过渡到午后书房，主播在书房正中稳稳站定面向镜头微笑。',
@@ -341,7 +349,7 @@ export function createAvatarStage(
         commandLabel: '回到主直播间',
         sceneId: sceneSecondId,
         targetSceneId: sceneMainId,
-        durationSec: 5,
+        durationSec: 7,
         resolution,
         synopsis:
           '主播微笑颔首示意返回，自然迈步回身，镜头平稳流畅跟拍，暖光氛围无缝过渡回主直播间，主播在固定机位正中停稳微笑对齐初始锚点站姿。',
@@ -362,7 +370,7 @@ export function createAvatarStage(
         commandKey: 'idle_study',
         commandLabel: '书房待机',
         sceneId: sceneSecondId,
-        durationSec: 4,
+        durationSec: 8,
         resolution,
         synopsis:
           '主播在午后书房暖光下全程双眼清亮自然睁开直视镜头（严禁长时间闭眼），面带温和松弛的笑意微微偏头倾听、肩颈轻柔左右律动，结尾平稳回归书房黄金锚点站姿。',
@@ -382,7 +390,7 @@ export function createAvatarStage(
         commandKey: 'heart_study',
         commandLabel: '书房比小心心',
         sceneId: sceneSecondId,
-        durationSec: 5,
+        durationSec: 6,
         resolution,
         synopsis:
           '主播在午后书房里温柔笑起，自然抬起双手在胸前比出精致小心心，轻轻眨眼互动后从容放下双手精准回归书房锚点站姿。',
@@ -493,6 +501,7 @@ export function addAvatarStageScene(
       name: cleanName,
       description: input.description.trim() || `${cleanName}直播与播报环境，光线自然通透`,
       anchorImageUrl: input.anchorImageUrl?.trim() || undefined,
+      anchorSource: input.anchorImageUrl?.trim() ? 'uploaded' : undefined,
       anchorStatus: input.anchorImageUrl?.trim() ? 'ready' : 'idle',
       createdAt: now,
       updatedAt: now,
@@ -508,7 +517,7 @@ export function addAvatarStageScene(
         commandKey: `idle_${sceneId.slice(-4)}`,
         commandLabel: `${cleanName}待机`,
         sceneId,
-        durationSec: 4,
+        durationSec: 8,
         resolution: stage.resolution,
         synopsis: `主播在「${cleanName}」固定机位正中自然呼吸、轻柔眨眼与微微笑意，最后平稳回归该场景黄金锚点站姿。`,
         strictFirstLastFrame: true,
@@ -531,7 +540,7 @@ export function addAvatarStageScene(
             commandLabel: `切到${cleanName}`,
             sceneId: baseScene.id,
             targetSceneId: sceneId,
-            durationSec: 5,
+            durationSec: 7,
             resolution: stage.resolution,
             synopsis: `主播微笑示意后自然移步，镜头平稳一镜到底跟拍过渡到「${cleanName}」，主播在固定机位正中稳稳站定微笑对齐目标黄金锚点帧。`,
             strictFirstLastFrame: true,
@@ -551,7 +560,7 @@ export function addAvatarStageScene(
             commandLabel: `回到${baseScene.name}`,
             sceneId,
             targetSceneId: baseScene.id,
-            durationSec: 5,
+            durationSec: 7,
             resolution: stage.resolution,
             synopsis: `主播微笑点头自然迈步回身，镜头平稳流畅过渡回「${baseScene.name}」，主播在主场景固定机位正中稳稳站定对齐黄金锚点帧。`,
             strictFirstLastFrame: true,
@@ -579,6 +588,7 @@ export function updateAvatarStageScene(
     name?: string;
     description?: string;
     anchorImageUrl?: string;
+    anchorSource?: 'persona_face' | 'generated' | 'uploaded';
   },
   customStorePath?: string
 ): AvatarStageEntity | null {
@@ -595,8 +605,12 @@ export function updateAvatarStageScene(
     }
     if (typeof patch.anchorImageUrl === 'string' && patch.anchorImageUrl.trim()) {
       scene.anchorImageUrl = patch.anchorImageUrl.trim();
+      scene.anchorSource = patch.anchorSource || 'uploaded';
       scene.anchorStatus = 'ready';
       scene.anchorError = undefined;
+      scene.qaReview = undefined;
+    } else if (patch.anchorSource) {
+      scene.anchorSource = patch.anchorSource;
     }
     scene.updatedAt = new Date().toISOString();
     stage.updatedAt = scene.updatedAt;
@@ -629,13 +643,19 @@ export function deleteAvatarStageScene(
 
 /**
  * 基于角色锁脸照 + character-stage-anchor.md 规范，用图像模型一键生成当前场景的“黄金锚点帧”。
+ * 当生成副场景锚点时，自动附带主场景黄金锚点图作为参考，锁死跨场景同款穿搭与人物比例。
  */
 export async function generateSceneAnchorImage(params: {
   stageId: string;
   sceneId: string;
   outfitNote?: string;
+  qaFixNote?: string;
+  useQaSuggestion?: boolean;
   settings?: ProviderSettings;
   customStorePath?: string;
+  promptBuilder?: typeof buildSceneAnchorImagePrompt;
+  imageGenerator?: typeof generateImageWithProvider;
+  qaRunner?: typeof runSceneAnchorVisionQa;
 }): Promise<AvatarStageEntity> {
   const settings = params.settings || getEffectiveSettings();
   const store = loadStore(params.customStorePath);
@@ -647,7 +667,25 @@ export async function generateSceneAnchorImage(params: {
   if (!persona) throw new Error('关联人物资产不存在');
 
   const faceUrl = getPersonaFaceImageUrl(persona);
-  const refUrls = faceUrl ? [faceUrl] : [];
+  const primaryScene =
+    stage.scenes.find((sc) => sc.id === stage.defaultSceneId) || stage.scenes[0];
+  const primarySceneAnchorUrl =
+    primaryScene &&
+    primaryScene.id !== scene.id &&
+    primaryScene.anchorImageUrl &&
+    primaryScene.anchorImageUrl !== faceUrl
+      ? primaryScene.anchorImageUrl
+      : undefined;
+
+  const refUrls: string[] = [];
+  if (faceUrl) refUrls.push(faceUrl);
+  if (primarySceneAnchorUrl && !refUrls.includes(primarySceneAnchorUrl)) {
+    refUrls.push(primarySceneAnchorUrl);
+  }
+
+  const effectiveQaFixNote =
+    params.qaFixNote?.trim() ||
+    (params.useQaSuggestion ? scene.qaReview?.suggestedFixPrompt?.trim() : undefined);
 
   mutateStore((s) => {
     const st = (s.avatarStages || []).find((x) => x.id === params.stageId);
@@ -659,16 +697,20 @@ export async function generateSceneAnchorImage(params: {
   }, params.customStorePath);
 
   try {
-    const { prompt } = await buildSceneAnchorImagePrompt({
+    const promptFn = params.promptBuilder || buildSceneAnchorImagePrompt;
+    const { prompt } = await promptFn({
       persona,
       sceneName: scene.name,
       sceneDescription: scene.description,
       outfitNote: params.outfitNote,
+      primarySceneAnchorUrl,
+      qaFixNote: effectiveQaFixNote,
       visualStylePresetId: stage.visualStyle?.presetId,
       settings,
     });
 
-    const img = await generateImageWithProvider({
+    const imageGenFn = params.imageGenerator || generateImageWithProvider;
+    const img = await imageGenFn({
       prompt,
       aspectRatio: stage.aspectRatio,
       referenceUrls: refUrls,
@@ -676,17 +718,62 @@ export async function generateSceneAnchorImage(params: {
       settings,
     });
 
+    const shouldRunQa = Boolean(
+      settings.enableVisionQa && (!params.imageGenerator || params.qaRunner)
+    );
+    const now = new Date().toISOString();
+
     const updated = mutateStore((s) => {
       const st = (s.avatarStages || []).find((x) => x.id === params.stageId);
       const sc = st?.scenes.find((x) => x.id === params.sceneId);
       if (!st || !sc) throw new Error('场景不存在');
       sc.anchorImageUrl = img.imageUrl;
+      sc.anchorSource = 'generated';
       sc.anchorStatus = 'ready';
       sc.anchorError = undefined;
-      sc.updatedAt = new Date().toISOString();
-      st.updatedAt = sc.updatedAt;
+      sc.qaReview = shouldRunQa
+        ? {
+            status: 'pending',
+            summary: '正在执行场景黄金锚点视觉审片…',
+            issues: [],
+            checkedAt: now,
+            rubricSource: 'video-avatar-stage-qa',
+          }
+        : undefined;
+      sc.updatedAt = now;
+      st.updatedAt = now;
       return st;
     }, params.customStorePath);
+
+    if (shouldRunQa) {
+      const qaFn = params.qaRunner || runSceneAnchorVisionQa;
+      void (async () => {
+        try {
+          const review = await qaFn({
+            anchorImageUrl: img.imageUrl,
+            faceLockImageUrl: faceUrl,
+            primarySceneAnchorUrl,
+            sceneName: scene.name,
+            outfitNote: params.outfitNote,
+            visualStyle: stage.visualStyle,
+            settings,
+          });
+          if (params.customStorePath && !fs.existsSync(params.customStorePath)) return;
+          mutateStore((s) => {
+            const st = (s.avatarStages || []).find((x) => x.id === params.stageId);
+            const sc = st?.scenes.find((x) => x.id === params.sceneId);
+            if (sc && sc.anchorImageUrl === img.imageUrl) {
+              sc.qaReview = review;
+              sc.updatedAt = new Date().toISOString();
+              if (st) st.updatedAt = sc.updatedAt;
+            }
+          }, params.customStorePath);
+        } catch {
+          // 异步审片失败不阻断已展示的原图
+        }
+      })();
+    }
+
     return updated;
   } catch (err) {
     const msg = err instanceof Error ? err.message : '生成场景锚点图失败';
@@ -737,10 +824,12 @@ export function addAvatarStageClip(
     const id = `aclip-${crypto.randomUUID().slice(0, 8)}`;
     const defaultDur =
       input.kind === 'idle_loop'
-        ? 4
+        ? 8
         : input.kind === 'talking_script'
           ? 15
-          : 5;
+          : input.kind === 'scene_transition'
+            ? 7
+            : 6;
     const rawKey =
       (input.commandKey || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_') ||
       `${input.kind}_${id.slice(-4)}`;
@@ -855,6 +944,36 @@ export function deleteAvatarStageClip(
   }, customStorePath);
 }
 
+export const MAX_STAGE_CLIP_CANDIDATES = 8;
+
+export function selectAvatarStageClipCandidate(
+  stageId: string,
+  clipId: string,
+  candidateId: string,
+  customStorePath?: string
+): AvatarStageEntity | null {
+  return mutateStore((store) => {
+    const stage = (store.avatarStages || []).find((s) => s.id === stageId);
+    if (!stage) return null;
+    const clip = stage.clips.find((c) => c.id === clipId);
+    if (!clip || !Array.isArray(clip.candidates)) return null;
+    const cand = clip.candidates.find((x) => x.id === candidateId);
+    if (!cand) return null;
+    clip.selectedCandidateId = cand.id;
+    clip.videoUrl = cand.videoUrl;
+    clip.coverImageUrl = cand.coverImageUrl;
+    clip.durationSec = cand.durationSec || clip.durationSec;
+    clip.resolution = cand.resolution || clip.resolution;
+    clip.seamReport = cand.seamReport;
+    clip.qaReview = cand.qaReview;
+    clip.generationStatus = 'ready';
+    clip.generationError = undefined;
+    clip.updatedAt = new Date().toISOString();
+    stage.updatedAt = clip.updatedAt;
+    return stage;
+  }, customStorePath);
+}
+
 function buildVirtualVideoClipForStage(
   stage: AvatarStageEntity,
   clip: AvatarStageClip,
@@ -936,6 +1055,7 @@ export async function planAvatarStageClip(params: {
   stageId: string;
   clipId: string;
   instruction?: string;
+  useQaSuggestion?: boolean;
   settings?: ProviderSettings;
   customStorePath?: string;
 }): Promise<AvatarStageEntity> {
@@ -952,6 +1072,12 @@ export async function planAvatarStageClip(params: {
       ? stage.scenes.find((sc) => sc.id === clip.targetSceneId) || startScene
       : startScene;
   const persona = store.personas.find((p) => p.id === stage.personaId);
+
+  const effectiveInstruction =
+    (params.instruction || '').trim() ||
+    (params.useQaSuggestion ? clip.qaReview?.suggestedFixPrompt?.trim() : '') ||
+    clip.synopsis ||
+    `请为「${clip.commandLabel}」编写无跳帧、真人感极强的视频拍摄脚本。`;
 
   mutateStore((s) => {
     const st = (s.avatarStages || []).find((x) => x.id === params.stageId);
@@ -974,10 +1100,7 @@ export async function planAvatarStageClip(params: {
     const planned = await runVideoDirectorAgent({
       clip: virtualClip,
       referencedPersonas: persona ? [persona] : [],
-      directorInstruction:
-        (params.instruction || '').trim() ||
-        clip.synopsis ||
-        `请为「${clip.commandLabel}」编写无跳帧、真人感极强的视频拍摄脚本。`,
+      directorInstruction: effectiveInstruction,
       settings,
       avatarStageContext: {
         clipKind: clip.kind,
@@ -1033,6 +1156,92 @@ export interface StageVideoRenderRunner {
 }
 
 const activeStageRenderJobs = new Set<string>();
+const ORPHAN_RECOVERY_ERROR_MSG =
+  '服务重启中断了上次渲染，已自动恢复并退还积分，可重新生成';
+
+export interface OrphanStageRecoveryResult {
+  recoveredClips: number;
+  refundedCredits: number;
+  recoveredScenes: number;
+}
+
+/**
+ * 服务启动或手动巡检时恢复因进程重启遗留的孤儿 generating 任务，并自动退还记录的积分。
+ */
+export function recoverOrphanAvatarStageJobs(
+  customStorePath?: string,
+  billing?: BillingService
+): OrphanStageRecoveryResult {
+  const effectiveBilling = billing || billingService;
+  const result: OrphanStageRecoveryResult = {
+    recoveredClips: 0,
+    refundedCredits: 0,
+    recoveredScenes: 0,
+  };
+  const refunds: Array<{ userId: string; credits: number; title: string }> = [];
+
+  mutateStore((store) => {
+    const stages = store.avatarStages || [];
+    if (stages.length === 0) return;
+    const now = new Date().toISOString();
+
+    for (const stage of stages) {
+      let stageTouched = false;
+
+      for (const scene of stage.scenes || []) {
+        if (scene.anchorStatus === 'generating') {
+          scene.anchorStatus = scene.anchorImageUrl ? 'ready' : 'idle';
+          if (!scene.anchorImageUrl) {
+            scene.anchorError = '服务重启中断了上次锚点生成，可重新生成';
+          }
+          scene.updatedAt = now;
+          result.recoveredScenes += 1;
+          stageTouched = true;
+        }
+      }
+
+      for (const clip of stage.clips || []) {
+        const jobKey = `${stage.id}:${clip.id}`;
+        if (clip.generationStatus === 'generating' && !activeStageRenderJobs.has(jobKey)) {
+          if (
+            clip.pendingJobUserId &&
+            typeof clip.pendingJobCredits === 'number' &&
+            clip.pendingJobCredits > 0
+          ) {
+            refunds.push({
+              userId: clip.pendingJobUserId,
+              credits: clip.pendingJobCredits,
+              title: clip.title,
+            });
+          }
+          clip.pendingJobUserId = undefined;
+          clip.pendingJobCredits = undefined;
+          clip.generationProgressStage = undefined;
+          clip.generationStatus = clip.videoUrl ? 'ready' : 'error';
+          clip.generationError = ORPHAN_RECOVERY_ERROR_MSG;
+          clip.updatedAt = now;
+          result.recoveredClips += 1;
+          stageTouched = true;
+        }
+      }
+
+      if (stageTouched) {
+        stage.updatedAt = now;
+      }
+    }
+  }, customStorePath);
+
+  for (const r of refunds) {
+    effectiveBilling.refundCredit(
+      r.userId,
+      r.credits,
+      `服务重启中断自动退费（${r.title}）`
+    );
+    result.refundedCredits += r.credits;
+  }
+
+  return result;
+}
 
 export async function startAvatarStageClipGeneration(params: {
   stageId: string;
@@ -1042,6 +1251,7 @@ export async function startAvatarStageClipGeneration(params: {
   customStorePath?: string;
   billing?: BillingService;
   renderer?: StageVideoRenderRunner;
+  qaRunner?: typeof runStageClipVisionQa;
   awaitCompletion?: boolean;
 }): Promise<{
   stage: AvatarStageEntity;
@@ -1111,6 +1321,8 @@ export async function startAvatarStageClipGeneration(params: {
     target.generationStatus = 'generating';
     target.generationProgressStage = '正在锁定首尾黄金基准帧并提交渲染…';
     target.generationError = undefined;
+    target.pendingJobUserId = params.userId;
+    target.pendingJobCredits = creditsCost;
     target.updatedAt = new Date().toISOString();
     st.updatedAt = target.updatedAt;
     return st;
@@ -1164,12 +1376,12 @@ export async function startAvatarStageClipGeneration(params: {
       let finalVideoUrl = rendered.videoUrl;
       let finalDuration = rendered.durationSecUsed;
 
-      // 开启首尾锚点微校准 + 音频防爆音处理
+      // 开启首尾锚点微校准 + 音频响度均衡与防爆音处理
       if (liveClip.autoPolishEdges && finalVideoUrl.startsWith('/media/')) {
         mutateStore((s) => {
           const st = (s.avatarStages || []).find((x) => x.id === params.stageId);
           const t = st?.clips.find((x) => x.id === params.clipId);
-          if (t) t.generationProgressStage = '正在执行首尾锚点零跳帧校准与音频平滑…';
+          if (t) t.generationProgressStage = '正在执行首尾锚点零跳帧校准与音频响度均衡…';
         }, params.customStorePath);
         try {
           const polished = await polishSeamlessVideoClip({
@@ -1199,20 +1411,88 @@ export async function startAvatarStageClipGeneration(params: {
         // fallback to anchor image
       }
 
+      const now = new Date().toISOString();
+      const shouldRunQa = Boolean(
+        settings.enableVisionQa && (!params.renderer || params.qaRunner)
+      );
+      const pendingQaReview: VisionQaReview | undefined = shouldRunQa
+        ? {
+            status: 'pending',
+            summary: '正在对成片首/中/尾三帧执行异步视觉审片…',
+            issues: [],
+            checkedAt: now,
+            rubricSource: 'video-avatar-stage-qa',
+          }
+        : undefined;
+
+      const finalDurRounded = Math.max(2, Math.round(finalDuration || liveClip.durationSec));
+      const candidate: AvatarStageClipCandidate = {
+        id: `scand-${crypto.randomUUID().slice(0, 8)}`,
+        videoUrl: finalVideoUrl,
+        coverImageUrl,
+        durationSec: finalDurRounded,
+        resolution: liveClip.resolution,
+        seamReport,
+        qaReview: pendingQaReview,
+        createdAt: now,
+        isDemo: false,
+      };
+
       mutateStore((s) => {
         const st = (s.avatarStages || []).find((x) => x.id === params.stageId);
         const t = st?.clips.find((x) => x.id === params.clipId);
         if (!st || !t) return;
+        if (!Array.isArray(t.candidates)) t.candidates = [];
+        t.candidates.unshift(candidate);
+        if (t.candidates.length > MAX_STAGE_CLIP_CANDIDATES) {
+          t.candidates = t.candidates.slice(0, MAX_STAGE_CLIP_CANDIDATES);
+        }
+        t.selectedCandidateId = candidate.id;
         t.videoUrl = finalVideoUrl;
         t.coverImageUrl = coverImageUrl;
-        t.durationSec = Math.max(2, Math.round(finalDuration || t.durationSec));
+        t.durationSec = finalDurRounded;
         t.seamReport = seamReport;
+        t.qaReview = pendingQaReview;
+        t.pendingJobUserId = undefined;
+        t.pendingJobCredits = undefined;
         t.generationStatus = 'ready';
         t.generationProgressStage = undefined;
         t.generationError = undefined;
-        t.updatedAt = new Date().toISOString();
-        st.updatedAt = t.updatedAt;
+        t.updatedAt = now;
+        st.updatedAt = now;
       }, params.customStorePath);
+
+      if (shouldRunQa) {
+        const qaFn = params.qaRunner || runStageClipVisionQa;
+        void (async () => {
+          try {
+            const review = await qaFn({
+              videoUrl: finalVideoUrl,
+              clipKind: liveClip.kind,
+              clipTitle: liveClip.title,
+              expectedStartAnchorUrl: firstAnchor,
+              expectedEndAnchorUrl: liveClip.strictFirstLastFrame ? lastAnchor : undefined,
+              visualStyle: liveStage.visualStyle,
+              settings,
+            });
+            if (params.customStorePath && !fs.existsSync(params.customStorePath)) return;
+            mutateStore((s) => {
+              const st = (s.avatarStages || []).find((x) => x.id === params.stageId);
+              const t = st?.clips.find((x) => x.id === params.clipId);
+              if (!st || !t) return;
+              const cand = (t.candidates || []).find((x) => x.id === candidate.id);
+              if (cand) cand.qaReview = review;
+              if (t.selectedCandidateId === candidate.id) {
+                t.qaReview = review;
+              }
+              t.updatedAt = new Date().toISOString();
+              st.updatedAt = t.updatedAt;
+            }, params.customStorePath);
+          } catch {
+            // 异步审片失败不阻断成片展示
+          }
+        })();
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : '主播片段生成失败';
       billing.refundCredit(params.userId, creditsCost, `主播片段生成失败（${clip!.title}）`);
@@ -1220,6 +1500,8 @@ export async function startAvatarStageClipGeneration(params: {
         const st = (s.avatarStages || []).find((x) => x.id === params.stageId);
         const t = st?.clips.find((x) => x.id === params.clipId);
         if (!st || !t) return;
+        t.pendingJobUserId = undefined;
+        t.pendingJobCredits = undefined;
         t.generationStatus = t.videoUrl ? 'ready' : 'error';
         t.generationProgressStage = undefined;
         t.generationError = msg;
@@ -1325,14 +1607,32 @@ export async function synthesizeDemoClipForStage(params: {
     const st = (s.avatarStages || []).find((x) => x.id === params.stageId);
     const t = st?.clips.find((x) => x.id === params.clipId);
     if (!st || !t) throw new Error('动作片段不存在');
+    const now = new Date().toISOString();
+    const candidate: AvatarStageClipCandidate = {
+      id: `scand-${crypto.randomUUID().slice(0, 8)}`,
+      videoUrl: syn.videoUrl,
+      coverImageUrl: syn.coverImageUrl,
+      durationSec: Math.max(2, Math.round(syn.durationSec || previewDur)),
+      resolution: t.resolution,
+      seamReport,
+      createdAt: now,
+      isDemo: true,
+    };
+    if (!Array.isArray(t.candidates)) t.candidates = [];
+    t.candidates.unshift(candidate);
+    if (t.candidates.length > MAX_STAGE_CLIP_CANDIDATES) {
+      t.candidates = t.candidates.slice(0, MAX_STAGE_CLIP_CANDIDATES);
+    }
+    t.selectedCandidateId = candidate.id;
     t.videoUrl = syn.videoUrl;
     t.coverImageUrl = syn.coverImageUrl;
     t.seamReport = seamReport;
+    t.qaReview = undefined;
     t.generationStatus = 'ready';
     t.generationProgressStage = undefined;
     t.generationError = undefined;
-    t.updatedAt = new Date().toISOString();
-    st.updatedAt = t.updatedAt;
+    t.updatedAt = now;
+    st.updatedAt = now;
     return st;
   }, params.customStorePath);
 }

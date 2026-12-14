@@ -287,6 +287,8 @@ export async function buildSceneAnchorImagePrompt(params: {
   sceneName: string;
   sceneDescription: string;
   outfitNote?: string;
+  primarySceneAnchorUrl?: string;
+  qaFixNote?: string;
   visualStylePresetId?: string;
   settings: ProviderSettings;
 }): Promise<{ prompt: string; overlayHash: string }> {
@@ -314,12 +316,25 @@ export async function buildSceneAnchorImagePrompt(params: {
     modelProvider,
     workflowName: 'AvatorPlat-SceneAnchorPrompt',
   });
-  const userPrompt = `参考图 @图片1 为人物「${params.persona.name}」的锁脸主图。
+  const hasPrimaryAnchorRef = Boolean(params.primarySceneAnchorUrl?.trim());
+  const refLine = hasPrimaryAnchorRef
+    ? `参考图 @图片1 为人物「${params.persona.name}」的锁脸主图；参考图 @图片2 为主场景黄金基准帧（请以 @图片2 的人物身形占比、景别构图与穿搭为跨场景连续基准）。`
+    : `参考图 @图片1 为人物「${params.persona.name}」的锁脸主图。`;
+  const outfitLine = params.outfitNote?.trim()
+    ? `本场景指定穿搭要求：${params.outfitNote.trim()}`
+    : hasPrimaryAnchorRef
+      ? '本场景未指定换装：严格延续 @图片2 主场景黄金锚点图中的同款服装、配饰、发型与身形比例，仅将人物自然融入下方目标新场景环境光中。'
+      : '延续人物原穿搭与发型。';
+  const qaLine = params.qaFixNote?.trim()
+    ? `\n上版审片纠偏要求（务必优先修正）：${params.qaFixNote.trim()}`
+    : '';
+
+  const userPrompt = `${refLine}
 人物档案：${summarizePersonaForDirector(params.persona)}
 目标直播/播报场景名：${params.sceneName}
 目标场景环境与灯光要求：${params.sceneDescription}
-${params.outfitNote ? `本场景穿搭要求：${params.outfitNote}` : '延续人物原穿搭与发型'}
-请严格按照规范生成单张中近景半身正面平视的「黄金基准帧」生图提示词。`;
+${outfitLine}${qaLine}
+请严格遵循上述磁盘外带规范（含自然松弛直播构图、景别占比与环境光融合要求），生成本场景的单张「黄金基准帧」生图提示词。`;
 
   const result = await runner.run(agent, userPrompt, { maxTurns: 2 });
   const text =

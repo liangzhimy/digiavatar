@@ -101,10 +101,24 @@ export interface AvatarStageScene {
   name: string;
   description: string;
   anchorImageUrl?: string;
+  anchorSource?: 'persona_face' | 'generated' | 'uploaded';
   anchorStatus: 'idle' | 'generating' | 'ready' | 'error';
   anchorError?: string;
+  qaReview?: VisionQaReview;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AvatarStageClipCandidate {
+  id: string;
+  videoUrl: string;
+  coverImageUrl?: string;
+  durationSec: number;
+  resolution: VideoResolution;
+  seamReport?: AvatarStageSeamReport;
+  qaReview?: VisionQaReview;
+  createdAt: string;
+  isDemo?: boolean;
 }
 
 export interface AvatarStageClip {
@@ -128,6 +142,9 @@ export interface AvatarStageClip {
   videoUrl?: string;
   coverImageUrl?: string;
   seamReport?: AvatarStageSeamReport;
+  candidates?: AvatarStageClipCandidate[];
+  selectedCandidateId?: string;
+  qaReview?: VisionQaReview;
   generationStatus: 'idle' | 'planning' | 'generating' | 'ready' | 'error';
   generationProgressStage?: string;
   generationError?: string;

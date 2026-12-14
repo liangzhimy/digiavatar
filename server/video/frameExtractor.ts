@@ -85,7 +85,7 @@ export async function probeDurationSec(localFile: string): Promise<number> {
 
 export async function extractVideoFrameToMedia(params: {
   videoUrl: string;
-  mode: 'first' | 'tail';
+  mode: 'first' | 'middle' | 'tail';
 }): Promise<{ imageUrl: string; timestampSec: number; durationSec: number }> {
   const rawUrl = (params.videoUrl || '').trim();
   if (!rawUrl) throw new Error('缺少视频地址，无法抽取画面帧');
@@ -113,7 +113,9 @@ export async function extractVideoFrameToMedia(params: {
     const targetSec =
       params.mode === 'tail'
         ? Math.max(0, Number((durationSec - 0.05).toFixed(2)))
-        : 0.02;
+        : params.mode === 'middle'
+          ? Math.max(0.05, Number((durationSec * 0.5).toFixed(2)))
+          : 0.02;
 
     await fs.mkdir(MEDIA_DIR, { recursive: true });
     const fileName = `video-${params.mode}-${crypto.randomUUID().slice(0, 10)}.jpg`;
@@ -148,6 +150,71 @@ export async function extractVideoFrameToMedia(params: {
     };
   } finally {
     if (cleanupTemp) {
+      await fs.unlink(localVideoPath).catch(() => {});
+    }
+  }
+}
+
+export async function extractVideoFrameBuffer(params: {
+  videoUrl: string;
+  mode: 'first' | 'middle' | 'tail';
+}): Promise<{ buffer: Buffer; timestampSec: number; durationSec: number }> {
+  const rawUrl = (params.videoUrl || '').trim();
+  if (!rawUrl) throw new Error('缺少视频地址，无法抽取画面帧');
+
+  let localVideoPath: string;
+  let cleanupVideoTemp = false;
+
+  if (rawUrl.startsWith('/media/')) {
+    localVideoPath = path.join(MEDIA_DIR, path.basename(rawUrl.split('?')[0]!));
+    await fs.access(localVideoPath);
+  } else if (/^https?:\/\//i.test(rawUrl)) {
+    const resp = await fetch(rawUrl);
+    if (!resp.ok) throw new Error(`下载视频失败 (${resp.status})`);
+    const buf = Buffer.from(await resp.arrayBuffer());
+    localVideoPath = path.join(os.tmpdir(), `musea-vid-${crypto.randomUUID().slice(0, 10)}.mp4`);
+    await fs.writeFile(localVideoPath, buf);
+    cleanupVideoTemp = true;
+  } else {
+    throw new Error('不支持的视频地址格式');
+  }
+
+  const outPath = path.join(os.tmpdir(), `musea-qa-${params.mode}-${crypto.randomUUID().slice(0, 10)}.jpg`);
+  try {
+    const ffmpegBin = await resolveFfmpegBin();
+    const durationSec = await probeDurationSec(localVideoPath);
+    const targetSec =
+      params.mode === 'tail'
+        ? Math.max(0, Number((durationSec - 0.05).toFixed(2)))
+        : params.mode === 'middle'
+          ? Math.max(0.05, Number((durationSec * 0.5).toFixed(2)))
+          : 0.02;
+
+    await execFileAsync(
+      ffmpegBin,
+      [
+        '-y',
+        '-ss',
+        String(targetSec),
+        '-i',
+        localVideoPath,
+        '-frames:v',
+        '1',
+        '-q:v',
+        '2',
+        outPath,
+      ],
+      { timeout: 25_000 }
+    );
+
+    const buffer = await fs.readFile(outPath);
+    if (buffer.length < 256) {
+      throw new Error('抽取视频帧结果为空');
+    }
+    return { buffer, timestampSec: targetSec, durationSec };
+  } finally {
+    await fs.unlink(outPath).catch(() => {});
+    if (cleanupVideoTemp) {
       await fs.unlink(localVideoPath).catch(() => {});
     }
   }

@@ -68,7 +68,9 @@ import {
   getAvatarStageById,
   listAvatarStages,
   planAvatarStageClip,
+  recoverOrphanAvatarStageJobs,
   resolveSeamlessPlaybackPlan,
+  selectAvatarStageClipCandidate,
   startAvatarStageClipGeneration,
   subscribeAvatarStageCommands,
   synthesizeDemoClipForStage,
@@ -89,6 +91,7 @@ import type {
   VideoClipEntity,
   VideoReferenceSlot,
   VideoResolution,
+  VisionQaReview,
 } from './types.js';
 
 loadEnvFile();
@@ -237,6 +240,17 @@ export function sanitizeVideoClipForClient(clip: VideoClipEntity) {
   };
 }
 
+function sanitizeVisionQaForClient(qa?: VisionQaReview) {
+  if (!qa) return undefined;
+  return {
+    status: qa.status,
+    summary: qa.summary,
+    issues: qa.issues,
+    hasAutoFix: Boolean(qa.suggestedFixPrompt),
+    checkedAt: qa.checkedAt,
+  };
+}
+
 /**
  * 面向前端用户的数字主播台严格脱敏投影：
  * 彻底剥离内部工程提示词（enginePrompt）、Skill ID、内容哈希、底层视频引擎与模型名称。
@@ -257,8 +271,10 @@ export function sanitizeAvatarStageForClient(stage: AvatarStageEntity) {
       name: sc.name,
       description: sc.description,
       anchorImageUrl: sc.anchorImageUrl,
+      anchorSource: sc.anchorSource,
       anchorStatus: sc.anchorStatus,
       anchorError: sc.anchorError,
+      qaReview: sanitizeVisionQaForClient(sc.qaReview),
       createdAt: sc.createdAt,
       updatedAt: sc.updatedAt,
     })),
@@ -283,6 +299,19 @@ export function sanitizeAvatarStageForClient(stage: AvatarStageEntity) {
       videoUrl: c.videoUrl,
       coverImageUrl: c.coverImageUrl,
       seamReport: c.seamReport,
+      selectedCandidateId: c.selectedCandidateId,
+      qaReview: sanitizeVisionQaForClient(c.qaReview),
+      candidates: (c.candidates || []).map((cand) => ({
+        id: cand.id,
+        videoUrl: cand.videoUrl,
+        coverImageUrl: cand.coverImageUrl,
+        durationSec: cand.durationSec,
+        resolution: cand.resolution,
+        seamReport: cand.seamReport,
+        qaReview: sanitizeVisionQaForClient(cand.qaReview),
+        createdAt: cand.createdAt,
+        isDemo: cand.isDemo,
+      })),
       generationStatus: c.generationStatus,
       generationProgressStage: c.generationProgressStage,
       generationError: c.generationError,
@@ -1318,6 +1347,7 @@ app.post('/api/avatar-stages/:id/scenes/:sceneId/upload-anchor', async (req, res
     const imageUrl = await saveDataUrlToMedia(dataUrl, 'stage-anchor');
     const updated = updateAvatarStageScene(req.params.id, req.params.sceneId, {
       anchorImageUrl: imageUrl,
+      anchorSource: 'uploaded',
     });
     if (!updated) {
       res.status(404).json({ error: '场景不存在' });
@@ -1335,6 +1365,8 @@ app.post('/api/avatar-stages/:id/scenes/:sceneId/generate-anchor', async (req, r
       stageId: req.params.id,
       sceneId: req.params.sceneId,
       outfitNote: typeof req.body?.outfitNote === 'string' ? req.body.outfitNote : undefined,
+      qaFixNote: typeof req.body?.qaFixNote === 'string' ? req.body.qaFixNote : undefined,
+      useQaSuggestion: Boolean(req.body?.useQaSuggestion),
       settings: getEffectiveSettings(),
     });
     res.json({ stage: sanitizeAvatarStageForClient(updated) });
@@ -1441,12 +1473,26 @@ app.post('/api/avatar-stages/:id/clips/:clipId/plan', async (req, res) => {
       stageId: req.params.id,
       clipId: req.params.clipId,
       instruction: typeof req.body?.instruction === 'string' ? req.body.instruction : undefined,
+      useQaSuggestion: Boolean(req.body?.useQaSuggestion),
       settings: getEffectiveSettings(),
     });
     res.json({ stage: sanitizeAvatarStageForClient(updated) });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : '策划主播剧本失败' });
   }
+});
+
+app.post('/api/avatar-stages/:id/clips/:clipId/candidates/:candidateId/select', (req, res) => {
+  const updated = selectAvatarStageClipCandidate(
+    req.params.id,
+    req.params.clipId,
+    req.params.candidateId
+  );
+  if (!updated) {
+    res.status(404).json({ error: '未找到指定的主播片段候选版本' });
+    return;
+  }
+  res.json({ stage: sanitizeAvatarStageForClient(updated) });
 });
 
 app.post('/api/avatar-stages/:id/clips/:clipId/generate', async (req, res) => {
@@ -1793,6 +1839,16 @@ if (fs.existsSync(distDir)) {
 
 const PORT = Number(process.env.PORT || 3456);
 if (process.env.AVATOR_DISABLE_LISTEN !== '1') {
+  try {
+    const recovery = recoverOrphanAvatarStageJobs();
+    if (recovery.recoveredClips > 0 || recovery.recoveredScenes > 0) {
+      console.log(
+        `[Musea] Recovered orphan avatar stage jobs: clips=${recovery.recoveredClips}, scenes=${recovery.recoveredScenes}, refundedCredits=${recovery.refundedCredits}`
+      );
+    }
+  } catch (err) {
+    console.warn('[Musea] Failed to recover orphan avatar stage jobs on startup:', err);
+  }
   app.listen(PORT, () => {
     console.log(`[Musea] Studio server ready at http://127.0.0.1:${PORT}`);
   });
