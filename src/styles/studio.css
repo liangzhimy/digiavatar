@@ -4176,6 +4176,7 @@ button {
 .avs-stage-viewport {
   position: relative;
   width: 100%;
+  max-width: 100%;
   max-height: 100%;
   border-radius: 22px;
   overflow: hidden;
@@ -4186,7 +4187,9 @@ button {
 
 .avs-stage-viewport.ratio-9-16 {
   aspect-ratio: 9 / 16;
-  max-width: 360px;
+  width: auto;
+  height: min(100%, 640px);
+  max-width: min(100%, 360px);
 }
 
 .avs-stage-viewport.ratio-16-9 {
@@ -4195,12 +4198,16 @@ button {
 
 .avs-stage-viewport.ratio-3-4 {
   aspect-ratio: 3 / 4;
-  max-width: 390px;
+  width: auto;
+  height: min(100%, 520px);
+  max-width: min(100%, 390px);
 }
 
 .avs-stage-viewport.ratio-1-1 {
   aspect-ratio: 1 / 1;
-  max-width: 400px;
+  width: auto;
+  height: min(100%, 400px);
+  max-width: min(100%, 400px);
 }
 
 .avs-anchor-backdrop,
@@ -4209,7 +4216,7 @@ button {
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
 }
 
@@ -5383,6 +5390,14 @@ button {
   .avs-seq-layout {
     grid-template-columns: 1fr;
     overflow-y: auto;
+  }
+
+  .avs-stage-viewport.ratio-9-16 {
+    height: min(62vh, 520px);
+  }
+
+  .avs-stage-viewport.ratio-3-4 {
+    height: min(56vh, 460px);
   }
 
   .avs-form-grid {
