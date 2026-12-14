@@ -20,8 +20,6 @@ import {
   type StageSwitchMode,
 } from './SeamlessStagePlayer.js';
 import {
-  IconCheck,
-  IconDownload,
   IconFilm,
   IconPlay,
   IconPlus,
@@ -31,6 +29,15 @@ import {
   IconTrash,
   IconUpload,
 } from './Icons.js';
+import {
+  StageBatchProductionPanel,
+  StageHeaderTools,
+  StagePackagedExportPanel,
+  StageSceneEditBar,
+  StageStoryBeatsDirectorBox,
+  StageVoiceReferenceCard,
+  getClientDurationCreditBreakdown,
+} from './StageProductionTools.js';
 
 export interface AvatarStageViewProps {
   stages: AvatarStageEntity[];
@@ -125,9 +132,6 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
 
   // 离线节目单状态
   const [seqClipIds, setSeqClipIds] = useState<string[]>([]);
-  const [seqTitle, setSeqTitle] = useState('');
-  const [seqTransitionMode, setSeqTransitionMode] = useState<'direct' | 'micro-blend'>('micro-blend');
-  const [exportingSeq, setExportingSeq] = useState(false);
 
   // 隐藏上传 ref
   const anchorUploadRef = useRef<HTMLInputElement | null>(null);
@@ -472,25 +476,6 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
       onNotify('已新增主播指令片段');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '新增片段失败');
-    }
-  };
-
-  const handleExportSequence = async () => {
-    if (!activeStage || seqClipIds.length === 0 || exportingSeq) return;
-    setExportingSeq(true);
-    try {
-      const res = await api.exportAvatarStageSequence(activeStage.id, {
-        clipIds: seqClipIds,
-        title: seqTitle.trim() || undefined,
-        transitionMode: seqTransitionMode,
-        autoInsertBridges: true,
-      });
-      onStageUpserted(res.stage, false);
-      onNotify(`完整无缝合片已导出（总时长 ${res.exportItem.durationSec}s），可直接预览或下载 MP4`);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : '合片导出失败');
-    } finally {
-      setExportingSeq(false);
     }
   };
 
@@ -914,6 +899,13 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
       ) : subTab === 'builder' ? (
         /* ==================== TAB 2：场景锚点 & 动作库制作间 ==================== */
         <section ref={tabBodyRef} className="avs-builder-layout">
+          <StageHeaderTools
+            stage={activeStage}
+            onStageUpserted={onStageUpserted}
+            onStageDeleted={onStageDeleted}
+            onNotify={onNotify}
+          />
+
           {/* 顶部：主播声线锁 & 全局参数 + 新建主播台 */}
           <div className="avs-panel-card avs-stage-meta-bar">
             <div className="avs-meta-field grow">
@@ -976,6 +968,22 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
               </div>
             </div>
           </div>
+
+          <StageVoiceReferenceCard
+            stage={activeStage}
+            onStageUpserted={onStageUpserted}
+            onNotify={onNotify}
+          />
+
+          <StageBatchProductionPanel
+            stage={activeStage}
+            creditCosts={creditCosts}
+            onStageUpserted={onStageUpserted}
+            onAccountUpdated={onAccountUpdated}
+            onRefreshAccount={onRefreshAccount}
+            onOpenMemberCenter={onOpenMemberCenter}
+            onNotify={onNotify}
+          />
 
           {/* 中部：多场景黄金基准帧管理 */}
           <div className="avs-panel-card">
@@ -1069,6 +1077,12 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
                           <IconUpload size={11} /> 上传底图
                         </button>
                       </div>
+                      <StageSceneEditBar
+                        stage={activeStage}
+                        scene={sc}
+                        onStageUpserted={onStageUpserted}
+                        onNotify={onNotify}
+                      />
                     </div>
                   </div>
                 );
@@ -1259,18 +1273,26 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
                     </div>
                   </div>
                   <div className="avs-form-field">
-                    <label>清晰度</label>
+                    <label>清晰度（按当前 {selectedClip.durationSec}s 阶梯计费）</label>
                     <div className="avs-dur-chips">
-                      {STAGE_RESOLUTIONS.map((r) => (
-                        <button
-                          key={r}
-                          type="button"
-                          className={`avs-dur-chip ${selectedClip.resolution === r ? 'active' : ''}`}
-                          onClick={() => void handleSaveSelectedClip({ resolution: r })}
-                        >
-                          {r.toUpperCase()} ({creditCosts[r]}分)
-                        </button>
-                      ))}
+                      {STAGE_RESOLUTIONS.map((r) => {
+                        const costInfo = getClientDurationCreditBreakdown(
+                          creditCosts,
+                          r,
+                          selectedClip.durationSec
+                        );
+                        return (
+                          <button
+                            key={r}
+                            type="button"
+                            className={`avs-dur-chip ${selectedClip.resolution === r ? 'active' : ''}`}
+                            onClick={() => void handleSaveSelectedClip({ resolution: r })}
+                            title={`${r.toUpperCase()} 基础 ${costInfo.baseCost}分 × ${costInfo.multiplier}x`}
+                          >
+                            {r.toUpperCase()} ({costInfo.totalCost}分)
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 </div>
@@ -1366,6 +1388,13 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
                   </div>
                 )}
 
+                <StageStoryBeatsDirectorBox
+                  stageId={activeStage.id}
+                  clip={selectedClip}
+                  onStageUpserted={onStageUpserted}
+                  onNotify={onNotify}
+                />
+
                 <div className="avs-editor-actions">
                   <button
                     type="button"
@@ -1393,7 +1422,14 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
                     <IconSparkles size={13} />
                     {selectedClip.generationStatus === 'generating'
                       ? selectedClip.generationProgressStage || 'AI 渲染中…'
-                      : `AI 生成视频（${creditCosts[selectedClip.resolution]} 积分）`}
+                      : (() => {
+                          const cost = getClientDurationCreditBreakdown(
+                            creditCosts,
+                            selectedClip.resolution,
+                            selectedClip.durationSec
+                          );
+                          return `AI 生成视频（${cost.totalCost} 积分 · ${cost.tierLabel}）`;
+                        })()}
                   </button>
                 </div>
 
@@ -1566,55 +1602,12 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
               )}
             </div>
 
-            <div className="avs-seq-export-bar">
-              <input
-                placeholder="导出成片标题（可选）"
-                value={seqTitle}
-                onChange={(e) => setSeqTitle(e.target.value)}
-              />
-              <select
-                value={seqTransitionMode}
-                onChange={(e) =>
-                  setSeqTransitionMode(e.target.value as 'direct' | 'micro-blend')
-                }
-              >
-                <option value="direct">锚点零过渡帧对齐直拼</option>
-                <option value="micro-blend">120ms 极短丝滑微叠化</option>
-              </select>
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={seqClipIds.length === 0 || exportingSeq}
-                onClick={() => void handleExportSequence()}
-              >
-                <IconCheck size={13} />
-                {exportingSeq ? 'ffmpeg 正在无缝合片…' : '一键导出完整无缝 MP4'}
-              </button>
-            </div>
-
-            {activeStage.exports.length > 0 && (
-              <div className="avs-exports-list">
-                <h4>已导出成片记录</h4>
-                {activeStage.exports.map((exp) => (
-                  <div key={exp.id} className="avs-export-item">
-                    <video src={exp.videoUrl} controls playsInline />
-                    <div className="avs-export-meta">
-                      <strong>{exp.title}</strong>
-                      <span>
-                        总时长 {exp.durationSec}s · 共 {exp.clipIds.length} 段（含自动补插转场）
-                      </span>
-                      <a
-                        className="avs-tiny-btn primary"
-                        href={exp.videoUrl}
-                        download={`${exp.title}.mp4`}
-                      >
-                        <IconDownload size={12} /> 下载 MP4
-                      </a>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+            <StagePackagedExportPanel
+              stage={activeStage}
+              seqClipIds={seqClipIds}
+              onStageUpserted={onStageUpserted}
+              onNotify={onNotify}
+            />
           </div>
         </section>
       )}

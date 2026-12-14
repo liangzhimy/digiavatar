@@ -10,8 +10,78 @@ export const VIDEO_CREDIT_COST_BY_RESOLUTION: Record<VideoResolution, number> = 
   '1080p': 20,
 };
 
+export interface VideoDurationCreditTier {
+  id: string;
+  minSec: number;
+  maxSec: number | null;
+  multiplier: number;
+  label: string;
+}
+
+export const VIDEO_DURATION_CREDIT_TIERS: VideoDurationCreditTier[] = [
+  { id: 'short', minSec: 1, maxSec: 6, multiplier: 1, label: '≤6秒（1x 标准）' },
+  { id: 'medium', minSec: 7, maxSec: 12, multiplier: 1.5, label: '7~12秒（1.5x 向上取整）' },
+  { id: 'long', minSec: 13, maxSec: 20, multiplier: 2, label: '13~20秒（2x 长段）' },
+  { id: 'extended', minSec: 21, maxSec: null, multiplier: 3, label: '>20秒（3x 超长口播）' },
+];
+
+export interface VideoCreditCostBreakdown {
+  resolution: VideoResolution;
+  durationSec: number;
+  baseCost: number;
+  multiplier: number;
+  tierId: string;
+  tierLabel: string;
+  totalCost: number;
+  explanation: string;
+}
+
 export function getVideoGenerationCreditCost(resolution: VideoResolution): number {
   return VIDEO_CREDIT_COST_BY_RESOLUTION[resolution] ?? 5;
+}
+
+/**
+ * 按「分辨率 × 时长」阶梯倍率核算精确视频积分：
+ * - <=6s（或未传时长）：1x（480P=5 / 720P=10 / 1080P=20，完全兼容原有基础档）
+ * - 7~12s：1.5x 向上取整（480P=8 / 720P=15 / 1080P=30）
+ * - 13~20s：2x（480P=10 / 720P=20 / 1080P=40）
+ * - >20s：3x（480P=15 / 720P=30 / 1080P=60）
+ */
+export function getVideoGenerationCreditBreakdown(
+  resolution: VideoResolution,
+  durationSec?: number
+): VideoCreditCostBreakdown {
+  const baseCost = getVideoGenerationCreditCost(resolution);
+  const effectiveDuration =
+    typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 0
+      ? Math.round(durationSec)
+      : 5;
+
+  const tier =
+    VIDEO_DURATION_CREDIT_TIERS.find(
+      (t) => effectiveDuration >= t.minSec && (t.maxSec === null || effectiveDuration <= t.maxSec)
+    ) || VIDEO_DURATION_CREDIT_TIERS[0]!;
+
+  const totalCost = Math.ceil(baseCost * tier.multiplier);
+  const explanation = `${resolution.toUpperCase()} 基础 ${baseCost} 分 × ${tier.multiplier}x（${tier.label}）= ${totalCost} 积分`;
+
+  return {
+    resolution,
+    durationSec: effectiveDuration,
+    baseCost,
+    multiplier: tier.multiplier,
+    tierId: tier.id,
+    tierLabel: tier.label,
+    totalCost,
+    explanation,
+  };
+}
+
+export function getVideoGenerationCreditCostForDuration(
+  resolution: VideoResolution,
+  durationSec?: number
+): number {
+  return getVideoGenerationCreditBreakdown(resolution, durationSec).totalCost;
 }
 
 export type MembershipTier = 'free' | 'pro' | 'studio';

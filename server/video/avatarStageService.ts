@@ -40,7 +40,7 @@ import {
 import {
   BillingService,
   billingService,
-  getVideoGenerationCreditCost,
+  getVideoGenerationCreditCostForDuration,
 } from '../billing/billingStore.js';
 
 export interface StageCommandEvent {
@@ -428,6 +428,10 @@ export function updateAvatarStage(
   patch: {
     name?: string;
     voiceDescriptor?: string;
+    voiceSampleUrl?: string | null;
+    voiceSampleName?: string | null;
+    voiceCloneProvider?: string | null;
+    voiceCloneId?: string | null;
     aspectRatio?: VideoAspectRatio;
     resolution?: VideoResolution;
     visualStyle?: PersonaVisualStyle;
@@ -443,6 +447,27 @@ export function updateAvatarStage(
     }
     if (typeof patch.voiceDescriptor === 'string') {
       stage.voiceDescriptor = patch.voiceDescriptor.trim().slice(0, 200);
+    }
+    if (patch.voiceSampleUrl === null) {
+      stage.voiceSampleUrl = undefined;
+      stage.voiceSampleName = undefined;
+    } else if (typeof patch.voiceSampleUrl === 'string') {
+      stage.voiceSampleUrl = patch.voiceSampleUrl.trim() || undefined;
+    }
+    if (patch.voiceSampleName === null) {
+      stage.voiceSampleName = undefined;
+    } else if (typeof patch.voiceSampleName === 'string') {
+      stage.voiceSampleName = patch.voiceSampleName.trim().slice(0, 120) || undefined;
+    }
+    if (patch.voiceCloneProvider === null) {
+      stage.voiceCloneProvider = undefined;
+    } else if (typeof patch.voiceCloneProvider === 'string') {
+      stage.voiceCloneProvider = patch.voiceCloneProvider.trim().slice(0, 60) || undefined;
+    }
+    if (patch.voiceCloneId === null) {
+      stage.voiceCloneId = undefined;
+    } else if (typeof patch.voiceCloneId === 'string') {
+      stage.voiceCloneId = patch.voiceCloneId.trim().slice(0, 120) || undefined;
     }
     if (patch.aspectRatio) stage.aspectRatio = patch.aspectRatio;
     if (patch.resolution) stage.resolution = patch.resolution;
@@ -1090,7 +1115,7 @@ export async function startAvatarStageClipGeneration(params: {
     clip = stage.clips.find((c) => c.id === params.clipId)!;
   }
 
-  const creditsCost = getVideoGenerationCreditCost(clip.resolution);
+  const creditsCost = getVideoGenerationCreditCostForDuration(clip.resolution, clip.durationSec);
   const debit = billing.consumeCredit(
     params.userId,
     creditsCost,

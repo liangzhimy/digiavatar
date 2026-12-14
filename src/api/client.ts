@@ -14,6 +14,10 @@ import type {
   PersonaVisualStyle,
   PromoConfig,
   RefineReferenceAttachment,
+  StageBatchEstimate,
+  StageBatchJob,
+  StageBgmPreset,
+  StageOrphanMediaCleanupReport,
   VaultCatalogItem,
   VaultCatalogResponse,
   VideoAspectRatio,
@@ -210,6 +214,10 @@ export const api = {
     payload: {
       name?: string;
       voiceDescriptor?: string;
+      voiceSampleUrl?: string | null;
+      voiceSampleName?: string | null;
+      voiceCloneProvider?: string | null;
+      voiceCloneId?: string | null;
       aspectRatio?: VideoAspectRatio;
       resolution?: VideoResolution;
       visualStyle?: PersonaVisualStyle;
@@ -388,6 +396,119 @@ export const api = {
     requestJson<{ stage: AvatarStageEntity; exportItem: AvatarStageExportItem }>(
       `/api/avatar-stages/${encodeURIComponent(stageId)}/export`,
       { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  estimateStageBatch: (
+    stageId: string,
+    payload?: { clipIds?: string[]; includeReady?: boolean }
+  ) =>
+    requestJson<{ estimate: StageBatchEstimate }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/batch-estimate`,
+      { method: 'POST', body: JSON.stringify(payload || {}) }
+    ),
+
+  startStageBatchGenerate: (
+    stageId: string,
+    payload?: {
+      clipIds?: string[];
+      includeReady?: boolean;
+      concurrency?: number;
+      dryRun?: boolean;
+    }
+  ) =>
+    requestJson<{
+      dryRun?: boolean;
+      batch?: StageBatchJob;
+      estimate: StageBatchEstimate;
+      stage?: AvatarStageEntity;
+      account?: AccountProfile;
+    }>(`/api/avatar-stages/${encodeURIComponent(stageId)}/batch-generate`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+
+  getStageBatchStatus: (stageId: string) =>
+    requestJson<{ batch: StageBatchJob | null; stage: AvatarStageEntity }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/batch-status`
+    ),
+
+  cancelStageBatch: (stageId: string) =>
+    requestJson<{ batch: StageBatchJob; cancelled: boolean }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/batch-cancel`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+
+  getStageBgmPresets: (stageId: string) =>
+    requestJson<{ presets: StageBgmPreset[] }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/bgm-presets`
+    ),
+
+  uploadStageBgm: (
+    stageId: string,
+    payload: { dataUrl: string; fileName?: string }
+  ) =>
+    requestJson<{ bgmUrl: string; bgmTitle: string; sizeBytes: number }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/bgm-upload`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  exportPackagedAvatarStage: (
+    stageId: string,
+    payload: {
+      clipIds: string[];
+      title?: string;
+      transitionMode?: 'direct' | 'micro-blend';
+      autoInsertBridges?: boolean;
+      generateSubtitles?: boolean;
+      burnSubtitles?: boolean;
+      bgmPreset?: 'none' | 'soft_piano' | 'upbeat_live';
+      bgmUrl?: string;
+      bgmTitle?: string;
+      bgmVolume?: number;
+    }
+  ) =>
+    requestJson<{
+      stage: AvatarStageEntity;
+      exportItem: AvatarStageExportItem;
+      subtitleUrl?: string;
+      subtitleCueCount: number;
+      hasBurnedSubtitles: boolean;
+      subtitleBurnWarning?: string;
+      bgmTitle?: string;
+      resolutionLabel: string;
+    }>(`/api/avatar-stages/${encodeURIComponent(stageId)}/export-packaged`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  uploadStageVoiceSample: (
+    stageId: string,
+    payload: {
+      dataUrl: string;
+      fileName?: string;
+      voiceCloneProvider?: string;
+      voiceCloneId?: string;
+    }
+  ) =>
+    requestJson<{
+      stage: AvatarStageEntity;
+      voiceSampleUrl: string;
+      voiceSampleName: string;
+    }>(`/api/avatar-stages/${encodeURIComponent(stageId)}/voice-sample`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteStageVoiceSample: (stageId: string) =>
+    requestJson<{ stage: AvatarStageEntity }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/voice-sample`,
+      { method: 'DELETE' }
+    ),
+
+  cleanOrphanStageMedia: (dryRun = true) =>
+    requestJson<{ report: StageOrphanMediaCleanupReport }>(
+      '/api/avatar-stages/maintenance/clean-media',
+      { method: 'POST', body: JSON.stringify({ dryRun }) }
     ),
   listPersonas: () => requestJson<{ personas: PersonaEntity[] }>('/api/personas'),
   getPersona: (id: string) =>
