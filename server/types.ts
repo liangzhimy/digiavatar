@@ -408,6 +408,10 @@ export interface AvatarStageExportItem {
   videoUrl: string;
   durationSec: number;
   transitionMode: 'direct' | 'micro-blend';
+  subtitleUrl?: string;
+  hasBurnedSubtitles?: boolean;
+  bgmTitle?: string;
+  resolutionLabel?: string;
   createdAt: string;
 }
 
@@ -418,6 +422,10 @@ export interface AvatarStageEntity {
   personaName: string;
   voiceDescriptor: string;
   webhookToken?: string;
+  voiceSampleUrl?: string;
+  voiceSampleName?: string;
+  voiceCloneProvider?: string;
+  voiceCloneId?: string;
   aspectRatio: VideoAspectRatio;
   resolution: VideoResolution;
   visualStyle?: PersonaVisualStyle;

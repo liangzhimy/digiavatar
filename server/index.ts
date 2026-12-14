@@ -79,6 +79,7 @@ import {
   updateAvatarStageScene,
 } from './video/avatarStageService.js';
 import { registerAvatarStageLiveRoutes } from './video/stageLiveHub.js';
+import { registerAvatarStageProductionRoutes } from './video/stageBatchQueue.js';
 import { buildDeterministicUgcMeta } from './billing/ugcAttribution.js';
 import type {
   AvatarStageClipKind,
@@ -264,6 +265,10 @@ export function sanitizeAvatarStageForClient(stage: AvatarStageEntity) {
     personaName: stage.personaName,
     voiceDescriptor: stage.voiceDescriptor,
     webhookToken: stage.webhookToken,
+    voiceSampleUrl: stage.voiceSampleUrl,
+    voiceSampleName: stage.voiceSampleName,
+    voiceCloneProvider: stage.voiceCloneProvider,
+    voiceCloneId: stage.voiceCloneId,
     aspectRatio: stage.aspectRatio,
     resolution: stage.resolution,
     visualStyle: stage.visualStyle,
@@ -327,6 +332,10 @@ export function sanitizeAvatarStageForClient(stage: AvatarStageEntity) {
       videoUrl: e.videoUrl,
       durationSec: e.durationSec,
       transitionMode: e.transitionMode,
+      subtitleUrl: e.subtitleUrl,
+      hasBurnedSubtitles: e.hasBurnedSubtitles,
+      bgmTitle: e.bgmTitle,
+      resolutionLabel: e.resolutionLabel,
       createdAt: e.createdAt,
     })),
     createdAt: stage.createdAt,
@@ -1274,6 +1283,30 @@ app.patch('/api/avatar-stages/:id', (req, res) => {
   const updated = updateAvatarStage(req.params.id, {
     name: typeof body.name === 'string' ? body.name : undefined,
     voiceDescriptor: typeof body.voiceDescriptor === 'string' ? body.voiceDescriptor : undefined,
+    voiceSampleUrl:
+      body.voiceSampleUrl === null
+        ? null
+        : typeof body.voiceSampleUrl === 'string'
+          ? body.voiceSampleUrl
+          : undefined,
+    voiceSampleName:
+      body.voiceSampleName === null
+        ? null
+        : typeof body.voiceSampleName === 'string'
+          ? body.voiceSampleName
+          : undefined,
+    voiceCloneProvider:
+      body.voiceCloneProvider === null
+        ? null
+        : typeof body.voiceCloneProvider === 'string'
+          ? body.voiceCloneProvider
+          : undefined,
+    voiceCloneId:
+      body.voiceCloneId === null
+        ? null
+        : typeof body.voiceCloneId === 'string'
+          ? body.voiceCloneId
+          : undefined,
     aspectRatio,
     resolution,
     visualStyle: body.visualStyle,
@@ -1643,6 +1676,14 @@ app.post('/api/avatar-stages/:id/export', async (req, res) => {
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : '离线无缝合片导出失败' });
   }
+});
+
+registerAvatarStageProductionRoutes(app, {
+  getRequestUser,
+  sanitizeAvatarStageForClient,
+  sanitizeUserForClient,
+  billingService,
+  getEffectiveSettings,
 });
 
 // ==================== 账号、包月会员与兑换码核销 ====================

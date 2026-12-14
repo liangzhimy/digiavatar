@@ -159,6 +159,10 @@ export interface AvatarStageExportItem {
   videoUrl: string;
   durationSec: number;
   transitionMode: 'direct' | 'micro-blend';
+  subtitleUrl?: string;
+  hasBurnedSubtitles?: boolean;
+  bgmTitle?: string;
+  resolutionLabel?: string;
   createdAt: string;
 }
 
@@ -190,6 +194,10 @@ export interface AvatarStageEntity {
   personaName: string;
   voiceDescriptor: string;
   webhookToken?: string;
+  voiceSampleUrl?: string;
+  voiceSampleName?: string;
+  voiceCloneProvider?: string;
+  voiceCloneId?: string;
   aspectRatio: VideoAspectRatio;
   resolution: VideoResolution;
   visualStyle?: PersonaVisualStyle;
@@ -199,6 +207,100 @@ export interface AvatarStageEntity {
   exports: AvatarStageExportItem[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface StageCreditDurationTier {
+  id: string;
+  minSec: number;
+  maxSec: number | null;
+  multiplier: number;
+  label: string;
+}
+
+export type StageBatchItemStatus =
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface StageBatchItem {
+  clipId: string;
+  title: string;
+  commandLabel: string;
+  resolution: VideoResolution;
+  durationSec: number;
+  estimatedCredits: number;
+  actualCredits?: number;
+  status: StageBatchItemStatus;
+  error?: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export interface StageBatchJob {
+  batchId: string;
+  stageId: string;
+  status: 'queued' | 'running' | 'completed' | 'cancelled' | 'failed';
+  concurrency: number;
+  total: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+  currentClipId?: string;
+  currentClipIds: string[];
+  estimatedTotalCredits: number;
+  spentCredits: number;
+  items: StageBatchItem[];
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+}
+
+export interface StageBatchEstimate {
+  stageId: string;
+  clipCount: number;
+  estimatedTotalCredits: number;
+  creditsRemaining?: number;
+  sufficientCredits?: boolean;
+  items: Array<{
+    clipId: string;
+    title: string;
+    commandLabel: string;
+    resolution: VideoResolution;
+    durationSec: number;
+    baseCost: number;
+    multiplier: number;
+    tierLabel: string;
+    credits: number;
+    hasAnchors: boolean;
+    missingAnchorReason?: string;
+  }>;
+  durationTiers: StageCreditDurationTier[];
+}
+
+export interface StageBgmPreset {
+  id: string;
+  title: string;
+  description: string;
+}
+
+export interface StageOrphanMediaCleanupReport {
+  dryRun: boolean;
+  scannedStageFileCount: number;
+  referencedMediaCount: number;
+  orphanCount: number;
+  reclaimableBytes: number;
+  reclaimableMb: number;
+  deletedCount: number;
+  freedBytes: number;
+  freedMb: number;
+  orphanFiles: Array<{
+    fileName: string;
+    mediaUrl: string;
+    sizeBytes: number;
+    updatedAt: string;
+  }>;
 }
 
 export interface PersonaVisualStyle {
