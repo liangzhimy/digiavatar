@@ -39,11 +39,44 @@ export interface SeamlessStagePlayerProps {
   onLog?: (entry: StagePlaybackLogEntry) => void;
 }
 
+const MAX_BLOB_CACHE_SIZE = 8;
+
+interface BlobCacheEntry {
+  objectUrl: string;
+  lastUsedAt: number;
+}
+
+interface DeckAudioNodes {
+  source: MediaElementAudioSourceNode;
+  gain: GainNode;
+}
+
 function nowTimeText(): string {
   const d = new Date();
   return [d.getHours(), d.getMinutes(), d.getSeconds()]
     .map((n) => String(n).padStart(2, '0'))
     .join(':');
+}
+
+function isSpokenOrActionClip(clip: AvatarStageClip): boolean {
+  return (
+    Boolean(clip.speechScript && clip.speechScript.trim().length > 0) ||
+    clip.kind === 'talking_script' ||
+    clip.kind === 'action_clip'
+  );
+}
+
+function isSameOriginPlayableUrl(src: string): boolean {
+  const clean = (src || '').trim();
+  if (!clean) return false;
+  if (clean.startsWith('blob:') || clean.startsWith('/')) return true;
+  if (typeof window === 'undefined') return false;
+  try {
+    const parsed = new URL(clean, window.location.origin);
+    return parsed.origin === window.location.origin;
+  } catch {
+    return false;
+  }
 }
 
 function findClientTransitionPath(
@@ -73,12 +106,44 @@ function findClientTransitionPath(
   return null;
 }
 
+function collectScenePriorityUrls(
+  stage: AvatarStageEntity,
+  sceneId: string,
+  queuedClips: AvatarStageClip[]
+): string[] {
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const pushUrl = (u?: string) => {
+    if (!u || seen.has(u) || ordered.length >= MAX_BLOB_CACHE_SIZE) return;
+    seen.add(u);
+    ordered.push(u);
+  };
+
+  for (const q of queuedClips) pushUrl(q.videoUrl);
+  for (const c of stage.clips) {
+    if (c.sceneId === sceneId && c.kind === 'idle_loop') pushUrl(c.videoUrl);
+  }
+  for (const c of stage.clips) {
+    if (c.sceneId === sceneId && c.kind === 'scene_transition') pushUrl(c.videoUrl);
+  }
+  for (const c of stage.clips) {
+    if (
+      c.sceneId === sceneId &&
+      c.kind !== 'idle_loop' &&
+      c.kind !== 'scene_transition'
+    ) {
+      pushUrl(c.videoUrl);
+    }
+  }
+  return ordered;
+}
+
 /**
  * 广播级双轨 Pre-Roll 零卡顿无缝播放器：
- * 1) 提前 0.9s 后台加载下一段视频到内存 Blob 并停在首帧解码完成；
- * 2) 提前 0.24s 后台轨道即启动真正解码播放（Pre-Roll），确保后台帧已在运动中；
- * 3) 前台剩余 0.14s 时（前台也仍在流畅运动、绝不撞到结尾停顿），毫秒级触发 110ms GPU 硬件动量交叉切换，彻底消灭“结尾停住卡一下”；
- * 4) 开声时叠加极轻连续室内环境空气声（WebAudio Room Tone），消除切换时的声音真空断档。
+ * 1) 提前 0.9s 后台加载下一段视频到场景 LRU 内存 Blob 缓存（上限 8 条自动淘汰防 OOM）；
+ * 2) 无对白待机/转场在 0.24s 后台预起播、0.14s 动量切轨；带口播/动作音轨在 0.06s 同步起播+淡入杜绝吞首字；
+ * 3) 双 `<video>` 轨道接入 WebAudio MediaElementAudioSourceNode + GainNode，切轨做 60~100ms 交叉淡化消灭咔哒声；
+ * 4) 开声时叠加极轻连续室内环境空气声（Room Tone），消除切换时的声音真空断档。
  */
 export const SeamlessStagePlayer = forwardRef<
   SeamlessStagePlayerHandle,
@@ -96,6 +161,7 @@ export const SeamlessStagePlayer = forwardRef<
   const activeClipRef = useRef<AvatarStageClip | null>(null);
   const [queuePreview, setQueuePreview] = useState<AvatarStageClip[]>([]);
   const [preloadedCount, setPreloadedCount] = useState<number>(0);
+  const [priorityTargetCount, setPriorityTargetCount] = useState<number>(0);
   const [paused, setPaused] = useState<boolean>(false);
 
   const stageRef = useRef<AvatarStageEntity>(stage);
@@ -106,7 +172,7 @@ export const SeamlessStagePlayer = forwardRef<
   mutedRef.current = muted;
 
   const queueRef = useRef<AvatarStageClip[]>([]);
-  const blobUrlMapRef = useRef<Map<string, string>>(new Map());
+  const blobCacheRef = useRef<Map<string, BlobCacheEntry>>(new Map());
   const standbyStateRef = useRef<{
     deck: 0 | 1;
     clip: AvatarStageClip;
@@ -115,24 +181,127 @@ export const SeamlessStagePlayer = forwardRef<
   const isHandingOffRef = useRef<boolean>(false);
   const idleCursorRef = useRef<number>(0);
 
-  // 连续极轻室内氛围底噪（Room Tone），避免切段时出现彻底静音断档感
-  const roomToneRef = useRef<{ ctx: AudioContext; gain: GainNode } | null>(null);
+  // 共享 WebAudio 上下文 + 双轨 GainNode + 极轻室内氛围底噪（Room Tone）
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const roomToneGainRef = useRef<GainNode | null>(null);
+  const deckAudioMapRef = useRef<WeakMap<HTMLVideoElement, DeckAudioNodes>>(new WeakMap());
+  const deckAudioFailedRef = useRef<WeakSet<HTMLVideoElement>>(new WeakSet());
 
+  const getDeckEl = useCallback((deck: 0 | 1) => {
+    return deck === 0 ? deck0Ref.current : deck1Ref.current;
+  }, []);
+
+  const ensureAudioContext = useCallback((): AudioContext | null => {
+    if (typeof AudioContext === 'undefined') return null;
+    if (!audioCtxRef.current) {
+      try {
+        audioCtxRef.current = new AudioContext();
+      } catch {
+        return null;
+      }
+    }
+    return audioCtxRef.current;
+  }, []);
+
+  const ensureDeckAudioNodes = useCallback(
+    (el: HTMLVideoElement | null): { ctx: AudioContext; nodes: DeckAudioNodes } | null => {
+      if (!el) return null;
+      if (deckAudioFailedRef.current.has(el)) return null;
+      const currentUrl = el.currentSrc || el.src;
+      if (currentUrl && !isSameOriginPlayableUrl(currentUrl)) return null;
+
+      const ctx = ensureAudioContext();
+      if (!ctx) return null;
+
+      const existing = deckAudioMapRef.current.get(el);
+      if (existing) {
+        return { ctx, nodes: existing };
+      }
+
+      try {
+        const source = ctx.createMediaElementSource(el);
+        const gain = ctx.createGain();
+        gain.gain.value = 0;
+        source.connect(gain);
+        gain.connect(ctx.destination);
+        const nodes: DeckAudioNodes = { source, gain };
+        deckAudioMapRef.current.set(el, nodes);
+        return { ctx, nodes };
+      } catch {
+        deckAudioFailedRef.current.add(el);
+        return null;
+      }
+    },
+    [ensureAudioContext]
+  );
+
+  // 挂载时初始化双轨默认静音（满足浏览器自动播放策略，并由命令式音频管线接管 muted）
   useEffect(() => {
+    if (deck0Ref.current) deck0Ref.current.muted = true;
+    if (deck1Ref.current) deck1Ref.current.muted = true;
+  }, []);
+
+  // 同步全局静音与 Room Tone 底噪
+  useEffect(() => {
+    const activeEl = getDeckEl(activeDeckRef.current);
+    const standbyEl = getDeckEl(activeDeckRef.current === 0 ? 1 : 0);
+
+    if (muted) {
+      const ctx = audioCtxRef.current;
+      if (ctx) {
+        const now = ctx.currentTime;
+        for (const el of [activeEl, standbyEl]) {
+          const node = el ? deckAudioMapRef.current.get(el) : undefined;
+          if (node) {
+            node.gain.gain.cancelScheduledValues(now);
+            node.gain.gain.setTargetAtTime(0, now, 0.03);
+          }
+        }
+      }
+      if (activeEl) activeEl.muted = true;
+      if (standbyEl) standbyEl.muted = true;
+    } else if (activeEl) {
+      const attached = ensureDeckAudioNodes(activeEl);
+      if (attached) {
+        if (attached.ctx.state === 'suspended') {
+          void attached.ctx.resume().catch(() => {});
+        }
+        activeEl.muted = false;
+        const now = attached.ctx.currentTime;
+        attached.nodes.gain.gain.cancelScheduledValues(now);
+        attached.nodes.gain.gain.setValueAtTime(attached.nodes.gain.gain.value, now);
+        attached.nodes.gain.gain.linearRampToValueAtTime(1, now + 0.08);
+        if (standbyEl) {
+          const standbyNode = deckAudioMapRef.current.get(standbyEl);
+          if (standbyNode) {
+            standbyNode.gain.gain.cancelScheduledValues(now);
+            standbyNode.gain.gain.setValueAtTime(0, now);
+          }
+          standbyEl.muted = true;
+        }
+      } else {
+        activeEl.muted = false;
+        if (standbyEl) standbyEl.muted = true;
+      }
+    }
+
     if (muted || paused) {
-      if (roomToneRef.current) {
-        roomToneRef.current.gain.gain.setTargetAtTime(0, roomToneRef.current.ctx.currentTime, 0.08);
+      if (roomToneGainRef.current && audioCtxRef.current) {
+        roomToneGainRef.current.gain.setTargetAtTime(0, audioCtxRef.current.currentTime, 0.08);
       }
       return;
     }
+
     try {
-      if (!roomToneRef.current && typeof AudioContext !== 'undefined') {
-        const ctx = new AudioContext();
+      const ctx = ensureAudioContext();
+      if (!ctx) return;
+      if (!roomToneGainRef.current) {
         const bufferSize = ctx.sampleRate * 3;
         const noiseBuf = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
         const data = noiseBuf.getChannelData(0);
-        // 温暖低频粉红室内空气底噪
-        let b0 = 0, b1 = 0, b2 = 0;
+        let b0 = 0;
+        let b1 = 0;
+        let b2 = 0;
         for (let i = 0; i < bufferSize; i++) {
           const white = Math.random() * 2 - 1;
           b0 = 0.99765 * b0 + white * 0.099046;
@@ -155,28 +324,23 @@ export const SeamlessStagePlayer = forwardRef<
         filter.connect(gain);
         gain.connect(ctx.destination);
         src.start();
-        roomToneRef.current = { ctx, gain };
+        roomToneGainRef.current = gain;
       }
-      if (roomToneRef.current) {
-        if (roomToneRef.current.ctx.state === 'suspended') {
-          void roomToneRef.current.ctx.resume().catch(() => {});
-        }
-        roomToneRef.current.gain.gain.setTargetAtTime(
-          0.035,
-          roomToneRef.current.ctx.currentTime,
-          0.15
-        );
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
       }
+      roomToneGainRef.current.gain.setTargetAtTime(0.035, ctx.currentTime, 0.15);
     } catch {
       // ignore autoplay audio context restriction
     }
-  }, [muted, paused]);
+  }, [ensureAudioContext, ensureDeckAudioNodes, getDeckEl, muted, paused]);
 
   useEffect(() => {
     return () => {
-      if (roomToneRef.current) {
-        void roomToneRef.current.ctx.close().catch(() => {});
-        roomToneRef.current = null;
+      if (audioCtxRef.current) {
+        void audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+        roomToneGainRef.current = null;
       }
     };
   }, []);
@@ -198,18 +362,83 @@ export const SeamlessStagePlayer = forwardRef<
     [stage.clips]
   );
 
-  // 全量预加载至浏览器内存 Blob URL（彻底消灭网络/磁盘解码抖动）
+  const evictLruBlobCacheIfNeeded = useCallback((protectedUrls: Set<string>) => {
+    const cache = blobCacheRef.current;
+    while (cache.size >= MAX_BLOB_CACHE_SIZE) {
+      let victimKey: string | null = null;
+      let oldestTs = Number.POSITIVE_INFINITY;
+
+      // 第一轮：优先淘汰非当前场景/非受保护的缓存项
+      for (const [key, entry] of cache.entries()) {
+        if (protectedUrls.has(key)) continue;
+        if (entry.lastUsedAt < oldestTs) {
+          oldestTs = entry.lastUsedAt;
+          victimKey = key;
+        }
+      }
+
+      // 第二轮：若全在优先集合内，仅保底保护当前正在播与后台待命的两条
+      if (!victimKey) {
+        const hardProtected = new Set<string>();
+        if (activeClipRef.current?.videoUrl) hardProtected.add(activeClipRef.current.videoUrl);
+        if (standbyStateRef.current?.clip.videoUrl) {
+          hardProtected.add(standbyStateRef.current.clip.videoUrl);
+        }
+        for (const [key, entry] of cache.entries()) {
+          if (hardProtected.has(key)) continue;
+          if (entry.lastUsedAt < oldestTs) {
+            oldestTs = entry.lastUsedAt;
+            victimKey = key;
+          }
+        }
+      }
+
+      if (!victimKey) break;
+      const victim = cache.get(victimKey);
+      if (victim) {
+        URL.revokeObjectURL(victim.objectUrl);
+      }
+      cache.delete(victimKey);
+    }
+  }, []);
+
+  // 按场景优先级 LRU 内存 Blob 预加载（上限 8 条，淘汰旧场景释放内存防 OOM）
   useEffect(() => {
     let cancelled = false;
-    const urls = Array.from(
-      new Set(stage.clips.map((c) => c.videoUrl).filter((u): u is string => Boolean(u)))
+    const validStageUrls = new Set(
+      stage.clips.map((c) => c.videoUrl).filter((u): u is string => Boolean(u))
     );
+    const priorityUrls = collectScenePriorityUrls(stage, currentSceneId, queueRef.current);
+    setPriorityTargetCount(priorityUrls.length);
 
-    const loadAll = async () => {
-      let done = 0;
-      for (const url of urls) {
-        if (blobUrlMapRef.current.has(url)) {
-          done += 1;
+    // 清理已从当前主播台删除或已切版本的失效缓存 URL
+    const hardActive = new Set<string>();
+    if (activeClipRef.current?.videoUrl) hardActive.add(activeClipRef.current.videoUrl);
+    if (standbyStateRef.current?.clip.videoUrl) {
+      hardActive.add(standbyStateRef.current.clip.videoUrl);
+    }
+    for (const [rawUrl, entry] of Array.from(blobCacheRef.current.entries())) {
+      if (!validStageUrls.has(rawUrl) && !hardActive.has(rawUrl)) {
+        URL.revokeObjectURL(entry.objectUrl);
+        blobCacheRef.current.delete(rawUrl);
+      }
+    }
+
+    const protectedSet = new Set<string>(priorityUrls);
+    for (const u of hardActive) protectedSet.add(u);
+
+    const loadPriority = async () => {
+      const recount = () => {
+        const count = priorityUrls.filter((u) => blobCacheRef.current.has(u)).length;
+        if (!cancelled) setPreloadedCount(count);
+      };
+      recount();
+
+      for (const url of priorityUrls) {
+        if (cancelled) break;
+        const existing = blobCacheRef.current.get(url);
+        if (existing) {
+          existing.lastUsedAt = Date.now();
           continue;
         }
         try {
@@ -217,60 +446,62 @@ export const SeamlessStagePlayer = forwardRef<
           if (!resp.ok || cancelled) continue;
           const blob = await resp.blob();
           if (cancelled) continue;
+          evictLruBlobCacheIfNeeded(protectedSet);
           const objUrl = URL.createObjectURL(blob);
-          blobUrlMapRef.current.set(url, objUrl);
-          done += 1;
-          setPreloadedCount(done);
+          blobCacheRef.current.set(url, { objectUrl: objUrl, lastUsedAt: Date.now() });
+          recount();
         } catch {
           // 降级直连播放
         }
       }
-      if (!cancelled) setPreloadedCount(done);
+      recount();
     };
 
-    void loadAll();
+    void loadPriority();
     return () => {
       cancelled = true;
     };
-  }, [stage.clips]);
+  }, [currentSceneId, evictLruBlobCacheIfNeeded, stage]);
 
   useEffect(() => {
     return () => {
-      for (const objUrl of blobUrlMapRef.current.values()) {
-        URL.revokeObjectURL(objUrl);
+      for (const entry of blobCacheRef.current.values()) {
+        URL.revokeObjectURL(entry.objectUrl);
       }
-      blobUrlMapRef.current.clear();
+      blobCacheRef.current.clear();
     };
   }, []);
 
-  useEffect(() => {
-    const activeEl = activeDeckRef.current === 0 ? deck0Ref.current : deck1Ref.current;
-    const standbyEl = activeDeckRef.current === 0 ? deck1Ref.current : deck0Ref.current;
-    if (activeEl) activeEl.muted = muted;
-    if (standbyEl) standbyEl.muted = true; // 后台预起播轨道切换前始终静音防串音
-  }, [muted]);
-
-  const getDeckEl = useCallback((deck: 0 | 1) => {
-    return deck === 0 ? deck0Ref.current : deck1Ref.current;
-  }, []);
-
   const resolvePlayableUrl = useCallback((rawUrl: string) => {
-    return blobUrlMapRef.current.get(rawUrl) || rawUrl;
+    const hit = blobCacheRef.current.get(rawUrl);
+    if (hit) {
+      hit.lastUsedAt = Date.now();
+      return hit.objectUrl;
+    }
+    return rawUrl;
   }, []);
 
-  const pickNextIdleForScene = useCallback((sceneId: string): AvatarStageClip | null => {
+  // 无副作用只读窥视下一条待机循环，杜绝 rAF 每秒 60 次狂刷游标
+  const peekNextIdleForScene = useCallback((sceneId: string): AvatarStageClip | null => {
     const st = stageRef.current;
     const sceneIdles = st.clips.filter(
       (c) => c.kind === 'idle_loop' && c.sceneId === sceneId && c.videoUrl
     );
     if (sceneIdles.length > 0) {
-      const chosen = sceneIdles[idleCursorRef.current % sceneIdles.length]!;
-      idleCursorRef.current += 1;
-      return chosen;
+      return sceneIdles[idleCursorRef.current % sceneIdles.length]!;
     }
     const anyInScene = st.clips.find((c) => c.sceneId === sceneId && c.videoUrl);
     if (anyInScene) return anyInScene;
-    return st.clips.find((c) => c.kind === 'idle_loop' && c.videoUrl) || st.clips.find((c) => c.videoUrl) || null;
+    return (
+      st.clips.find((c) => c.kind === 'idle_loop' && c.videoUrl) ||
+      st.clips.find((c) => c.videoUrl) ||
+      null
+    );
+  }, []);
+
+  // 仅在真正消费切轨时递增游标
+  const commitIdleCursor = useCallback(() => {
+    idleCursorRef.current += 1;
   }, []);
 
   const loadIntoStandbyDeck = useCallback(
@@ -289,6 +520,12 @@ export const SeamlessStagePlayer = forwardRef<
 
       const playable = resolvePlayableUrl(clip.videoUrl);
       el.muted = true;
+      const existingNode = deckAudioMapRef.current.get(el);
+      if (existingNode && audioCtxRef.current) {
+        const now = audioCtxRef.current.currentTime;
+        existingNode.gain.gain.cancelScheduledValues(now);
+        existingNode.gain.gain.setValueAtTime(0, now);
+      }
       if (el.getAttribute('data-clip-id') !== clip.id || el.src !== playable) {
         el.setAttribute('data-clip-id', clip.id);
         el.src = playable;
@@ -308,7 +545,7 @@ export const SeamlessStagePlayer = forwardRef<
     [getDeckEl, resolvePlayableUrl]
   );
 
-  // Pre-Roll：提前在后台静音启动解码播放，确保切换瞬间后台已经处于流畅动态帧
+  // Pre-Roll：提前在后台静音启动解码播放，确保无对白待机/转场切换瞬间已处于流畅动态帧
   const prerollStandbyDeck = useCallback(
     (clip: AvatarStageClip) => {
       const nextDeck = loadIntoStandbyDeck(clip);
@@ -337,6 +574,48 @@ export const SeamlessStagePlayer = forwardRef<
     [getDeckEl, loadIntoStandbyDeck]
   );
 
+  const crossfadeDeckAudio = useCallback(
+    (nextEl: HTMLVideoElement, prevEl: HTMLVideoElement | null, fadeMs: number) => {
+      const fadeSec = Math.max(0.06, Math.min(0.1, fadeMs / 1000));
+      if (mutedRef.current) {
+        nextEl.muted = true;
+        if (prevEl && prevEl !== nextEl) prevEl.muted = true;
+        return;
+      }
+
+      const nextAttached = ensureDeckAudioNodes(nextEl);
+      if (nextAttached) {
+        const { ctx, nodes: nextNodes } = nextAttached;
+        if (ctx.state === 'suspended') {
+          void ctx.resume().catch(() => {});
+        }
+        nextEl.muted = false;
+        const now = ctx.currentTime;
+        nextNodes.gain.gain.cancelScheduledValues(now);
+        nextNodes.gain.gain.setValueAtTime(0, now);
+        nextNodes.gain.gain.linearRampToValueAtTime(1, now + fadeSec);
+
+        if (prevEl && prevEl !== nextEl) {
+          const prevNodes = deckAudioMapRef.current.get(prevEl);
+          if (prevNodes) {
+            prevNodes.gain.gain.cancelScheduledValues(now);
+            prevNodes.gain.gain.setValueAtTime(prevNodes.gain.gain.value, now);
+            prevNodes.gain.gain.linearRampToValueAtTime(0, now + fadeSec);
+          } else {
+            prevEl.muted = true;
+          }
+        }
+      } else {
+        // 安全回落：跨域或不支持 WebAudio 时降级控制 muted
+        nextEl.muted = false;
+        if (prevEl && prevEl !== nextEl) {
+          prevEl.muted = true;
+        }
+      }
+    },
+    [ensureDeckAudioNodes]
+  );
+
   const commitClipPlayback = useCallback(
     async (clip: AvatarStageClip, blendDurationMs = 110) => {
       if (!clip.videoUrl) return;
@@ -348,7 +627,9 @@ export const SeamlessStagePlayer = forwardRef<
         const prevEl = getDeckEl(prevDeck);
         if (!nextEl) return;
 
+        const spoken = isSpokenOrActionClip(clip);
         const alreadyRolling =
+          !spoken &&
           standbyStateRef.current?.deck === nextDeck &&
           standbyStateRef.current.clip.id === clip.id &&
           standbyStateRef.current.prerollStarted &&
@@ -382,8 +663,10 @@ export const SeamlessStagePlayer = forwardRef<
           }
         }
 
-        // 解锁新轨道音量并立即做 GPU 硬件加速动量交叉切轨（此时两轨都在自然运动中，0ms 卡顿）
-        nextEl.muted = mutedRef.current;
+        // 平滑 60~100ms 音频交叉淡化 + GPU 硬件加速动量交叉切轨
+        const audioFadeMs = Math.max(60, Math.min(100, blendDurationMs || 80));
+        crossfadeDeckAudio(nextEl, prevEl, audioFadeMs);
+
         setTransitionMs(blendDurationMs);
         activeDeckRef.current = nextDeck;
         setActiveDeck(nextDeck);
@@ -403,14 +686,14 @@ export const SeamlessStagePlayer = forwardRef<
           onSceneChanged?.(nextScene);
         }
 
-        // 交叉融合完全结束后再静音并暂停旧轨道，绝不出现单帧停滞或闪烁
+        // 交叉融合与音频淡出完全结束后再暂停旧轨道，消灭咔哒声与单帧停滞
         if (prevEl && prevEl !== nextEl) {
-          prevEl.muted = true;
           window.setTimeout(() => {
             if (activeDeckRef.current !== prevDeck) {
+              prevEl.muted = true;
               prevEl.pause();
             }
-          }, Math.max(120, blendDurationMs + 50));
+          }, Math.max(120, Math.max(blendDurationMs, audioFadeMs) + 50));
         }
 
         const sceneObj = stageRef.current.scenes.find((s) => s.id === nextScene);
@@ -425,7 +708,14 @@ export const SeamlessStagePlayer = forwardRef<
         isHandingOffRef.current = false;
       }
     },
-    [emitLog, getDeckEl, loadIntoStandbyDeck, onActiveClipChanged, onSceneChanged]
+    [
+      crossfadeDeckAudio,
+      emitLog,
+      getDeckEl,
+      loadIntoStandbyDeck,
+      onActiveClipChanged,
+      onSceneChanged,
+    ]
   );
 
   const advanceToNextClip = useCallback(
@@ -436,13 +726,16 @@ export const SeamlessStagePlayer = forwardRef<
         nextClip = queueRef.current.shift() || null;
         setQueuePreview([...queueRef.current]);
       } else {
-        nextClip = pickNextIdleForScene(currentSceneIdRef.current);
+        nextClip = peekNextIdleForScene(currentSceneIdRef.current);
+        if (nextClip && nextClip.kind === 'idle_loop') {
+          commitIdleCursor();
+        }
       }
       if (nextClip) {
         void commitClipPlayback(nextClip, blendMs);
       }
     },
-    [commitClipPlayback, paused, pickNextIdleForScene]
+    [commitClipPlayback, commitIdleCursor, paused, peekNextIdleForScene]
   );
 
   // 切换主播台或首次出现可用视频时自动启动当前场景待机循环
@@ -457,20 +750,34 @@ export const SeamlessStagePlayer = forwardRef<
 
     const currentStillExists =
       activeClipRef.current &&
-      stage.clips.some((c) => c.id === activeClipRef.current?.id && c.videoUrl);
+      stage.clips.some(
+        (c) =>
+          c.id === activeClipRef.current?.id &&
+          c.videoUrl === activeClipRef.current?.videoUrl &&
+          Boolean(c.videoUrl)
+      );
 
     if (!currentStillExists && readyVideoClips.length > 0) {
-      const initial = pickNextIdleForScene(validScene);
+      const initial = peekNextIdleForScene(validScene);
       if (initial) {
+        if (initial.kind === 'idle_loop') commitIdleCursor();
         void commitClipPlayback(initial, 0);
       }
     }
-  }, [stage.id, stage.defaultSceneId, stage.scenes, readyVideoClips.length, pickNextIdleForScene, commitClipPlayback]);
+  }, [
+    stage.id,
+    stage.defaultSceneId,
+    stage.scenes,
+    stage.clips,
+    readyVideoClips.length,
+    peekNextIdleForScene,
+    commitIdleCursor,
+    commitClipPlayback,
+  ]);
 
-  // 广播级三阶段帧级调度：
-  // 1) remaining <= 0.90s：后台装载下一轨至首帧；
-  // 2) remaining <= 0.24s：后台轨道无声 Pre-Roll 提前起播进入真实动态帧；
-  // 3) remaining <= 0.14s：两轨均在动态中执行 110ms 零卡顿动量切换（绝不等到撞尾停顿）！
+  // 广播级帧级调度：
+  // - 无对白待机/转场：0.90s 装载首帧 → 0.24s 后台静音 Pre-Roll → 0.14s 动量切轨；
+  // - 带口播/动作音轨：0.90s 装载首帧停在 0.00s → 0.06s 同步起播 + 80ms 音频淡入，杜绝提前静音吞首字！
   useEffect(() => {
     if (paused) return;
     let rafId = 0;
@@ -485,15 +792,23 @@ export const SeamlessStagePlayer = forwardRef<
       ) {
         const remaining = curEl.duration - curEl.currentTime;
         const peek =
-          queueRef.current[0] || pickNextIdleForScene(currentSceneIdRef.current);
+          queueRef.current[0] || peekNextIdleForScene(currentSceneIdRef.current);
 
         if (peek) {
-          if (remaining <= 0.9 && remaining > 0.24) {
-            loadIntoStandbyDeck(peek);
-          } else if (remaining <= 0.24 && remaining > 0.14) {
-            prerollStandbyDeck(peek);
-          } else if (remaining <= 0.14) {
-            advanceToNextClip(110);
+          if (isSpokenOrActionClip(peek)) {
+            if (remaining <= 0.9 && remaining > 0.06) {
+              loadIntoStandbyDeck(peek);
+            } else if (remaining <= 0.06) {
+              advanceToNextClip(80);
+            }
+          } else {
+            if (remaining <= 0.9 && remaining > 0.24) {
+              loadIntoStandbyDeck(peek);
+            } else if (remaining <= 0.24 && remaining > 0.14) {
+              prerollStandbyDeck(peek);
+            } else if (remaining <= 0.14) {
+              advanceToNextClip(110);
+            }
           }
         }
       }
@@ -501,7 +816,14 @@ export const SeamlessStagePlayer = forwardRef<
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [advanceToNextClip, getDeckEl, loadIntoStandbyDeck, paused, pickNextIdleForScene, prerollStandbyDeck]);
+  }, [
+    advanceToNextClip,
+    getDeckEl,
+    loadIntoStandbyDeck,
+    paused,
+    peekNextIdleForScene,
+    prerollStandbyDeck,
+  ]);
 
   const triggerCommand = useCallback(
     (params: {
@@ -537,7 +859,7 @@ export const SeamlessStagePlayer = forwardRef<
           toEnqueue.push(...path);
         } else {
           missingBridge = true;
-          const targetIdle = pickNextIdleForScene(params.targetSceneId);
+          const targetIdle = peekNextIdleForScene(params.targetSceneId);
           if (targetIdle) toEnqueue.push(targetIdle);
         }
       } else {
@@ -571,17 +893,22 @@ export const SeamlessStagePlayer = forwardRef<
 
       queueRef.current.push(...toEnqueue);
       setQueuePreview([...queueRef.current]);
-      loadIntoStandbyDeck(queueRef.current[0]!);
+      const head = queueRef.current[0]!;
+      loadIntoStandbyDeck(head);
 
       const cur = activeClipRef.current;
       if (
         (mode === 'instant' && (!cur || cur.kind === 'idle_loop')) ||
         !cur
       ) {
-        prerollStandbyDeck(queueRef.current[0]!);
-        window.setTimeout(() => {
-          advanceToNextClip(missingBridge ? 180 : 140);
-        }, 60);
+        if (isSpokenOrActionClip(head)) {
+          advanceToNextClip(missingBridge ? 140 : 90);
+        } else {
+          prerollStandbyDeck(head);
+          window.setTimeout(() => {
+            advanceToNextClip(missingBridge ? 180 : 140);
+          }, 60);
+        }
       } else if (missingBridge && mode === 'beat') {
         emitLog('提示：两场景间暂未生成桥接转场，将在本段结束后使用平滑微叠化切换', 'system');
       }
@@ -591,7 +918,7 @@ export const SeamlessStagePlayer = forwardRef<
         missingBridge,
       };
     },
-    [advanceToNextClip, emitLog, loadIntoStandbyDeck, pickNextIdleForScene, prerollStandbyDeck]
+    [advanceToNextClip, emitLog, loadIntoStandbyDeck, peekNextIdleForScene, prerollStandbyDeck]
   );
 
   const playSequence = useCallback(
@@ -614,7 +941,7 @@ export const SeamlessStagePlayer = forwardRef<
       queueRef.current = seq;
       setQueuePreview([...seq]);
       emitLog(`开始整条节目单无缝预演（共 ${seq.length} 段）`, 'system');
-      advanceToNextClip(120);
+      advanceToNextClip(100);
     },
     [advanceToNextClip, emitLog]
   );
@@ -638,7 +965,10 @@ export const SeamlessStagePlayer = forwardRef<
         const data = JSON.parse(msg.data);
         if (data?.type === 'command' && data.event) {
           const ev = data.event;
-          emitLog(`收到外部指令（${ev.source || 'API'}）：${ev.commandKey || ev.targetSceneId || ev.clipId}`, 'system');
+          emitLog(
+            `收到外部指令（${ev.source || 'API'}）：${ev.commandKey || ev.targetSceneId || ev.clipId}`,
+            'system'
+          );
           triggerCommand({
             clipId: ev.clipId,
             commandKey: ev.commandKey,
@@ -697,7 +1027,6 @@ export const SeamlessStagePlayer = forwardRef<
           ref={deck0Ref}
           className="avs-video-deck"
           playsInline
-          muted={muted || activeDeck !== 0}
           onEnded={() => {
             if (activeDeckRef.current === 0) advanceToNextClip(90);
           }}
@@ -712,7 +1041,6 @@ export const SeamlessStagePlayer = forwardRef<
           ref={deck1Ref}
           className="avs-video-deck"
           playsInline
-          muted={muted || activeDeck !== 1}
           onEnded={() => {
             if (activeDeckRef.current === 1) advanceToNextClip(90);
           }}
@@ -760,8 +1088,11 @@ export const SeamlessStagePlayer = forwardRef<
             >
               {paused ? '▶ 继续' : '⏸ 暂停'}
             </button>
-            <span className="avs-preload-chip">
-              Pre-Roll {preloadedCount}/{readyVideoClips.length} 轨
+            <span
+              className="avs-preload-chip"
+              title={`按当前场景及出站转场优先预加载（LRU 上限 ${MAX_BLOB_CACHE_SIZE} 条自动释放旧场景内存）`}
+            >
+              Pre-Roll {preloadedCount}/{priorityTargetCount || readyVideoClips.length} 轨
             </span>
             {activeClip?.seamReport && (
               <span

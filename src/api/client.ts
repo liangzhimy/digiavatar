@@ -265,7 +265,7 @@ export const api = {
   generateSceneAnchorImage: (
     stageId: string,
     sceneId: string,
-    payload?: { outfitNote?: string }
+    payload?: { outfitNote?: string; qaFixNote?: string; useQaSuggestion?: boolean }
   ) =>
     requestJson<{ stage: AvatarStageEntity }>(
       `/api/avatar-stages/${encodeURIComponent(stageId)}/scenes/${encodeURIComponent(sceneId)}/generate-anchor`,
@@ -320,11 +320,21 @@ export const api = {
   planAvatarStageClip: (
     stageId: string,
     clipId: string,
-    payload?: { instruction?: string }
+    payload?: { instruction?: string; useQaSuggestion?: boolean }
   ) =>
     requestJson<{ stage: AvatarStageEntity }>(
       `/api/avatar-stages/${encodeURIComponent(stageId)}/clips/${encodeURIComponent(clipId)}/plan`,
       { method: 'POST', body: JSON.stringify(payload || {}) }
+    ),
+
+  selectAvatarStageClipCandidate: (
+    stageId: string,
+    clipId: string,
+    candidateId: string
+  ) =>
+    requestJson<{ stage: AvatarStageEntity }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/clips/${encodeURIComponent(clipId)}/candidates/${encodeURIComponent(candidateId)}/select`,
+      { method: 'POST', body: JSON.stringify({}) }
     ),
 
   generateAvatarStageClip: (stageId: string, clipId: string) =>

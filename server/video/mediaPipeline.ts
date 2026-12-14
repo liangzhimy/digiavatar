@@ -292,7 +292,7 @@ export async function polishSeamlessVideoClip(params: {
 
   if (hasAudio) {
     filterParts.push(
-      `[0:a]aresample=44100,aformat=channel_layouts=stereo,afade=t=in:st=0:d=0.02,afade=t=out:st=${fadeOutStart}:d=0.025[aout]`
+      `[0:a]aresample=44100,aformat=channel_layouts=stereo,loudnorm=I=-16:TP=-1.5:LRA=11,aresample=44100,aformat=channel_layouts=stereo,afade=t=in:st=0:d=0.02,afade=t=out:st=${fadeOutStart}:d=0.025[aout]`
     );
   } else {
     filterParts.push(`[1:a]aresample=44100,aformat=channel_layouts=stereo[aout]`);

@@ -49,7 +49,7 @@ export interface AvatarStageViewProps {
   onNotify: (msg: string) => void;
 }
 
-const STAGE_DURATIONS = [4, 5, 8, 10, 15, 20, 30];
+const STAGE_DURATIONS = [5, 6, 7, 8, 9, 10, 15, 20, 30];
 const STAGE_RESOLUTIONS: VideoResolution[] = ['480p', '720p', '1080p'];
 const STAGE_RATIOS: VideoAspectRatio[] = ['9:16', '16:9', '3:4', '1:1'];
 
@@ -108,6 +108,7 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
   const [creatingStage, setCreatingStage] = useState(false);
   const [busyClipId, setBusyClipId] = useState<string | null>(null);
   const [busyAnchorSceneId, setBusyAnchorSceneId] = useState<string | null>(null);
+  const [sceneOutfitNotes, setSceneOutfitNotes] = useState<Record<string, string>>({});
   const [demoPacking, setDemoPacking] = useState(false);
 
   // 新增场景弹窗
@@ -121,7 +122,7 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
   const [newClipLabel, setNewClipLabel] = useState('');
   const [newClipSceneId, setNewClipSceneId] = useState('');
   const [newClipTargetSceneId, setNewClipTargetSceneId] = useState('');
-  const [newClipDuration, setNewClipDuration] = useState(5);
+  const [newClipDuration, setNewClipDuration] = useState(6);
 
   // 离线节目单状态
   const [seqClipIds, setSeqClipIds] = useState<string[]>([]);
@@ -169,9 +170,17 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
     }
   }, [activeStage?.id, activeStage?.scenes.length, activeStage?.clips.length]);
 
-  // 自动轮询正在生成中的主播片段
+  // 自动轮询正在生成中或正在异步视觉审片中的主播台
   const generatingStagesKey = stages
-    .filter((st) => st.clips.some((c) => c.generationStatus === 'generating'))
+    .filter(
+      (st) =>
+        st.clips.some(
+          (c) => c.generationStatus === 'generating' || c.qaReview?.status === 'pending'
+        ) ||
+        st.scenes.some(
+          (sc) => sc.anchorStatus === 'generating' || sc.qaReview?.status === 'pending'
+        )
+    )
     .map((st) => st.id)
     .join(',');
 
@@ -315,13 +324,24 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
     onNotify('已复制外部指令触发 curl 命令，可直接接入弹幕或中控脚本');
   };
 
-  const handleGenerateSceneAnchor = async (sceneId: string) => {
+  const handleGenerateSceneAnchor = async (
+    sceneId: string,
+    opts?: { useQaSuggestion?: boolean }
+  ) => {
     if (!activeStage || busyAnchorSceneId) return;
     setBusyAnchorSceneId(sceneId);
     try {
-      const res = await api.generateSceneAnchorImage(activeStage.id, sceneId);
+      const outfitNote = (sceneOutfitNotes[sceneId] || '').trim() || undefined;
+      const res = await api.generateSceneAnchorImage(activeStage.id, sceneId, {
+        outfitNote,
+        useQaSuggestion: opts?.useQaSuggestion,
+      });
       onStageUpserted(res.stage, false);
-      onNotify('场景黄金基准帧已生成，构图与机位已统一锁定');
+      onNotify(
+        opts?.useQaSuggestion
+          ? '已按审片建议重新生成场景黄金基准帧'
+          : '场景黄金基准帧已生成，构图与机位已统一锁定'
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '生成黄金基准帧失败');
     } finally {
@@ -377,18 +397,42 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
     }
   };
 
-  const handlePlanClip = async (clip: AvatarStageClip) => {
+  const handlePlanClip = async (
+    clip: AvatarStageClip,
+    opts?: { useQaSuggestion?: boolean }
+  ) => {
     if (!activeStage || busyClipId) return;
     setBusyClipId(clip.id);
     try {
       await handleSaveSelectedClip();
-      const res = await api.planAvatarStageClip(activeStage.id, clip.id);
+      const res = await api.planAvatarStageClip(activeStage.id, clip.id, {
+        useQaSuggestion: opts?.useQaSuggestion,
+      });
       onStageUpserted(res.stage, false);
-      onNotify(`「${clip.commandLabel}」已完成首尾闭环导演策划`);
+      onNotify(
+        opts?.useQaSuggestion
+          ? `已按视觉审片建议为「${clip.commandLabel}」完成一键重策，可直接重新生成视频`
+          : `「${clip.commandLabel}」已完成首尾闭环导演策划`
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '导演策划失败');
     } finally {
       setBusyClipId(null);
+    }
+  };
+
+  const handleSelectClipCandidate = async (clipId: string, candidateId: string) => {
+    if (!activeStage) return;
+    try {
+      const res = await api.selectAvatarStageClipCandidate(
+        activeStage.id,
+        clipId,
+        candidateId
+      );
+      onStageUpserted(res.stage, false);
+      onNotify('已切换到选定的历史生成版本');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '切换版本失败');
     }
   };
 
@@ -1047,6 +1091,54 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
                         )}
                       </div>
                       <p className="avs-scene-desc">{sc.description}</p>
+                      {sc.anchorSource === 'persona_face' && (
+                        <div className="avs-anchor-fallback-tip">
+                          当前为人物锁脸照兜底，建议点击『AI 生成同人锚点』融入真实直播间环境
+                        </div>
+                      )}
+                      {sc.qaReview?.status === 'pending' && (
+                        <div className="avs-qa-badge pending">视觉审片中…</div>
+                      )}
+                      {sc.qaReview?.status === 'pass' && (
+                        <div className="avs-qa-badge pass">✓ 审片通过 · {sc.qaReview.summary}</div>
+                      )}
+                      {sc.qaReview?.status === 'warning' && (
+                        <div className="avs-qa-card">
+                          <div className="avs-qa-card-head">
+                            <strong>⚠ 审片黄牌 · {sc.qaReview.summary}</strong>
+                            {sc.qaReview.hasAutoFix && (
+                              <button
+                                type="button"
+                                className="avs-tiny-btn primary"
+                                disabled={isGenerating}
+                                onClick={() =>
+                                  void handleGenerateSceneAnchor(sc.id, { useQaSuggestion: true })
+                                }
+                              >
+                                一键按建议重策
+                              </button>
+                            )}
+                          </div>
+                          {sc.qaReview.issues.length > 0 && (
+                            <ul className="avs-qa-issues">
+                              {sc.qaReview.issues.slice(0, 3).map((iss, idx) => (
+                                <li key={`${iss.category}-${idx}`}>
+                                  <span>[{iss.category}]</span> {iss.description}
+                                  {iss.fixHint ? `（建议：${iss.fixHint}）` : ''}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      )}
+                      <input
+                        className="avs-scene-outfit-input"
+                        value={sceneOutfitNotes[sc.id] || ''}
+                        onChange={(e) =>
+                          setSceneOutfitNotes((prev) => ({ ...prev, [sc.id]: e.target.value }))
+                        }
+                        placeholder="本场景穿搭说明（选填，留空默认延续主场景同款穿搭）"
+                      />
                       {sc.anchorError && <p className="avs-err-line">{sc.anchorError}</p>}
                       <div className="avs-scene-actions">
                         <button
@@ -1098,13 +1190,21 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
                     onChange={(e) => {
                       const k = e.target.value as AvatarStageClipKind;
                       setNewClipKind(k);
-                      setNewClipDuration(k === 'talking_script' ? 30 : k === 'idle_loop' ? 4 : 5);
+                      setNewClipDuration(
+                        k === 'talking_script'
+                          ? 15
+                          : k === 'idle_loop'
+                            ? 8
+                            : k === 'scene_transition'
+                              ? 7
+                              : 6
+                      );
                     }}
                   >
-                    <option value="action_clip">指令动作（如比心/点赞/挥手）</option>
+                    <option value="action_clip">指令动作（6~7s · 如比心/点赞/挥手）</option>
                     <option value="talking_script">口播带货 / 知识IP（15s/30s）</option>
-                    <option value="idle_loop">待机循环（4~5s）</option>
-                    <option value="scene_transition">跨场景无缝转场</option>
+                    <option value="idle_loop">待机循环（8~9s）</option>
+                    <option value="scene_transition">跨场景无缝转场（7s）</option>
                   </select>
                   <input
                     placeholder="指令显示名（如：双手指赞 / 30秒护肤口播）"
@@ -1342,6 +1442,12 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
                 </div>
 
                 {selectedClip.extraProductImageUrl && (
+                  <div className="avs-product-fl2v-hint">
+                    提示：当前已挂载商品参考图，渲染引擎会自动切换为多图商品参考模式，不再强制首尾像素双锁，建议保持开启「自动关键帧对齐」结尾微校准。
+                  </div>
+                )}
+
+                {selectedClip.extraProductImageUrl && (
                   <div className="avs-product-preview-bar">
                     <img src={selectedClip.extraProductImageUrl} alt="商品参考图" />
                     <span>已挂载真实带货商品图（渲染时主播将手持展示此商品）</span>
@@ -1406,16 +1512,107 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
                       loop
                       playsInline
                     />
-                    {selectedClip.seamReport && (
-                      <div className={`avs-seam-report grade-${selectedClip.seamReport.grade}`}>
-                        <strong>
-                          无缝度评分：{selectedClip.seamReport.seamScore}/100（首帧{' '}
-                          {selectedClip.seamReport.startMatchScore} · 尾帧{' '}
-                          {selectedClip.seamReport.endMatchScore}）
-                        </strong>
-                        <p>{selectedClip.seamReport.note}</p>
-                      </div>
-                    )}
+                    <div className="avs-preview-meta-col">
+                      {selectedClip.seamReport && (
+                        <div className={`avs-seam-report grade-${selectedClip.seamReport.grade}`}>
+                          <strong>
+                            无缝度评分：{selectedClip.seamReport.seamScore}/100（首帧{' '}
+                            {selectedClip.seamReport.startMatchScore} · 尾帧{' '}
+                            {selectedClip.seamReport.endMatchScore}）
+                          </strong>
+                          <p>{selectedClip.seamReport.note}</p>
+                        </div>
+                      )}
+
+                      {selectedClip.qaReview?.status === 'pending' && (
+                        <div className="avs-qa-badge pending">正在对首/中/尾三帧执行异步视觉审片…</div>
+                      )}
+                      {selectedClip.qaReview?.status === 'pass' && (
+                        <div className="avs-qa-badge pass">
+                          ✓ 视觉审片通过 · {selectedClip.qaReview.summary}
+                        </div>
+                      )}
+                      {selectedClip.qaReview?.status === 'warning' && (
+                        <div className="avs-qa-card">
+                          <div className="avs-qa-card-head">
+                            <strong>⚠ 视觉审片黄牌 · {selectedClip.qaReview.summary}</strong>
+                            <button
+                              type="button"
+                              className="avs-tiny-btn primary"
+                              disabled={busyClipId === selectedClip.id}
+                              onClick={() =>
+                                void handlePlanClip(selectedClip, { useQaSuggestion: true })
+                              }
+                            >
+                              {busyClipId === selectedClip.id ? '重策中…' : '一键按建议重策'}
+                            </button>
+                          </div>
+                          {selectedClip.qaReview.issues.length > 0 && (
+                            <ul className="avs-qa-issues">
+                              {selectedClip.qaReview.issues.map((iss, idx) => (
+                                <li key={`${iss.category}-${idx}`}>
+                                  <span>[{iss.category}]</span> {iss.description}
+                                  {iss.fixHint ? `（建议：${iss.fixHint}）` : ''}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {selectedClip.candidates && selectedClip.candidates.length > 0 && (
+                  <div className="avs-candidates-bar">
+                    <div className="avs-candidates-head">
+                      <strong>
+                        历史版本（{selectedClip.candidates.length}/8 · 点击一键切换 / 回滚）
+                      </strong>
+                    </div>
+                    <div className="avs-candidates-strip">
+                      {selectedClip.candidates.map((cand, idx) => {
+                        const isSelected =
+                          selectedClip.selectedCandidateId === cand.id ||
+                          (!selectedClip.selectedCandidateId &&
+                            selectedClip.videoUrl === cand.videoUrl);
+                        return (
+                          <button
+                            key={cand.id}
+                            type="button"
+                            className={`avs-candidate-card ${isSelected ? 'active' : ''}`}
+                            onClick={() =>
+                              void handleSelectClipCandidate(selectedClip.id, cand.id)
+                            }
+                          >
+                            <div className="avs-candidate-thumb">
+                              {cand.coverImageUrl ? (
+                                <img src={cand.coverImageUrl} alt={`版本 ${idx + 1}`} />
+                              ) : (
+                                <span>V{selectedClip.candidates!.length - idx}</span>
+                              )}
+                              <span className="avs-candidate-tag">
+                                {cand.isDemo ? '演练' : 'AI'}
+                              </span>
+                              {cand.qaReview?.status === 'warning' && (
+                                <span className="avs-candidate-qa-dot warning" title="审片黄牌">
+                                  !
+                                </span>
+                              )}
+                            </div>
+                            <div className="avs-candidate-info">
+                              <strong>
+                                {isSelected ? '● 当前版本' : `版本 #${selectedClip.candidates!.length - idx}`}
+                              </strong>
+                              <span>
+                                {cand.resolution.toUpperCase()} · {cand.durationSec}s
+                                {cand.seamReport ? ` · 无缝${cand.seamReport.seamScore}` : ''}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </div>
