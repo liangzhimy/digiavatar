@@ -14,6 +14,7 @@ import type {
   VisualStylePresetPublic,
 } from './types.js';
 import { AdminConsole } from './components/AdminConsole.js';
+import { AvatarStageFeedView } from './components/AvatarStageFeedView.js';
 import { AvatarStageView } from './components/AvatarStageView.js';
 import { LanguageSwitcher } from './components/LanguageSwitcher.js';
 import { MemberCenterModal } from './components/MemberCenterModal.js';
@@ -103,9 +104,42 @@ const MuseaBrandLogo: React.FC = () => (
   </svg>
 );
 
+function parseAvatarStageFeedRoute(): { stageId: string; showSubtitles: boolean } | null {
+  if (typeof window === 'undefined') return null;
+  const searchParams = new URLSearchParams(window.location.search);
+  if (searchParams.get('feed') === 'avatar-stage') {
+    const stageId = (searchParams.get('stageId') || '').trim();
+    if (stageId) {
+      return {
+        stageId,
+        showSubtitles: searchParams.get('subtitles') !== '0',
+      };
+    }
+  }
+  const hash = window.location.hash || '';
+  const hashMatch = hash.match(/^#\/stage-feed\/([^?&#/]+)(?:\?(.*))?$/);
+  if (hashMatch && hashMatch[1]) {
+    const hashParams = new URLSearchParams(hashMatch[2] || '');
+    return {
+      stageId: decodeURIComponent(hashMatch[1]),
+      showSubtitles: hashParams.get('subtitles') !== '0',
+    };
+  }
+  return null;
+}
+
 export const App: React.FC = () => {
   if (typeof window !== 'undefined' && window.location.pathname.startsWith('/admin')) {
     return <AdminConsole />;
+  }
+  const feedRoute = parseAvatarStageFeedRoute();
+  if (feedRoute) {
+    return (
+      <AvatarStageFeedView
+        stageId={feedRoute.stageId}
+        showSubtitles={feedRoute.showSubtitles}
+      />
+    );
   }
   return <StudioWorkspace />;
 };

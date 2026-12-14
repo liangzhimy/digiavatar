@@ -162,12 +162,34 @@ export interface AvatarStageExportItem {
   createdAt: string;
 }
 
+export type StageCommandPriority = 'normal' | 'high';
+
+export interface StageLivePolicy {
+  cooldownSec: number;
+  allowHighPriorityBypass: boolean;
+}
+
+export interface StageLiveQaItem {
+  id: string;
+  stageId: string;
+  viewerName: string;
+  question: string;
+  answer: string;
+  audioUrl?: string;
+  ttsModel?: string;
+  ttsVoice?: string;
+  ttsError?: string;
+  savedClipId?: string;
+  createdAt: string;
+}
+
 export interface AvatarStageEntity {
   id: string;
   name: string;
   personaId: string;
   personaName: string;
   voiceDescriptor: string;
+  webhookToken?: string;
   aspectRatio: VideoAspectRatio;
   resolution: VideoResolution;
   visualStyle?: PersonaVisualStyle;
