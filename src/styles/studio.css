@@ -6270,31 +6270,88 @@ button {
 /* ============================================================================
    数字主播台 · 向导化极简交互重构（1 → 2 → 3 Stepper / Step 1-3 / Drawer / Modal）
    ============================================================================ */
+.avs-shell .btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 15px;
+  border-radius: 10px;
+  border: 1px solid var(--btn-primary-bg);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.15s ease, opacity 0.15s ease, transform 0.15s ease;
+}
+
+.avs-shell .btn-primary:hover:not(:disabled) {
+  background: var(--btn-primary-hover);
+}
+
+.avs-shell .btn-primary:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.avs-shell .btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.avs-shell .btn-ghost:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-surface-soft);
+}
+
+.avs-shell .avs-tiny-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .avs-wizard-topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: nowrap !important;
-  gap: 10px;
-  padding: 10px 18px !important;
-  min-height: 58px;
+  gap: 8px;
+  padding: 10px 16px !important;
+  min-height: 56px;
+  margin-bottom: 0 !important;
+  border-bottom: 1px solid var(--border-hairline);
 }
 
 .avs-stepper {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
-  flex-shrink: 1;
-  overflow: hidden;
+  flex-shrink: 0;
+  overflow: visible;
 }
 
 .avs-step-node {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 10px;
-  border-radius: 12px;
+  gap: 7px;
+  padding: 5px 9px;
+  border-radius: 11px;
   border: 1px solid var(--border-hairline);
   background: var(--bg-surface-soft);
   color: var(--ink-secondary);
@@ -6329,13 +6386,13 @@ button {
 }
 
 .avs-step-circle {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
   flex-shrink: 0;
   background: var(--bg-well);
@@ -6359,21 +6416,21 @@ button {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  line-height: 1.2;
+  line-height: 1.18;
   min-width: 0;
 }
 
 .avs-step-label {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--ink-primary);
   white-space: nowrap;
 }
 
 .avs-step-sub {
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--ink-secondary);
-  max-width: 112px;
+  max-width: 102px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -6381,7 +6438,7 @@ button {
 
 .avs-step-arrow {
   color: var(--ink-muted);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
   flex-shrink: 0;
   user-select: none;
@@ -6390,16 +6447,21 @@ button {
 .avs-wizard-actions {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   flex-shrink: 0;
   flex-wrap: nowrap !important;
 }
 
 .avs-wizard-actions .avs-stage-switcher {
-  max-width: 138px;
+  width: 124px;
+  max-width: 124px;
   height: 32px;
+  line-height: 30px;
   font-size: 12px;
   padding: 0 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .avs-topbar-create-btn {
@@ -7279,9 +7341,16 @@ button {
   gap: 14px;
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1220px) {
   .avs-step-sub {
     display: none;
+  }
+}
+
+@media (max-width: 1080px) {
+  .avs-wizard-topbar {
+    flex-wrap: wrap !important;
+    row-gap: 8px;
   }
   .avs-wizard-scenes-grid {
     grid-template-columns: 1fr;
