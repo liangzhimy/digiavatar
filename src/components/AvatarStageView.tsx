@@ -19,6 +19,7 @@ import {
   type StagePlaybackLogEntry,
   type StageSwitchMode,
 } from './SeamlessStagePlayer.js';
+import { StageLiveControlPanel } from './StageLiveControlPanel.js';
 import {
   IconCheck,
   IconDownload,
@@ -99,6 +100,7 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
   const [muted, setMuted] = useState<boolean>(true);
   const [currentSceneId, setCurrentSceneId] = useState<string>('');
   const [activePlayingClip, setActivePlayingClip] = useState<AvatarStageClip | null>(null);
+  const [queue, setQueue] = useState<AvatarStageClip[]>([]);
   const [logs, setLogs] = useState<StagePlaybackLogEntry[]>([]);
 
   // 制作间状态
@@ -288,31 +290,6 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
     } else if (res?.missingBridge) {
       onNotify(`已切换到「${targetScene?.name || '新场景'}」（建议生成桥接转场视频以获得 100% 真人走位过渡）`);
     }
-  };
-
-  const handleTestRemoteCommandApi = async (commandKey: string) => {
-    if (!activeStage) return;
-    try {
-      const res = await api.sendAvatarStageCommand(activeStage.id, {
-        currentSceneId: playerRef.current?.getCurrentSceneId() || currentSceneId,
-        commandKey,
-        switchMode,
-        source: 'remote-http-api',
-      });
-      onNotify(
-        `外部指令 API 已触发：${res.plan.stepLabels.join(' → ') || commandKey}`
-      );
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : '远程指令触发失败');
-    }
-  };
-
-  const handleCopyCurlExample = () => {
-    if (!activeStage) return;
-    const origin = window.location.origin;
-    const cmd = `curl -X POST ${origin}/api/avatar-stages/${activeStage.id}/command -H "Content-Type: application/json" -d '{"commandKey":"heart","switchMode":"beat","source":"danmu-bot"}'`;
-    void navigator.clipboard?.writeText(cmd);
-    onNotify('已复制外部指令触发 curl 命令，可直接接入弹幕或中控脚本');
   };
 
   const handleGenerateSceneAnchor = async (sceneId: string) => {
@@ -518,6 +495,20 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
     [activeStage]
   );
 
+  // 快捷键 1~9 映射至前 9 个已就绪的动作/口播片段
+  const shortcutClips = useMemo(
+    () =>
+      [...actionClips, ...talkingClips]
+        .filter((c) => Boolean(c.videoUrl))
+        .slice(0, 9),
+    [actionClips, talkingClips]
+  );
+  const shortcutIndexMap = useMemo(() => {
+    const map = new Map<string, number>();
+    shortcutClips.forEach((c, idx) => map.set(c.id, idx + 1));
+    return map;
+  }, [shortcutClips]);
+
   // 口播字数健康度估算（中文 4.0~4.5 字/秒）
   const speechCount = countChineseChars(clipSpeechDraft);
   const recommendedMinChars = selectedClip ? Math.round(selectedClip.durationSec * 3.5) : 0;
@@ -680,6 +671,7 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
               muted={muted}
               onSceneChanged={setCurrentSceneId}
               onActiveClipChanged={setActivePlayingClip}
+              onQueueChange={setQueue}
               onLog={appendLog}
             />
 
@@ -803,6 +795,7 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
                   const sceneName =
                     activeStage.scenes.find((s) => s.id === clip.sceneId)?.name || '';
                   const isPlaying = activePlayingClip?.id === clip.id;
+                  const shortcutNum = shortcutIndexMap.get(clip.id);
                   return (
                     <button
                       key={clip.id}
@@ -813,7 +806,14 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
                       onClick={() => handleTriggerAction(clip)}
                     >
                       <div className="avs-cmd-btn-top">
-                        <span className="avs-cmd-label">{clip.commandLabel}</span>
+                        <span className="avs-cmd-label">
+                          {shortcutNum !== undefined && (
+                            <span className="avs-kbd-badge" title={`快捷键 ${shortcutNum}`}>
+                              {shortcutNum}
+                            </span>
+                          )}
+                          {clip.commandLabel}
+                        </span>
                         <span className="avs-cmd-dur">{clip.durationSec}s</span>
                       </div>
                       <div className="avs-cmd-btn-sub">
@@ -845,6 +845,7 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
               <div className="avs-cmd-grid">
                 {talkingClips.map((clip) => {
                   const isPlaying = activePlayingClip?.id === clip.id;
+                  const shortcutNum = shortcutIndexMap.get(clip.id);
                   return (
                     <button
                       key={clip.id}
@@ -855,7 +856,14 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
                       onClick={() => handleTriggerAction(clip)}
                     >
                       <div className="avs-cmd-btn-top">
-                        <span className="avs-cmd-label">{clip.commandLabel}</span>
+                        <span className="avs-cmd-label">
+                          {shortcutNum !== undefined && (
+                            <span className="avs-kbd-badge" title={`快捷键 ${shortcutNum}`}>
+                              {shortcutNum}
+                            </span>
+                          )}
+                          {clip.commandLabel}
+                        </span>
                         <span className="avs-cmd-dur">{clip.durationSec}s</span>
                       </div>
                       <div className="avs-cmd-btn-sub">
@@ -868,47 +876,19 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
               </div>
             </div>
 
-            {/* 4. 外部弹幕/中控 API 联动与实时日志 */}
-            <div className="avs-panel-card">
-              <div className="avs-card-head">
-                <div>
-                  <h3>🔌 远程指令 API 联动（SSE 毫秒推送）</h3>
-                  <span className="avs-card-sub">
-                    支持外部直播中控 / 弹幕机器人调用接口实时触发动作与切场景
-                  </span>
-                </div>
-                <div className="avs-inline-actions">
-                  <button
-                    type="button"
-                    className="avs-tiny-btn"
-                    onClick={() => void handleTestRemoteCommandApi('heart')}
-                  >
-                    模拟远程发「比心」
-                  </button>
-                  <button
-                    type="button"
-                    className="avs-tiny-btn"
-                    onClick={handleCopyCurlExample}
-                  >
-                    复制 curl
-                  </button>
-                </div>
-              </div>
-              <div className="avs-log-box">
-                {logs.length === 0 ? (
-                  <div className="avs-log-empty">
-                    待机中…点击上方指令按钮或通过 HTTP API 触发，即可观察无缝切轨日志
-                  </div>
-                ) : (
-                  logs.slice(0, 8).map((item) => (
-                    <div key={item.id} className={`avs-log-row kind-${item.kind}`}>
-                      <span className="avs-log-time">{item.time}</span>
-                      <span className="avs-log-text">{item.text}</span>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
+            {/* 4. OBS 推流源、队列管理、实时弹幕 TTS 问答、Webhook 安全鉴权与防刷屏冷却 */}
+            <StageLiveControlPanel
+              stage={activeStage}
+              currentSceneId={currentSceneId}
+              switchMode={switchMode}
+              queue={queue}
+              shortcutClips={shortcutClips}
+              logs={logs}
+              playerRef={playerRef}
+              onTriggerClip={handleTriggerAction}
+              onStageUpserted={onStageUpserted}
+              onNotify={onNotify}
+            />
           </div>
         </section>
       ) : subTab === 'builder' ? (

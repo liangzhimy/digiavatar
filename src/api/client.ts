@@ -14,6 +14,9 @@ import type {
   PersonaVisualStyle,
   PromoConfig,
   RefineReferenceAttachment,
+  StageCommandPriority,
+  StageLivePolicy,
+  StageLiveQaItem,
   VaultCatalogItem,
   VaultCatalogResponse,
   VideoAspectRatio,
@@ -357,12 +360,16 @@ export const api = {
       clipId?: string;
       targetSceneId?: string;
       switchMode?: 'beat' | 'instant';
+      priority?: StageCommandPriority;
       source?: string;
-    }
+    },
+    options?: { token?: string }
   ) =>
     requestJson<{
       ok: boolean;
-      event: { id: string; createdAt: string };
+      priority?: StageCommandPriority;
+      bypassedCooldown?: boolean;
+      event: { id: string; createdAt: string; priority?: StageCommandPriority };
       plan: {
         stepClipIds: string[];
         stepLabels: string[];
@@ -373,8 +380,63 @@ export const api = {
       };
     }>(`/api/avatar-stages/${encodeURIComponent(stageId)}/command`, {
       method: 'POST',
+      headers: options?.token ? { 'x-stage-token': options.token } : undefined,
       body: JSON.stringify(payload),
     }),
+
+  rotateAvatarStageWebhookToken: (stageId: string) =>
+    requestJson<{ stage: AvatarStageEntity; webhookToken: string }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/webhook-token/rotate`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+
+  getAvatarStageLivePolicy: (stageId: string) =>
+    requestJson<{ policy: StageLivePolicy }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/live-policy`
+    ),
+
+  updateAvatarStageLivePolicy: (stageId: string, payload: Partial<StageLivePolicy>) =>
+    requestJson<{ policy: StageLivePolicy }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/live-policy`,
+      { method: 'PATCH', body: JSON.stringify(payload) }
+    ),
+
+  listAvatarStageLiveQa: (stageId: string) =>
+    requestJson<{ items: StageLiveQaItem[] }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/live-qa`
+    ),
+
+  sendAvatarStageLiveQa: (
+    stageId: string,
+    payload: {
+      question: string;
+      viewerName?: string;
+      speak?: boolean;
+      saveAsClip?: boolean;
+      voice?: string;
+      model?: string;
+      sceneId?: string;
+    }
+  ) =>
+    requestJson<{ qaItem: StageLiveQaItem; stage?: AvatarStageEntity }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/live-qa`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  saveAvatarStageLiveQaAsClip: (
+    stageId: string,
+    payload: {
+      qaId?: string;
+      question?: string;
+      viewerName?: string;
+      answer: string;
+      sceneId?: string;
+    }
+  ) =>
+    requestJson<{ stage: AvatarStageEntity; clipId: string }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/live-qa/save-clip`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
 
   exportAvatarStageSequence: (
     stageId: string,

@@ -76,6 +76,7 @@ import {
   updateAvatarStageClip,
   updateAvatarStageScene,
 } from './video/avatarStageService.js';
+import { registerAvatarStageLiveRoutes } from './video/stageLiveHub.js';
 import { buildDeterministicUgcMeta } from './billing/ugcAttribution.js';
 import type {
   AvatarStageClipKind,
@@ -248,6 +249,7 @@ export function sanitizeAvatarStageForClient(stage: AvatarStageEntity) {
     personaId: stage.personaId,
     personaName: stage.personaName,
     voiceDescriptor: stage.voiceDescriptor,
+    webhookToken: stage.webhookToken,
     aspectRatio: stage.aspectRatio,
     resolution: stage.resolution,
     visualStyle: stage.visualStyle,
@@ -1172,6 +1174,8 @@ app.post('/api/video/clips/:id/continue', async (req, res) => {
 });
 
 // ==================== 真人感数字主播台（待机闭环 · 指令动作 · 跨场景无缝转场 · 口播合片） ====================
+registerAvatarStageLiveRoutes(app, { sanitizeAvatarStageForClient });
+
 const VALID_STAGE_CLIP_KINDS = new Set<AvatarStageClipKind>([
   'idle_loop',
   'action_clip',

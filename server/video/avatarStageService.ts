@@ -405,6 +405,7 @@ export function createAvatarStage(
       personaName: persona.name,
       voiceDescriptor:
         (input.voiceDescriptor || '').trim() || deriveDefaultVoiceDescriptor(persona),
+      webhookToken: `avs_${crypto.randomBytes(18).toString('base64url')}`,
       aspectRatio,
       resolution,
       visualStyle: resolvedStyle

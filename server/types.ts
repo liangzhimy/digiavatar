@@ -398,6 +398,7 @@ export interface AvatarStageEntity {
   personaId: string;
   personaName: string;
   voiceDescriptor: string;
+  webhookToken?: string;
   aspectRatio: VideoAspectRatio;
   resolution: VideoResolution;
   visualStyle?: PersonaVisualStyle;

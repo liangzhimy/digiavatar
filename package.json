@@ -10,7 +10,7 @@
     "start": "tsx server/index.ts",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "AVATOR_DISABLE_LISTEN=1 tsx --test server/tests/skillFirstAst.test.ts server/tests/refinePlan.test.ts server/tests/yoliokuAndStore.test.ts server/tests/ipProtection.test.ts server/tests/billingAndCompliance.test.ts server/tests/videoWorkbench.test.ts server/tests/avatarStage.test.ts",
+    "test": "AVATOR_DISABLE_LISTEN=1 tsx --test server/tests/skillFirstAst.test.ts server/tests/refinePlan.test.ts server/tests/yoliokuAndStore.test.ts server/tests/ipProtection.test.ts server/tests/billingAndCompliance.test.ts server/tests/videoWorkbench.test.ts server/tests/avatarStage.test.ts server/tests/avatarStageLive.test.ts",
     "yolioku:sync": "tsx scripts/sync-yolioku.ts"
   },
   "dependencies": {

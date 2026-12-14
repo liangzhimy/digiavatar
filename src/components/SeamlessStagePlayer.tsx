@@ -7,7 +7,12 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import type { AvatarStageClip, AvatarStageEntity } from '../types.js';
+import type {
+  AvatarStageClip,
+  AvatarStageEntity,
+  StageCommandPriority,
+  StageLiveQaItem,
+} from '../types.js';
 
 export type StageSwitchMode = 'beat' | 'instant';
 
@@ -24,18 +29,31 @@ export interface SeamlessStagePlayerHandle {
     commandKey?: string;
     targetSceneId?: string;
     switchMode?: StageSwitchMode;
+    priority?: StageCommandPriority;
     source?: string;
   }) => { queuedLabels: string[]; missingBridge: boolean };
   playSequence: (clipIds: string[]) => void;
   getCurrentSceneId: () => string;
+  getQueue: () => AvatarStageClip[];
+  clearQueue: () => void;
+  removeQueueAt: (index: number) => void;
+  prioritizeQueueAt: (index: number) => void;
+  togglePause: () => boolean;
+  isPaused: () => boolean;
 }
 
 export interface SeamlessStagePlayerProps {
   stage: AvatarStageEntity;
   switchMode: StageSwitchMode;
   muted: boolean;
+  cleanFeed?: boolean;
+  showSubtitles?: boolean;
   onSceneChanged?: (sceneId: string) => void;
   onActiveClipChanged?: (clip: AvatarStageClip | null) => void;
+  onQueueChange?: (queue: AvatarStageClip[]) => void;
+  onPausedChange?: (paused: boolean) => void;
+  onAutoplayBlocked?: () => void;
+  onTtsReply?: (item: StageLiveQaItem) => void;
   onLog?: (entry: StagePlaybackLogEntry) => void;
 }
 
@@ -83,7 +101,24 @@ function findClientTransitionPath(
 export const SeamlessStagePlayer = forwardRef<
   SeamlessStagePlayerHandle,
   SeamlessStagePlayerProps
->(({ stage, switchMode, muted, onSceneChanged, onActiveClipChanged, onLog }, ref) => {
+>(
+  (
+    {
+      stage,
+      switchMode,
+      muted,
+      cleanFeed = false,
+      showSubtitles = true,
+      onSceneChanged,
+      onActiveClipChanged,
+      onQueueChange,
+      onPausedChange,
+      onAutoplayBlocked,
+      onTtsReply,
+      onLog,
+    },
+    ref
+  ) => {
   const deck0Ref = useRef<HTMLVideoElement | null>(null);
   const deck1Ref = useRef<HTMLVideoElement | null>(null);
 
@@ -97,6 +132,12 @@ export const SeamlessStagePlayer = forwardRef<
   const [queuePreview, setQueuePreview] = useState<AvatarStageClip[]>([]);
   const [preloadedCount, setPreloadedCount] = useState<number>(0);
   const [paused, setPaused] = useState<boolean>(false);
+  const pausedRef = useRef<boolean>(false);
+  const [activeSubtitle, setActiveSubtitle] = useState<StageLiveQaItem | null>(null);
+  const ttsSpeakingRef = useRef<boolean>(false);
+  const ttsQueueRef = useRef<StageLiveQaItem[]>([]);
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const subtitleTimerRef = useRef<number | null>(null);
 
   const stageRef = useRef<AvatarStageEntity>(stage);
   stageRef.current = stage;
@@ -104,6 +145,20 @@ export const SeamlessStagePlayer = forwardRef<
   switchModeRef.current = switchMode;
   const mutedRef = useRef<boolean>(muted);
   mutedRef.current = muted;
+  const onQueueChangeRef = useRef(onQueueChange);
+  onQueueChangeRef.current = onQueueChange;
+  const onPausedChangeRef = useRef(onPausedChange);
+  onPausedChangeRef.current = onPausedChange;
+  const onAutoplayBlockedRef = useRef(onAutoplayBlocked);
+  onAutoplayBlockedRef.current = onAutoplayBlocked;
+  const onTtsReplyRef = useRef(onTtsReply);
+  onTtsReplyRef.current = onTtsReply;
+
+  const syncQueueState = useCallback(() => {
+    const snapshot = [...queueRef.current];
+    setQueuePreview(snapshot);
+    onQueueChangeRef.current?.(snapshot);
+  }, []);
 
   const queueRef = useRef<AvatarStageClip[]>([]);
   const blobUrlMapRef = useRef<Map<string, string>>(new Map());
@@ -162,7 +217,7 @@ export const SeamlessStagePlayer = forwardRef<
           void roomToneRef.current.ctx.resume().catch(() => {});
         }
         roomToneRef.current.gain.gain.setTargetAtTime(
-          0.035,
+          ttsSpeakingRef.current ? 0.008 : 0.035,
           roomToneRef.current.ctx.currentTime,
           0.15
         );
@@ -246,9 +301,103 @@ export const SeamlessStagePlayer = forwardRef<
   useEffect(() => {
     const activeEl = activeDeckRef.current === 0 ? deck0Ref.current : deck1Ref.current;
     const standbyEl = activeDeckRef.current === 0 ? deck1Ref.current : deck0Ref.current;
-    if (activeEl) activeEl.muted = muted;
+    if (activeEl) {
+      activeEl.muted = muted;
+      activeEl.volume = ttsSpeakingRef.current ? 0.15 : 1;
+      if (!muted && activeEl.paused && !pausedRef.current) {
+        void activeEl.play().catch(() => {});
+      }
+    }
     if (standbyEl) standbyEl.muted = true; // 后台预起播轨道切换前始终静音防串音
+    if (ttsAudioRef.current) {
+      ttsAudioRef.current.muted = muted;
+      if (!muted && ttsAudioRef.current.paused && ttsSpeakingRef.current) {
+        void ttsAudioRef.current.play().catch(() => {});
+      }
+    }
   }, [muted]);
+
+  const applyAudioDucking = useCallback((ducked: boolean) => {
+    ttsSpeakingRef.current = ducked;
+    const activeEl = activeDeckRef.current === 0 ? deck0Ref.current : deck1Ref.current;
+    if (activeEl) {
+      activeEl.volume = ducked ? 0.15 : 1;
+    }
+    if (roomToneRef.current && !mutedRef.current && !pausedRef.current) {
+      roomToneRef.current.gain.gain.setTargetAtTime(
+        ducked ? 0.008 : 0.035,
+        roomToneRef.current.ctx.currentTime,
+        0.12
+      );
+    }
+  }, []);
+
+  const pumpTtsQueue = useCallback(() => {
+    if (ttsSpeakingRef.current) return;
+    const nextItem = ttsQueueRef.current.shift();
+    if (!nextItem || !nextItem.audioUrl) return;
+
+    if (subtitleTimerRef.current !== null) {
+      window.clearTimeout(subtitleTimerRef.current);
+      subtitleTimerRef.current = null;
+    }
+
+    applyAudioDucking(true);
+    setActiveSubtitle(nextItem);
+
+    const audio = ttsAudioRef.current || new Audio();
+    ttsAudioRef.current = audio;
+    audio.src = nextItem.audioUrl;
+    audio.muted = mutedRef.current;
+    audio.volume = 1;
+
+    const finishItem = () => {
+      audio.onended = null;
+      audio.onerror = null;
+      if (ttsQueueRef.current.length > 0) {
+        ttsSpeakingRef.current = false;
+        pumpTtsQueue();
+      } else {
+        applyAudioDucking(false);
+        subtitleTimerRef.current = window.setTimeout(() => {
+          setActiveSubtitle(null);
+          subtitleTimerRef.current = null;
+        }, 1200);
+      }
+    };
+
+    audio.onended = finishItem;
+    audio.onerror = finishItem;
+
+    const playPromise = audio.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      void playPromise.catch((err) => {
+        const isNotAllowed = err && typeof err === 'object' && 'name' in err && err.name === 'NotAllowedError';
+        if (isNotAllowed && !mutedRef.current) {
+          onAutoplayBlockedRef.current?.();
+          audio.muted = true;
+          void audio.play().catch(finishItem);
+        } else {
+          finishItem();
+        }
+      });
+    }
+  }, [applyAudioDucking]);
+
+  useEffect(() => {
+    return () => {
+      if (subtitleTimerRef.current !== null) {
+        window.clearTimeout(subtitleTimerRef.current);
+      }
+      if (ttsAudioRef.current) {
+        ttsAudioRef.current.pause();
+        ttsAudioRef.current.src = '';
+        ttsAudioRef.current = null;
+      }
+      ttsQueueRef.current = [];
+      ttsSpeakingRef.current = false;
+    };
+  }, []);
 
   const getDeckEl = useCallback((deck: 0 | 1) => {
     return deck === 0 ? deck0Ref.current : deck1Ref.current;
@@ -378,12 +527,26 @@ export const SeamlessStagePlayer = forwardRef<
           }
           const playPromise = nextEl.play();
           if (playPromise && typeof playPromise.catch === 'function') {
-            await playPromise.catch(() => {});
+            await playPromise.catch(async () => {
+              if (!mutedRef.current) {
+                nextEl.muted = true;
+                onAutoplayBlockedRef.current?.();
+                await nextEl.play().catch(() => {});
+              }
+            });
           }
         }
 
         // 解锁新轨道音量并立即做 GPU 硬件加速动量交叉切轨（此时两轨都在自然运动中，0ms 卡顿）
         nextEl.muted = mutedRef.current;
+        nextEl.volume = ttsSpeakingRef.current ? 0.15 : 1;
+        if (!mutedRef.current && nextEl.paused) {
+          await nextEl.play().catch(async () => {
+            nextEl.muted = true;
+            onAutoplayBlockedRef.current?.();
+            await nextEl.play().catch(() => {});
+          });
+        }
         setTransitionMs(blendDurationMs);
         activeDeckRef.current = nextDeck;
         setActiveDeck(nextDeck);
@@ -434,7 +597,7 @@ export const SeamlessStagePlayer = forwardRef<
       let nextClip: AvatarStageClip | null = null;
       if (queueRef.current.length > 0) {
         nextClip = queueRef.current.shift() || null;
-        setQueuePreview([...queueRef.current]);
+        syncQueueState();
       } else {
         nextClip = pickNextIdleForScene(currentSceneIdRef.current);
       }
@@ -442,7 +605,7 @@ export const SeamlessStagePlayer = forwardRef<
         void commitClipPlayback(nextClip, blendMs);
       }
     },
-    [commitClipPlayback, paused, pickNextIdleForScene]
+    [commitClipPlayback, paused, pickNextIdleForScene, syncQueueState]
   );
 
   // 切换主播台或首次出现可用视频时自动启动当前场景待机循环
@@ -509,14 +672,16 @@ export const SeamlessStagePlayer = forwardRef<
       commandKey?: string;
       targetSceneId?: string;
       switchMode?: StageSwitchMode;
+      priority?: StageCommandPriority;
       source?: string;
     }) => {
       const st = stageRef.current;
       const mode = params.switchMode || switchModeRef.current;
+      const isHighPriority = params.priority === 'high';
       const ready = st.clips.filter((c) => Boolean(c.videoUrl));
 
       let projectedSceneId = currentSceneIdRef.current;
-      if (queueRef.current.length > 0) {
+      if (!isHighPriority && queueRef.current.length > 0) {
         const tail = queueRef.current[queueRef.current.length - 1]!;
         projectedSceneId =
           tail.kind === 'scene_transition' && tail.targetSceneId
@@ -569,8 +734,12 @@ export const SeamlessStagePlayer = forwardRef<
         return { queuedLabels: [], missingBridge };
       }
 
-      queueRef.current.push(...toEnqueue);
-      setQueuePreview([...queueRef.current]);
+      if (isHighPriority) {
+        queueRef.current.unshift(...toEnqueue);
+      } else {
+        queueRef.current.push(...toEnqueue);
+      }
+      syncQueueState();
       loadIntoStandbyDeck(queueRef.current[0]!);
 
       const cur = activeClipRef.current;
@@ -591,7 +760,7 @@ export const SeamlessStagePlayer = forwardRef<
         missingBridge,
       };
     },
-    [advanceToNextClip, emitLog, loadIntoStandbyDeck, pickNextIdleForScene, prerollStandbyDeck]
+    [advanceToNextClip, emitLog, loadIntoStandbyDeck, pickNextIdleForScene, prerollStandbyDeck, syncQueueState]
   );
 
   const playSequence = useCallback(
@@ -612,12 +781,68 @@ export const SeamlessStagePlayer = forwardRef<
       }
       if (seq.length === 0) return;
       queueRef.current = seq;
-      setQueuePreview([...seq]);
+      syncQueueState();
       emitLog(`开始整条节目单无缝预演（共 ${seq.length} 段）`, 'system');
       advanceToNextClip(120);
     },
-    [advanceToNextClip, emitLog]
+    [advanceToNextClip, emitLog, syncQueueState]
   );
+
+  const clearQueue = useCallback(() => {
+    if (queueRef.current.length === 0) return;
+    queueRef.current = [];
+    standbyStateRef.current = null;
+    syncQueueState();
+    emitLog('已清空待播队列，本段结束后恢复自然待机', 'system');
+  }, [emitLog, syncQueueState]);
+
+  const removeQueueAt = useCallback(
+    (index: number) => {
+      if (index < 0 || index >= queueRef.current.length) return;
+      const [removed] = queueRef.current.splice(index, 1);
+      syncQueueState();
+      if (index === 0) {
+        standbyStateRef.current = null;
+        if (queueRef.current[0]) {
+          loadIntoStandbyDeck(queueRef.current[0]);
+        }
+      }
+      if (removed) {
+        emitLog(`已从待播队列移除「${removed.commandLabel}」`, 'system');
+      }
+    },
+    [emitLog, loadIntoStandbyDeck, syncQueueState]
+  );
+
+  const prioritizeQueueAt = useCallback(
+    (index: number) => {
+      if (index <= 0 || index >= queueRef.current.length) return;
+      const [picked] = queueRef.current.splice(index, 1);
+      if (!picked) return;
+      queueRef.current.unshift(picked);
+      syncQueueState();
+      standbyStateRef.current = null;
+      loadIntoStandbyDeck(picked);
+      emitLog(`已将「${picked.commandLabel}」置顶插队播放`, 'system');
+    },
+    [emitLog, loadIntoStandbyDeck, syncQueueState]
+  );
+
+  const togglePause = useCallback((): boolean => {
+    const el = getDeckEl(activeDeckRef.current);
+    const nextPaused = !pausedRef.current;
+    pausedRef.current = nextPaused;
+    setPaused(nextPaused);
+    onPausedChangeRef.current?.(nextPaused);
+    if (el) {
+      if (nextPaused) {
+        el.pause();
+      } else {
+        void el.play().catch(() => {});
+      }
+    }
+    return nextPaused;
+  }, [getDeckEl]);
 
   useImperativeHandle(
     ref,
@@ -625,11 +850,17 @@ export const SeamlessStagePlayer = forwardRef<
       triggerCommand,
       playSequence,
       getCurrentSceneId: () => currentSceneIdRef.current,
+      getQueue: () => [...queueRef.current],
+      clearQueue,
+      removeQueueAt,
+      prioritizeQueueAt,
+      togglePause,
+      isPaused: () => pausedRef.current,
     }),
-    [triggerCommand, playSequence]
+    [triggerCommand, playSequence, clearQueue, removeQueueAt, prioritizeQueueAt, togglePause]
   );
 
-  // SSE 订阅：支持外部直播弹幕/HTTP API 毫秒级驱动主播做动作与切场景
+  // SSE 订阅：支持外部直播弹幕/HTTP API 毫秒级驱动主播做动作、切场景与实时 TTS 语音插播
   useEffect(() => {
     if (typeof EventSource === 'undefined') return;
     const es = new EventSource(`/api/avatar-stages/${encodeURIComponent(stage.id)}/events`);
@@ -638,14 +869,27 @@ export const SeamlessStagePlayer = forwardRef<
         const data = JSON.parse(msg.data);
         if (data?.type === 'command' && data.event) {
           const ev = data.event;
-          emitLog(`收到外部指令（${ev.source || 'API'}）：${ev.commandKey || ev.targetSceneId || ev.clipId}`, 'system');
+          const prioTag = ev.priority === 'high' ? ' [高优插队]' : '';
+          emitLog(
+            `收到外部指令（${ev.source || 'API'}${prioTag}）：${ev.commandKey || ev.targetSceneId || ev.clipId}`,
+            'system'
+          );
           triggerCommand({
             clipId: ev.clipId,
             commandKey: ev.commandKey,
             targetSceneId: ev.targetSceneId,
             switchMode: ev.switchMode,
+            priority: ev.priority === 'high' ? 'high' : 'normal',
             source: ev.source,
           });
+        } else if (data?.type === 'tts_reply' && data.event) {
+          const qaEv = data.event as StageLiveQaItem;
+          onTtsReplyRef.current?.(qaEv);
+          emitLog(`实时语音回复「${qaEv.viewerName || '观众'}」：${qaEv.answer}`, 'action');
+          if (qaEv.audioUrl) {
+            ttsQueueRef.current.push(qaEv);
+            pumpTtsQueue();
+          }
         }
       } catch {
         // ignore parse error
@@ -654,21 +898,13 @@ export const SeamlessStagePlayer = forwardRef<
     return () => {
       es.close();
     };
-  }, [stage.id, triggerCommand, emitLog]);
+  }, [stage.id, triggerCommand, emitLog, pumpTtsQueue]);
 
   const currentSceneObj =
     stage.scenes.find((s) => s.id === currentSceneId) || stage.scenes[0];
 
   const handleTogglePause = () => {
-    const el = getDeckEl(activeDeckRef.current);
-    if (!el) return;
-    if (paused) {
-      setPaused(false);
-      void el.play().catch(() => {});
-    } else {
-      setPaused(true);
-      el.pause();
-    }
+    togglePause();
   };
 
   const ratioClass =
@@ -683,8 +919,8 @@ export const SeamlessStagePlayer = forwardRef<
             : 'ratio-9-16';
 
   return (
-    <div className="avs-player-wrap">
-      <div className={`avs-stage-viewport ${ratioClass}`}>
+    <div className={`avs-player-wrap${cleanFeed ? ' clean-feed' : ''}`}>
+      <div className={`avs-stage-viewport ${ratioClass}${cleanFeed ? ' clean-feed' : ''}`}>
         {currentSceneObj?.anchorImageUrl && (
           <img
             className="avs-anchor-backdrop"
@@ -723,61 +959,74 @@ export const SeamlessStagePlayer = forwardRef<
           }}
         />
 
-        {readyVideoClips.length === 0 && (
+        {showSubtitles && activeSubtitle && (
+          <div className={`avs-subtitle-bar${cleanFeed ? ' clean-feed' : ''}`}>
+            <span className="avs-subtitle-viewer">
+              回复 @{activeSubtitle.viewerName}
+            </span>
+            <p className="avs-subtitle-text">{activeSubtitle.answer}</p>
+          </div>
+        )}
+
+        {!cleanFeed && readyVideoClips.length === 0 && (
           <div className="avs-empty-overlay">
             <div className="avs-empty-badge">黄金基准帧已就位</div>
             <p>点击右侧「一键合成零跳帧演练包」或生成 AI 片段后，即可实时演练待机、比心与无缝切场景</p>
           </div>
         )}
 
-        <div className="avs-hud-top">
-          <div className="avs-hud-pill live">
-            <span className="avs-live-dot" />
-            <span>{currentSceneObj?.name || '主场景'}</span>
-          </div>
-          {activeClip && (
-            <div className="avs-hud-pill state">
-              {activeClip.kind === 'idle_loop'
-                ? '待机闭环'
-                : activeClip.kind === 'scene_transition'
-                  ? '无缝转场中'
-                  : activeClip.kind === 'talking_script'
-                    ? '口播演出'
-                    : '指令动作'}
-              {' · '}
-              {activeClip.commandLabel}
+        {!cleanFeed && (
+          <div className="avs-hud-top">
+            <div className="avs-hud-pill live">
+              <span className="avs-live-dot" />
+              <span>{currentSceneObj?.name || '主场景'}</span>
             </div>
-          )}
-        </div>
-
-        <div className="avs-hud-bottom">
-          <div className="avs-hud-left-meta">
-            <button
-              type="button"
-              className="avs-mini-ctrl"
-              onClick={handleTogglePause}
-              title={paused ? '继续播放' : '暂停'}
-            >
-              {paused ? '▶ 继续' : '⏸ 暂停'}
-            </button>
-            <span className="avs-preload-chip">
-              Pre-Roll {preloadedCount}/{readyVideoClips.length} 轨
-            </span>
-            {activeClip?.seamReport && (
-              <span
-                className={`avs-seam-chip grade-${activeClip.seamReport.grade}`}
-                title={activeClip.seamReport.note}
-              >
-                无缝度 {activeClip.seamReport.seamScore}
-              </span>
+            {activeClip && (
+              <div className="avs-hud-pill state">
+                {activeClip.kind === 'idle_loop'
+                  ? '待机闭环'
+                  : activeClip.kind === 'scene_transition'
+                    ? '无缝转场中'
+                    : activeClip.kind === 'talking_script'
+                      ? '口播演出'
+                      : '指令动作'}
+                {' · '}
+                {activeClip.commandLabel}
+              </div>
             )}
           </div>
-          {queuePreview.length > 0 && (
-            <div className="avs-queue-pill">
-              即将衔接：{queuePreview.map((q) => q.commandLabel).join(' → ')}
+        )}
+
+        {!cleanFeed && (
+          <div className="avs-hud-bottom">
+            <div className="avs-hud-left-meta">
+              <button
+                type="button"
+                className="avs-mini-ctrl"
+                onClick={handleTogglePause}
+                title={paused ? '继续播放 (Space)' : '暂停 (Space)'}
+              >
+                {paused ? '▶ 继续' : '⏸ 暂停'}
+              </button>
+              <span className="avs-preload-chip">
+                Pre-Roll {preloadedCount}/{readyVideoClips.length} 轨
+              </span>
+              {activeClip?.seamReport && (
+                <span
+                  className={`avs-seam-chip grade-${activeClip.seamReport.grade}`}
+                  title={activeClip.seamReport.note}
+                >
+                  无缝度 {activeClip.seamReport.seamScore}
+                </span>
+              )}
             </div>
-          )}
-        </div>
+            {queuePreview.length > 0 && (
+              <div className="avs-queue-pill">
+                即将衔接：{queuePreview.map((q) => q.commandLabel).join(' → ')}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
