@@ -21,6 +21,7 @@ export interface StageLiveControlPanelProps {
   shortcutClips: AvatarStageClip[];
   logs: StagePlaybackLogEntry[];
   playerRef: React.RefObject<SeamlessStagePlayerHandle | null>;
+  disableKeyboardShortcuts?: boolean;
   onTriggerClip: (clip: AvatarStageClip) => void;
   onStageUpserted: (stage: AvatarStageEntity, select?: boolean) => void;
   onNotify: (msg: string) => void;
@@ -48,6 +49,7 @@ export const StageLiveControlPanel: React.FC<StageLiveControlPanelProps> = ({
   shortcutClips,
   logs,
   playerRef,
+  disableKeyboardShortcuts = false,
   onTriggerClip,
   onStageUpserted,
   onNotify,
@@ -93,6 +95,7 @@ export const StageLiveControlPanel: React.FC<StageLiveControlPanelProps> = ({
 
   // 导播快捷键：1~9 触发前 9 个就绪动作/口播，Space 暂停/继续
   useEffect(() => {
+    if (disableKeyboardShortcuts) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isEditableElement(e.target) || isEditableElement(document.activeElement)) return;
@@ -117,7 +120,7 @@ export const StageLiveControlPanel: React.FC<StageLiveControlPanelProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [shortcutClips, onTriggerClip, playerRef, onNotify]);
+  }, [disableKeyboardShortcuts, shortcutClips, onTriggerClip, playerRef, onNotify]);
 
   const buildObsFeedUrl = useCallback(() => {
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
