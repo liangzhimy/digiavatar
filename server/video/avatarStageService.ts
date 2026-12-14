@@ -224,7 +224,7 @@ export function createAvatarStage(
         durationSec: 8,
         resolution,
         synopsis:
-          '主播全程双眼明亮自然睁开直视镜头（严禁长时间闭眼），面带亲切温柔的浅笑，肩颈与身体重心极轻柔地左右松弛微晃、微微偏头倾听回应镜头，末尾平稳回到初始锚点站姿。',
+          '真人直播间自然看弹幕静候：头部稳重居中不左右晃动，双眼清亮直视镜头、自然快速眨眼，中段视线轻扫下方弹幕并露出真诚浅笑与极轻垂直微点头，随后平稳回到松弛微笑呼吸态。',
         strictFirstLastFrame: true,
         autoPolishEdges: true,
         storyBeats: [],
@@ -237,14 +237,14 @@ export function createAvatarStage(
       {
         id: `aclip-${crypto.randomUUID().slice(0, 8)}`,
         kind: 'idle_loop',
-        title: '主直播间 · 轻盈律动待机 B',
+        title: '主直播间 · 倾听微笑待机 B',
         commandKey: 'idle_main_b',
-        commandLabel: '轻盈待机 B',
+        commandLabel: '倾听待机 B',
         sceneId: sceneMainId,
         durationSec: 9,
         resolution,
         synopsis:
-          '主播保持固定机位正中，柔和微笑轻轻偏头回应镜头，肩部随呼吸自然放松轻晃并轻整理衣领，末尾平稳回归初始锚点站姿。',
+          '真人直播间松弛倾听态：头部端正稳定不左右摇头，肩膀随自然呼吸柔和起伏，嘴角含温和笑意与镜头交流，指尖在桌面极轻微放松微调，末尾柔和保持自然呼吸态贴回起始姿态。',
         strictFirstLastFrame: true,
         autoPolishEdges: true,
         storyBeats: [],
@@ -264,7 +264,7 @@ export function createAvatarStage(
         durationSec: 6,
         resolution,
         synopsis:
-          '主播眼神瞬间亮起，微笑着自然抬起双手在胸前比出一个精致可爱的小心心，伴随温柔俏皮的歪头与眨眼互动，随后双手从容放下精准回到初始锚点站姿。',
+          '从松弛微笑坐姿柔和缓入，眉眼逐渐亮起笑意，自然抬起双手在胸前比出干净清晰的小心心（头部自然稳重不左右晃头），随后带着真诚余笑从容放下双手柔和落回桌面基准态。',
         speechScript: '谢谢宝子们的喜欢，比个小心心送给你们！',
         strictFirstLastFrame: true,
         autoPolishEdges: true,
@@ -373,7 +373,7 @@ export function createAvatarStage(
         durationSec: 8,
         resolution,
         synopsis:
-          '主播在午后书房暖光下全程双眼清亮自然睁开直视镜头（严禁长时间闭眼），面带温和松弛的笑意微微偏头倾听、肩颈轻柔左右律动，结尾平稳回归书房黄金锚点站姿。',
+          '午后书房暖光下的真人静候倾听态：头部稳重居中绝不左右摇头，自然快速眨眼、柔和浅笑，短暂瞥一眼桌角笔记再回到镜头，肩部随自然呼吸轻缓起伏，柔和衔接回书房基准态。',
         strictFirstLastFrame: true,
         autoPolishEdges: true,
         storyBeats: [],

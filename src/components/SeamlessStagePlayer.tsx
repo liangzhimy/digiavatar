@@ -76,12 +76,9 @@ function nowTimeText(): string {
     .join(':');
 }
 
-function isSpokenOrActionClip(clip: AvatarStageClip): boolean {
-  return (
-    Boolean(clip.speechScript && clip.speechScript.trim().length > 0) ||
-    clip.kind === 'talking_script' ||
-    clip.kind === 'action_clip'
-  );
+function shouldDelayPrerollForSpeech(clip: AvatarStageClip): boolean {
+  // 仅对超长纯口播（talking_script）缩短静音预热窗口以防抢首字；待机/互动比心/跨场景转场均有 0.6s 视觉起势，全部走完整 Pre-Roll
+  return clip.kind === 'talking_script';
 }
 
 function isSameOriginPlayableUrl(src: string): boolean {
@@ -189,7 +186,8 @@ export const SeamlessStagePlayer = forwardRef<
 
   const [activeDeck, setActiveDeck] = useState<0 | 1>(0);
   const activeDeckRef = useRef<0 | 1>(0);
-  const [transitionMs, setTransitionMs] = useState<number>(110);
+  const [fadingDeck, setFadingDeck] = useState<0 | 1 | null>(null);
+  const [transitionMs, setTransitionMs] = useState<number>(180);
   const [currentSceneId, setCurrentSceneId] = useState<string>(stage.defaultSceneId);
   const currentSceneIdRef = useRef<string>(stage.defaultSceneId);
   const [activeClip, setActiveClip] = useState<AvatarStageClip | null>(null);
@@ -782,7 +780,7 @@ export const SeamlessStagePlayer = forwardRef<
   );
 
   const commitClipPlayback = useCallback(
-    async (clip: AvatarStageClip, blendDurationMs = 110) => {
+    async (clip: AvatarStageClip, blendDurationMs = 180) => {
       if (!clip.videoUrl) return;
       isHandingOffRef.current = true;
       try {
@@ -792,9 +790,9 @@ export const SeamlessStagePlayer = forwardRef<
         const prevEl = getDeckEl(prevDeck);
         if (!nextEl) return;
 
-        const spoken = isSpokenOrActionClip(clip);
+        const delayPreroll = shouldDelayPrerollForSpeech(clip);
         const alreadyRolling =
-          !spoken &&
+          !delayPreroll &&
           standbyStateRef.current?.deck === nextDeck &&
           standbyStateRef.current.clip.id === clip.id &&
           standbyStateRef.current.prerollStarted &&
@@ -844,7 +842,13 @@ export const SeamlessStagePlayer = forwardRef<
             await nextEl.play().catch(() => {});
           });
         }
+        // 单向 Over-Layer 盖层溶入：旧轨稳居 zIndex:2 保持 opacity:1 绝不透底，新轨在 zIndex:3 从 0→1 覆盖
         setTransitionMs(blendDurationMs);
+        if (prevDeck !== nextDeck && blendDurationMs > 0) {
+          setFadingDeck(prevDeck);
+        } else {
+          setFadingDeck(null);
+        }
         activeDeckRef.current = nextDeck;
         setActiveDeck(nextDeck);
         standbyStateRef.current = null;
@@ -863,14 +867,15 @@ export const SeamlessStagePlayer = forwardRef<
           onSceneChanged?.(nextScene);
         }
 
-        // 交叉融合与音频淡出完全结束后再暂停旧轨道，消灭咔哒声与单帧停滞
+        // 新轨完全覆盖（opacity=1）且音频淡出结束后，再把旧轨撤到最底层 opacity:0 并暂停，杜绝透底闪烁与单帧停滞
         if (prevEl && prevEl !== nextEl) {
           window.setTimeout(() => {
             if (activeDeckRef.current !== prevDeck) {
+              setFadingDeck((cur) => (cur === prevDeck ? null : cur));
               prevEl.muted = true;
               prevEl.pause();
             }
-          }, Math.max(120, Math.max(blendDurationMs, audioFadeMs) + 50));
+          }, Math.max(120, Math.max(blendDurationMs, audioFadeMs) + 60));
         }
 
         const sceneObj = stageRef.current.scenes.find((s) => s.id === nextScene);
@@ -896,7 +901,7 @@ export const SeamlessStagePlayer = forwardRef<
   );
 
   const advanceToNextClip = useCallback(
-    (blendMs = 110) => {
+    (blendMs = 180) => {
       if (isHandingOffRef.current || paused) return;
       let nextClip: AvatarStageClip | null = null;
       if (queueRef.current.length > 0) {
@@ -972,19 +977,20 @@ export const SeamlessStagePlayer = forwardRef<
           queueRef.current[0] || peekNextIdleForScene(currentSceneIdRef.current);
 
         if (peek) {
-          if (isSpokenOrActionClip(peek)) {
-            if (remaining <= 0.9 && remaining > 0.06) {
+          if (shouldDelayPrerollForSpeech(peek)) {
+            if (remaining <= 0.9 && remaining > 0.14) {
               loadIntoStandbyDeck(peek);
-            } else if (remaining <= 0.06) {
-              advanceToNextClip(80);
+            } else if (remaining <= 0.14) {
+              advanceToNextClip(120);
             }
           } else {
-            if (remaining <= 0.9 && remaining > 0.24) {
+            // 待机、互动比心、跨场景转场统一走完整 Pre-Roll：提前 0.26s 后台静音起播，剩余 0.18s 启动 180ms 单向盖层溶入
+            if (remaining <= 0.9 && remaining > 0.26) {
               loadIntoStandbyDeck(peek);
-            } else if (remaining <= 0.24 && remaining > 0.14) {
+            } else if (remaining <= 0.26 && remaining > 0.18) {
               prerollStandbyDeck(peek);
-            } else if (remaining <= 0.14) {
-              advanceToNextClip(110);
+            } else if (remaining <= 0.18) {
+              advanceToNextClip(180);
             }
           }
         }
@@ -1084,13 +1090,13 @@ export const SeamlessStagePlayer = forwardRef<
         (mode === 'instant' && (!cur || cur.kind === 'idle_loop')) ||
         !cur
       ) {
-        if (isSpokenOrActionClip(head)) {
-          advanceToNextClip(missingBridge ? 140 : 90);
+        if (shouldDelayPrerollForSpeech(head)) {
+          advanceToNextClip(missingBridge ? 160 : 120);
         } else {
           prerollStandbyDeck(head);
           window.setTimeout(() => {
-            advanceToNextClip(missingBridge ? 180 : 140);
-          }, 60);
+            advanceToNextClip(missingBridge ? 200 : 180);
+          }, 70);
         }
       } else if (missingBridge && mode === 'beat') {
         emitLog('提示：两场景间暂未生成桥接转场，将在本段结束后使用平滑微叠化切换', 'system');
@@ -1275,12 +1281,15 @@ export const SeamlessStagePlayer = forwardRef<
           className="avs-video-deck"
           playsInline
           onEnded={() => {
-            if (activeDeckRef.current === 0) advanceToNextClip(90);
+            if (activeDeckRef.current === 0) advanceToNextClip(160);
           }}
           style={{
-            opacity: activeDeck === 0 ? 1 : 0,
-            zIndex: activeDeck === 0 ? 3 : 2,
-            transition: `opacity ${transitionMs}ms ease-in-out`,
+            opacity: activeDeck === 0 || fadingDeck === 0 ? 1 : 0,
+            zIndex: activeDeck === 0 ? 3 : fadingDeck === 0 ? 2 : 1,
+            transition:
+              activeDeck === 0 && transitionMs > 0
+                ? `opacity ${transitionMs}ms ease-in-out`
+                : 'none',
           }}
         />
 
@@ -1289,12 +1298,15 @@ export const SeamlessStagePlayer = forwardRef<
           className="avs-video-deck"
           playsInline
           onEnded={() => {
-            if (activeDeckRef.current === 1) advanceToNextClip(90);
+            if (activeDeckRef.current === 1) advanceToNextClip(160);
           }}
           style={{
-            opacity: activeDeck === 1 ? 1 : 0,
-            zIndex: activeDeck === 1 ? 3 : 2,
-            transition: `opacity ${transitionMs}ms ease-in-out`,
+            opacity: activeDeck === 1 || fadingDeck === 1 ? 1 : 0,
+            zIndex: activeDeck === 1 ? 3 : fadingDeck === 1 ? 2 : 1,
+            transition:
+              activeDeck === 1 && transitionMs > 0
+                ? `opacity ${transitionMs}ms ease-in-out`
+                : 'none',
           }}
         />
 

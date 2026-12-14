@@ -74,20 +74,19 @@ async function computeImageSimilarityScore(
   const meta = await sharp(videoFrameBuf).metadata();
   const w = meta.width || 540;
   const h = meta.height || 960;
-  const compareW = w >= h ? 64 : Math.max(32, Math.round((64 * w) / h));
-  const compareH = h >= w ? 64 : Math.max(32, Math.round((64 * h) / w));
+  // 使用 256px 无模糊高分辨率像素比对，精准捕捉首尾帧微小缩放/偏移跳变，防止低清缩略图掩盖像素错位
+  const compareW = w >= h ? 256 : Math.max(96, Math.round((256 * w) / h));
+  const compareH = h >= w ? 256 : Math.max(96, Math.round((256 * h) / w));
 
   // 先将目标锚点图按视频帧实际宽高比做同口径 cover 裁切，避免 3:4 锚点图与 9:16 视频帧因裁切口径不一致导致误判
   const [rawA, rawB] = await Promise.all([
     sharp(videoFrameBuf)
       .resize(compareW, compareH, { fit: 'fill' })
-      .blur(0.8)
       .removeAlpha()
       .raw()
       .toBuffer(),
     sharp(targetAnchorBuf)
       .resize(compareW, compareH, { fit: 'cover', position: 'centre' })
-      .blur(0.8)
       .removeAlpha()
       .raw()
       .toBuffer(),
@@ -99,8 +98,8 @@ async function computeImageSimilarityScore(
     totalDiff += Math.abs(rawA[i]! - rawB[i]!);
   }
   const mae = totalDiff / len / 255; // 0..1
-  // 容忍 H.264 轻微编码噪声：MAE <= 0.03 肉眼基本不可察
-  const score = Math.max(0, Math.min(100, Math.round((1 - mae * 2.0) * 100)));
+  // 真实 256px 无模糊比对：MAE <= 0.015 为肉眼完全不可察，> 0.035 则存在明显位移或色差跳变
+  const score = Math.max(0, Math.min(100, Math.round((1 - mae * 2.4) * 100)));
   return score;
 }
 
@@ -397,7 +396,7 @@ export async function concatStageClipsToMp4(params: {
   const useMicroBlend =
     params.transitionMode === 'micro-blend' &&
     durations.every((d) => d > 0.6);
-  const blend = Math.max(0.08, Math.min(0.2, params.blendSec ?? 0.12));
+  const blend = Math.max(0.08, Math.min(0.35, params.blendSec ?? 0.18));
 
   if (useMicroBlend) {
     let curV = 'v0';

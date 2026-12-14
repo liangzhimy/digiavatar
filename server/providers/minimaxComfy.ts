@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import sharp from 'sharp';
 import { MEDIA_DIR, PROJECT_ROOT, YOLIOKU_MEDIA_DIR } from '../paths.js';
 import type { VideoAspectRatio, VideoResolution } from '../types.js';
 
@@ -178,24 +179,53 @@ async function resolveLocalImageBuffer(rawUrl: string): Promise<{
 async function uploadMediaToComfyUI(
   baseUrl: string,
   mediaUrl: string,
-  prefix: string
+  prefix: string,
+  exactSize?: { width: number; height: number }
 ): Promise<string | null> {
   const resolved = await resolveLocalImageBuffer(mediaUrl);
   if (!resolved) return null;
 
-  const form = new FormData();
-  const fileName = `${prefix}_${crypto.randomUUID().slice(0, 8)}.${resolved.ext}`;
-  const blob = new Blob([new Uint8Array(resolved.bytes)], { type: resolved.contentType });
-  form.append('image', blob, fileName);
-  form.append('overwrite', 'true');
+  let uploadBytes = resolved.bytes;
+  let uploadExt = resolved.ext;
+  let uploadContentType = resolved.contentType;
 
-  const resp = await fetch(`${baseUrl}/upload/image`, {
-    method: 'POST',
-    headers: { 'User-Agent': UA },
-    body: form,
-  });
-  if (!resp.ok) {
-    throw new Error(`ComfyUI 上传参考图失败 (${resp.status})`);
+  // 严格按目标视频画幅像素尺寸预裁切（cover + centre），彻底根治 MiniMaxH3ImageToVideo 对首帧/尾帧采用不同缩放口径导致的 2% 画面跳动
+  if (exactSize && exactSize.width > 0 && exactSize.height > 0) {
+    uploadBytes = await sharp(resolved.bytes)
+      .resize(exactSize.width, exactSize.height, {
+        fit: 'cover',
+        position: 'centre',
+      })
+      .jpeg({ quality: 96, chromaSubsampling: '4:4:4' })
+      .toBuffer();
+    uploadExt = 'jpg';
+    uploadContentType = 'image/jpeg';
+  }
+
+  const fileName = `${prefix}_${crypto.randomUUID().slice(0, 8)}.${uploadExt}`;
+  let resp: Response | null = null;
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const form = new FormData();
+      const blob = new Blob([new Uint8Array(uploadBytes)], { type: uploadContentType });
+      form.append('image', blob, fileName);
+      form.append('overwrite', 'true');
+      resp = await fetch(`${baseUrl}/upload/image`, {
+        method: 'POST',
+        headers: { 'User-Agent': UA },
+        body: form,
+        signal: AbortSignal.timeout(45_000),
+      });
+      if (resp.ok) break;
+      lastErr = new Error(`ComfyUI 上传参考图失败 (${resp.status})`);
+    } catch (e) {
+      lastErr = e;
+    }
+    await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+  }
+  if (!resp || !resp.ok) {
+    throw lastErr instanceof Error ? lastErr : new Error('ComfyUI 上传参考图失败');
   }
   const data = (await resp.json()) as { name?: string };
   return data.name || fileName;
@@ -206,8 +236,8 @@ async function resolveBestMiniMaxConfig(
   useRef2V: boolean
 ): Promise<{ unetName: string; loraName: string; usePikaFlex: boolean }> {
   const defaultUnet = useRef2V
-    ? 'minimax_h3_ref2va_pruned_int8_convrot.safetensors'
-    : 'minimax_h3_fl2va_pruned_int8_convrot.safetensors';
+    ? 'minimax_h3_ref2va_pruned_fp8_scaled.safetensors'
+    : 'minimax_h3_fl2va_pruned_fp8_scaled.safetensors';
   const defaultLora = useRef2V
     ? 'minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors'
     : 'minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors';
@@ -223,19 +253,19 @@ async function resolveBestMiniMaxConfig(
     const [unetRes, loraRes, sigmasRes, statsRes] = await Promise.all([
       fetch(`${baseUrl}/object_info/UNETLoader`, {
         headers: { 'User-Agent': UA },
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(15000),
       }),
       fetch(`${baseUrl}/object_info/LoraLoaderModelOnly`, {
         headers: { 'User-Agent': UA },
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(15000),
       }),
       fetch(`${baseUrl}/object_info/ManualSigmas`, {
         headers: { 'User-Agent': UA },
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(15000),
       }),
       fetch(`${baseUrl}/system_stats`, {
         headers: { 'User-Agent': UA },
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(15000),
       }),
     ]);
 
@@ -277,7 +307,13 @@ async function resolveBestMiniMaxConfig(
       };
       const sigmasData = (await sigmasRes.json()) as Record<string, unknown>;
       const availableLoras = loraData.LoraLoaderModelOnly?.input?.required?.lora_name?.[0] || [];
-      if (availableLoras.includes(pikaLora) && Boolean(sigmasData?.ManualSigmas)) {
+      const preferPika = process.env.MINIMAX_H3_PREFER_PIKA === '1';
+      // 默认优先使用官方 8-step/4-step Turbo（微表情和手部自然度显著优于 6-step LCM）；仅当显式开启或缺少官方 Turbo 时回落 Pika-H3-Flex
+      if (
+        availableLoras.includes(pikaLora) &&
+        Boolean(sigmasData?.ManualSigmas) &&
+        (preferPika || !availableLoras.includes(defaultLora))
+      ) {
         loraName = pikaLora;
         usePikaFlex = true;
       }
@@ -466,12 +502,24 @@ async function submitAndPollComfyVideo(
   onProgress?.('正在渲染镜头画面与人物动态…');
 
   const startedAt = Date.now();
+  let consecutiveFetchErrors = 0;
   while (Date.now() - startedAt < timeoutMs) {
     await new Promise((r) => setTimeout(r, 2500));
     const activeBase = getMiniMaxBaseUrl(baseUrl);
-    const histRes = await fetch(`${activeBase}/history/${promptId}`, {
-      headers: { 'User-Agent': UA },
-    });
+    let histRes: Response;
+    try {
+      histRes = await fetch(`${activeBase}/history/${promptId}`, {
+        headers: { 'User-Agent': UA },
+        signal: AbortSignal.timeout(15_000),
+      });
+      consecutiveFetchErrors = 0;
+    } catch (err) {
+      consecutiveFetchErrors += 1;
+      if (consecutiveFetchErrors >= 8) {
+        throw err instanceof Error ? err : new Error('视频算力轮询网络中断');
+      }
+      continue;
+    }
     if (!histRes.ok) continue;
     const hist = (await histRes.json()) as Record<string, any>;
     const entry = hist?.[promptId];
@@ -495,9 +543,26 @@ async function submitAndPollComfyVideo(
           const type = typeof item.type === 'string' && item.type ? item.type : 'output';
           const q = new URLSearchParams({ filename, subfolder, type });
           const viewUrl = `${activeBase}/view?${q.toString()}`;
-          const dlRes = await fetch(viewUrl, { headers: { 'User-Agent': UA } });
-          if (!dlRes.ok) throw new Error(`下载视频成片失败 (${dlRes.status})`);
-          const buf = Buffer.from(await dlRes.arrayBuffer());
+          let buf: Buffer | null = null;
+          let lastDlErr: unknown = null;
+          for (let dlTry = 0; dlTry < 4; dlTry++) {
+            try {
+              const dlRes = await fetch(viewUrl, {
+                headers: { 'User-Agent': UA },
+                signal: AbortSignal.timeout(90_000),
+              });
+              if (!dlRes.ok) throw new Error(`下载视频成片失败 (${dlRes.status})`);
+              buf = Buffer.from(await dlRes.arrayBuffer());
+              if (buf.length < 1024) throw new Error('下载视频成片体积异常偏小');
+              break;
+            } catch (e) {
+              lastDlErr = e;
+              await new Promise((r) => setTimeout(r, 2000 * (dlTry + 1)));
+            }
+          }
+          if (!buf) {
+            throw lastDlErr instanceof Error ? lastDlErr : new Error('下载视频成片失败');
+          }
           await fsp.mkdir(MEDIA_DIR, { recursive: true });
           const ext = filename.toLowerCase().endsWith('.webm') ? 'webm' : 'mp4';
           const outName = `video-h3-${crypto.randomUUID().slice(0, 10)}.${ext}`;
@@ -552,7 +617,9 @@ export async function generateVideoViaMiniMaxComfy(params: {
 
     let uploadedFirstFrame: string | null = null;
     if (params.firstFrameUrl && isUsableRasterUrl(params.firstFrameUrl)) {
-      uploadedFirstFrame = await uploadMediaToComfyUI(baseUrl, params.firstFrameUrl, 'musea_ff').catch(() => null);
+      uploadedFirstFrame = params.strictFirstLastFrame
+        ? await uploadMediaToComfyUI(baseUrl, params.firstFrameUrl, 'musea_ff', { width, height })
+        : await uploadMediaToComfyUI(baseUrl, params.firstFrameUrl, 'musea_ff', { width, height }).catch(() => null);
     }
 
     let uploadedLastFrame: string | null = null;
@@ -560,7 +627,9 @@ export async function generateVideoViaMiniMaxComfy(params: {
       if (params.firstFrameUrl && params.lastFrameUrl.trim() === params.firstFrameUrl.trim() && uploadedFirstFrame) {
         uploadedLastFrame = uploadedFirstFrame;
       } else {
-        uploadedLastFrame = await uploadMediaToComfyUI(baseUrl, params.lastFrameUrl, 'musea_lf').catch(() => null);
+        uploadedLastFrame = params.strictFirstLastFrame
+          ? await uploadMediaToComfyUI(baseUrl, params.lastFrameUrl, 'musea_lf', { width, height })
+          : await uploadMediaToComfyUI(baseUrl, params.lastFrameUrl, 'musea_lf', { width, height }).catch(() => null);
       }
     }
 
