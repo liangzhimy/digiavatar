@@ -21,6 +21,12 @@ export interface SeamQualityReport {
   startMatchScore: number; // 0-100
   endMatchScore: number; // 0-100
   loopSelfMatchScore: number; // 0-100
+  pixelShiftTopPx?: number;
+  pixelShiftMidPx?: number;
+  pixelShiftBotPx?: number;
+  maxPixelShiftPx?: number;
+  fullResPsnrDb?: number;
+  fullResSsim?: number;
   grade: 'seamless' | 'good' | 'noticeable';
   note: string;
   checkedAt: string;
@@ -103,6 +109,157 @@ async function computeImageSimilarityScore(
   return score;
 }
 
+interface FullResSeamMetrics {
+  pixelShiftTopPx: number;
+  pixelShiftMidPx: number;
+  pixelShiftBotPx: number;
+  maxPixelShiftPx: number;
+  fullResPsnrDb: number;
+  fullResSsim: number;
+}
+
+/**
+ * 在真实分辨率（最高 768px 宽）下计算两帧之间的 PSNR、近似全局 SSIM 以及顶/中/底三区垂直像素位移，
+ * 用于在渲染验收阶段自动捕获首尾 2% 缩放拉伸、裁切偏移等肉眼可见跳变。
+ */
+async function measurePixelShiftAndPsnr(
+  frameABuf: Buffer,
+  frameBBuf: Buffer
+): Promise<FullResSeamMetrics | null> {
+  try {
+    const metaA = await sharp(frameABuf).metadata();
+    const origW = metaA.width || 540;
+    const origH = metaA.height || 960;
+    const scale = origH > 1280 ? 1280 / origH : 1;
+    const w = Math.max(64, Math.round(origW * scale));
+    const h = Math.max(64, Math.round(origH * scale));
+
+    const [rawA, rawB] = await Promise.all([
+      sharp(frameABuf)
+        .resize(w, h, { fit: 'fill' })
+        .removeAlpha()
+        .raw()
+        .toBuffer(),
+      sharp(frameBBuf)
+        .resize(w, h, { fit: 'cover', position: 'centre' })
+        .removeAlpha()
+        .raw()
+        .toBuffer(),
+    ]);
+
+    const pixelCount = w * h;
+    if (rawA.length < pixelCount * 3 || rawB.length < pixelCount * 3) return null;
+
+    // 1) 全分辨率 MSE -> PSNR & 亮度均值/方差 -> 全局 SSIM 近似
+    let mseSum = 0;
+    let sumA = 0;
+    let sumB = 0;
+    let sumA2 = 0;
+    let sumB2 = 0;
+    let sumAB = 0;
+    let lumaCount = 0;
+    const stridePx = Math.max(1, Math.floor(pixelCount / 65536));
+    for (let px = 0; px < pixelCount; px += stridePx) {
+      const idx = px * 3;
+      const rA = rawA[idx]!;
+      const gA = rawA[idx + 1]!;
+      const bA = rawA[idx + 2]!;
+      const rB = rawB[idx]!;
+      const gB = rawB[idx + 1]!;
+      const bB = rawB[idx + 2]!;
+      const dr = rA - rB;
+      const dg = gA - gB;
+      const db = bA - bB;
+      mseSum += (dr * dr + dg * dg + db * db) / 3;
+
+      const yA = 0.299 * rA + 0.587 * gA + 0.114 * bA;
+      const yB = 0.299 * rB + 0.587 * gB + 0.114 * bB;
+      sumA += yA;
+      sumB += yB;
+      sumA2 += yA * yA;
+      sumB2 += yB * yB;
+      sumAB += yA * yB;
+      lumaCount += 1;
+    }
+    const mse = mseSum / Math.max(1, lumaCount);
+    const fullResPsnrDb =
+      mse <= 0.001 ? 60 : Number(Math.min(60, 10 * Math.log10((255 * 255) / mse)).toFixed(2));
+
+    const muA = sumA / Math.max(1, lumaCount);
+    const muB = sumB / Math.max(1, lumaCount);
+    const varA = Math.max(0, sumA2 / Math.max(1, lumaCount) - muA * muA);
+    const varB = Math.max(0, sumB2 / Math.max(1, lumaCount) - muB * muB);
+    const covAB = sumAB / Math.max(1, lumaCount) - muA * muB;
+    const c1 = (0.01 * 255) ** 2;
+    const c2 = (0.03 * 255) ** 2;
+    const rawSsim =
+      ((2 * muA * muB + c1) * (2 * covAB + c2)) /
+      ((muA * muA + muB * muB + c1) * (varA + varB + c2));
+    const fullResSsim = Number(Math.max(0, Math.min(1, rawSsim)).toFixed(4));
+
+    // 2) TOP / MID / BOT 三区垂直像素位移检测（dy in [-12..12]）
+    const maxSearch = Math.min(12, Math.floor(h * 0.05));
+    const colMargin = Math.min(32, Math.floor(w * 0.08));
+    const stepR = Math.max(2, Math.floor(h / 180));
+    const stepC = Math.max(2, Math.floor(w / 100));
+
+    const findBestDy = (yStart: number, yEnd: number): number => {
+      const r0 = Math.max(maxSearch, yStart);
+      const r1 = Math.min(h - maxSearch - 1, yEnd);
+      if (r1 <= r0) return 0;
+      let bestErr = Number.POSITIVE_INFINITY;
+      let bestDy = 0;
+      let zeroErr = Number.POSITIVE_INFINITY;
+      for (let dy = -maxSearch; dy <= maxSearch; dy++) {
+        let diff = 0;
+        let cnt = 0;
+        for (let r = r0; r < r1; r += stepR) {
+          for (let c = colMargin; c < w - colMargin; c += stepC) {
+            const i1 = (r * w + c) * 3;
+            const i2 = ((r + dy) * w + c) * 3;
+            diff +=
+              Math.abs(rawA[i1]! - rawB[i2]!) +
+              Math.abs(rawA[i1 + 1]! - rawB[i2 + 1]!) +
+              Math.abs(rawA[i1 + 2]! - rawB[i2 + 2]!);
+            cnt += 3;
+          }
+        }
+        const err = diff / Math.max(1, cnt);
+        if (dy === 0) zeroErr = err;
+        if (err < bestErr) {
+          bestErr = err;
+          bestDy = dy;
+        }
+      }
+      // 只有当非零位移误差显著优于 dy=0（改善 >= 12%）时才认定存在真实位移，避免平坦区域误报
+      if (bestDy !== 0 && zeroErr - bestErr < Math.max(0.6, zeroErr * 0.12)) {
+        return 0;
+      }
+      return bestDy;
+    };
+
+    const pixelShiftTopPx = findBestDy(Math.floor(h * 0.04), Math.floor(h * 0.24));
+    const pixelShiftMidPx = findBestDy(Math.floor(h * 0.38), Math.floor(h * 0.62));
+    const pixelShiftBotPx = findBestDy(Math.floor(h * 0.76), Math.floor(h * 0.96));
+    const maxPixelShiftPx = Math.max(
+      Math.abs(pixelShiftTopPx),
+      Math.abs(pixelShiftMidPx),
+      Math.abs(pixelShiftBotPx)
+    );
+
+    return {
+      pixelShiftTopPx,
+      pixelShiftMidPx,
+      pixelShiftBotPx,
+      maxPixelShiftPx,
+      fullResPsnrDb,
+      fullResSsim,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 评估生成视频的首尾帧与目标黄金锚点帧之间的视觉无缝度。
  */
@@ -130,16 +287,18 @@ export async function analyzeClipSeamQuality(params: {
     const loopSelfMatchScore = await computeImageSimilarityScore(firstBuf, tailBuf);
 
     let startMatchScore = 100;
+    let startAnchorBuf: Buffer | null = null;
     if (params.expectedStartAnchorUrl) {
-      const startAnchorBuf = await loadRasterForCompare(params.expectedStartAnchorUrl);
+      startAnchorBuf = await loadRasterForCompare(params.expectedStartAnchorUrl);
       if (startAnchorBuf) {
         startMatchScore = await computeImageSimilarityScore(firstBuf, startAnchorBuf);
       }
     }
 
     let endMatchScore = 100;
+    let endAnchorBuf: Buffer | null = null;
     if (params.expectedEndAnchorUrl) {
-      const endAnchorBuf = await loadRasterForCompare(params.expectedEndAnchorUrl);
+      endAnchorBuf = await loadRasterForCompare(params.expectedEndAnchorUrl);
       if (endAnchorBuf) {
         endMatchScore = await computeImageSimilarityScore(tailBuf, endAnchorBuf);
       }
@@ -149,18 +308,38 @@ export async function analyzeClipSeamQuality(params: {
       Boolean(params.expectedStartAnchorUrl) &&
       params.expectedStartAnchorUrl === params.expectedEndAnchorUrl;
 
-    const seamScore = isSameAnchorLoop
+    // 同场景闭环直接测首帧 vs 尾帧像素位移与 PSNR；跨场景转场测尾帧 vs 目标锚点帧
+    const fullResMetrics = isSameAnchorLoop
+      ? await measurePixelShiftAndPsnr(firstBuf, tailBuf)
+      : endAnchorBuf
+        ? await measurePixelShiftAndPsnr(tailBuf, endAnchorBuf)
+        : null;
+
+    let seamScore = isSameAnchorLoop
       ? Math.round(startMatchScore * 0.35 + endMatchScore * 0.35 + loopSelfMatchScore * 0.3)
       : Math.round(startMatchScore * 0.5 + endMatchScore * 0.5);
 
-    const grade: SeamQualityReport['grade'] =
-      seamScore >= 86 ? 'seamless' : seamScore >= 72 ? 'good' : 'noticeable';
-    const note =
-      grade === 'seamless'
-        ? '首尾锚点高度贴合，切换肉眼几乎零跳帧'
+    const hasShiftJump = Boolean(fullResMetrics && fullResMetrics.maxPixelShiftPx >= 3);
+    if (hasShiftJump && fullResMetrics) {
+      seamScore = Math.min(seamScore, Math.max(55, 78 - fullResMetrics.maxPixelShiftPx * 2));
+    }
+
+    const grade: SeamQualityReport['grade'] = hasShiftJump
+      ? 'noticeable'
+      : seamScore >= 86
+        ? 'seamless'
+        : seamScore >= 72
+          ? 'good'
+          : 'noticeable';
+    const note = hasShiftJump && fullResMetrics
+      ? `检测到首尾存在 ${fullResMetrics.maxPixelShiftPx}px 画面位移或缩放跳变（PSNR ${fullResMetrics.fullResPsnrDb}dB），建议重抽一版`
+      : grade === 'seamless'
+        ? fullResMetrics
+          ? `首尾像素级高度贴合（位移 ${fullResMetrics.maxPixelShiftPx}px · PSNR ${fullResMetrics.fullResPsnrDb}dB），切换肉眼几乎零跳帧`
+          : '首尾锚点高度贴合，切换肉眼几乎零跳帧'
         : grade === 'good'
-          ? '首尾衔接自然，配合播放器微叠化可无感切换'
-          : '首尾姿态或光影存在轻微漂移，建议启用首尾锚点微校准或重抽一版';
+          ? '首尾衔接自然，配合播放器单向溶入可无感切换'
+          : '首尾姿态或光影存在轻微漂移，建议重抽一版';
 
     // 清理临时质检抽帧文件
     for (const u of [firstFrame.imageUrl, tailFrame.imageUrl]) {
@@ -173,6 +352,7 @@ export async function analyzeClipSeamQuality(params: {
       startMatchScore,
       endMatchScore,
       loopSelfMatchScore,
+      ...(fullResMetrics || {}),
       grade,
       note,
       checkedAt: now,

@@ -6,6 +6,9 @@ import type {
   AvatarStageClipKind,
   AvatarStageEntity,
   PersonaEntity,
+  StageActionTemplateCategory,
+  StageActionTemplatePublic,
+  StageFramingPreset,
   VideoAspectRatio,
   VideoCreditCosts,
   VideoResolution,
@@ -68,6 +71,22 @@ const KIND_LABELS: Record<AvatarStageClipKind, string> = {
   scene_transition: '跨场景转场',
 };
 
+const FRAMING_PRESET_OPTIONS: Array<{ value: StageFramingPreset; label: string }> = [
+  { value: 'desk-half', label: '桌前半身坐播' },
+  { value: 'standing-full', label: '全身站播像（头脚完整入画）' },
+  { value: 'medium-waist', label: '齐腰中景带货' },
+  { value: 'custom', label: '自定义构图' },
+];
+
+const TEMPLATE_CATEGORY_LABELS: Record<'all' | StageActionTemplateCategory, string> = {
+  all: '全部模板',
+  general: '通用互动',
+  ecommerce: '带货专精',
+  'fashion-full': '全身穿搭',
+  knowledge: '知识 IP',
+  transition: '跨景别转场',
+};
+
 function fileToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -124,6 +143,16 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
   const [newSceneOpen, setNewSceneOpen] = useState(false);
   const [newSceneName, setNewSceneName] = useState('');
   const [newSceneDesc, setNewSceneDesc] = useState('');
+  const [newSceneFraming, setNewSceneFraming] = useState<StageFramingPreset>('desk-half');
+
+  // 跨人物克隆与热插拔动作模板库状态
+  const [cloningStage, setCloningStage] = useState(false);
+  const [stageTemplates, setStageTemplates] = useState<StageActionTemplatePublic[]>([]);
+  const [templateLibOpen, setTemplateLibOpen] = useState(false);
+  const [templateCatFilter, setTemplateCatFilter] = useState<'all' | StageActionTemplateCategory>('all');
+  const [addingTemplateId, setAddingTemplateId] = useState<string | null>(null);
+  const [tplSceneId, setTplSceneId] = useState('');
+  const [tplTargetSceneId, setTplTargetSceneId] = useState('');
 
   // 新增片段表单
   const [newClipOpen, setNewClipOpen] = useState(false);
@@ -139,6 +168,8 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
   // 隐藏上传 ref
   const anchorUploadRef = useRef<HTMLInputElement | null>(null);
   const anchorUploadTargetSceneRef = useRef<string | null>(null);
+  const bgUploadRef = useRef<HTMLInputElement | null>(null);
+  const bgUploadTargetSceneRef = useRef<string | null>(null);
   const productUploadRef = useRef<HTMLInputElement | null>(null);
   const playerRef = useRef<SeamlessStagePlayerHandle | null>(null);
   const tabBodyRef = useRef<HTMLElement | null>(null);
@@ -174,7 +205,25 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
     if (!newClipSceneId || !activeStage.scenes.some((s) => s.id === newClipSceneId)) {
       setNewClipSceneId(activeStage.defaultSceneId);
     }
+    if (!tplSceneId || !activeStage.scenes.some((s) => s.id === tplSceneId)) {
+      setTplSceneId(activeStage.defaultSceneId);
+    }
   }, [activeStage?.id, activeStage?.scenes.length, activeStage?.clips.length]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .listAvatarStageTemplates()
+      .then((res) => {
+        if (!cancelled) setStageTemplates(res.templates || []);
+      })
+      .catch(() => {
+        // ignore template list load error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // 自动轮询正在生成中或正在异步视觉审片中的主播台
   const generatingStagesKey = stages
@@ -346,6 +395,65 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
     }
   };
 
+  const handleBackgroundFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    const sceneId = bgUploadTargetSceneRef.current;
+    bgUploadTargetSceneRef.current = null;
+    if (!file || !activeStage || !sceneId) return;
+    try {
+      const dataUrl = await fileToDataUrl(file);
+      const res = await api.uploadSceneBackgroundImage(activeStage.id, sceneId, dataUrl);
+      onStageUpserted(res.stage, false);
+      onNotify('已上传指定背景图！点击「融合指定背景生锚点」即可将主播无缝置入该背景');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '上传指定背景图失败');
+    }
+  };
+
+  const handleCloneStageToPersona = async (targetPersonaId: string) => {
+    if (!activeStage || !targetPersonaId || cloningStage) return;
+    setCloningStage(true);
+    try {
+      const res = await api.cloneAvatarStage(activeStage.id, {
+        targetPersonaId,
+        copyBackgroundRefs: true,
+      });
+      onStageUpserted(res.stage, true);
+      setSubTab('builder');
+      onNotify(`已将「${activeStage.name}」整套场景与动作蓝图复刻到「${res.stage.personaName}」`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '克隆主播台模板失败');
+    } finally {
+      setCloningStage(false);
+    }
+  };
+
+  const handleAddFromTemplate = async (tpl: StageActionTemplatePublic) => {
+    if (!activeStage || addingTemplateId) return;
+    setAddingTemplateId(tpl.id);
+    try {
+      const startId = tplSceneId || activeStage.defaultSceneId;
+      const targetId =
+        tpl.kind === 'scene_transition'
+          ? tplTargetSceneId ||
+            activeStage.scenes.find((s) => s.id !== startId)?.id
+          : undefined;
+      const res = await api.addAvatarStageClipFromTemplate(activeStage.id, {
+        templateId: tpl.id,
+        sceneId: startId,
+        targetSceneId: targetId,
+      });
+      onStageUpserted(res.stage, false);
+      setSelectedClipId(res.clipId);
+      onNotify(`已从动作库添加「${tpl.name}」`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '从动作库添加失败');
+    } finally {
+      setAddingTemplateId(null);
+    }
+  };
+
   const handleProductFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -457,11 +565,13 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
       const res = await api.addAvatarStageScene(activeStage.id, {
         name: newSceneName.trim(),
         description: newSceneDesc.trim() || `${newSceneName.trim()}直播与知识分享场景`,
+        framingPreset: newSceneFraming,
         autoCreateDefaultIdleAndBridge: true,
       });
       onStageUpserted(res.stage, false);
       setNewSceneName('');
       setNewSceneDesc('');
+      setNewSceneFraming('desk-half');
       setNewSceneOpen(false);
       onNotify('已新增场景，并自动配置了待机循环与双向无缝转场模板');
     } catch (err) {
@@ -551,6 +661,13 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
         accept="image/*"
         style={{ display: 'none' }}
         onChange={handleAnchorFileChange}
+      />
+      <input
+        ref={bgUploadRef}
+        type="file"
+        accept="image/*"
+        style={{ display: 'none' }}
+        onChange={handleBackgroundFileChange}
       />
       <input
         ref={productUploadRef}
@@ -989,6 +1106,15 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
                 >
                   <IconPlus size={12} /> 新建
                 </button>
+                <button
+                  type="button"
+                  className="avs-tiny-btn"
+                  title="把当前主播台的全部场景、景别、指定背景图与动作蓝图一键复刻给选中人物"
+                  disabled={!creatingPersonaId || cloningStage}
+                  onClick={() => void handleCloneStageToPersona(creatingPersonaId)}
+                >
+                  {cloningStage ? '克隆中…' : '📋 克隆当前台到此人物'}
+                </button>
               </div>
             </div>
           </div>
@@ -1030,12 +1156,23 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
             {newSceneOpen && (
               <div className="avs-inline-form">
                 <input
-                  placeholder="场景名称（如：户外阳光咖啡角 / 现代极简展厅）"
+                  placeholder="场景名称（如：全身穿搭展厅 / 户外阳光咖啡角）"
                   value={newSceneName}
                   onChange={(e) => setNewSceneName(e.target.value)}
                 />
+                <select
+                  value={newSceneFraming}
+                  onChange={(e) => setNewSceneFraming(e.target.value as StageFramingPreset)}
+                  aria-label="新场景构图景别"
+                >
+                  {FRAMING_PRESET_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      构图景别：{opt.label}
+                    </option>
+                  ))}
+                </select>
                 <input
-                  placeholder="环境灯光与背景陈设描述…"
+                  placeholder="环境灯光与背景陈设描述（后续也可上传真实背景空景图融合）…"
                   value={newSceneDesc}
                   onChange={(e) => setNewSceneDesc(e.target.value)}
                 />
@@ -1079,6 +1216,48 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
                         )}
                       </div>
                       <p className="avs-scene-desc">{sc.description}</p>
+                      <div className="avs-scene-framing-row">
+                        <label className="avs-scene-framing-label">
+                          构图景别
+                          <select
+                            value={sc.framingPreset || 'desk-half'}
+                            onChange={async (e) => {
+                              const nextFraming = e.target.value as StageFramingPreset;
+                              const res = await api.updateAvatarStageScene(activeStage.id, sc.id, {
+                                framingPreset: nextFraming,
+                              });
+                              onStageUpserted(res.stage, false);
+                              onNotify(`场景「${sc.name}」构图已切换为 ${FRAMING_PRESET_OPTIONS.find((o) => o.value === nextFraming)?.label || nextFraming}`);
+                            }}
+                          >
+                            {FRAMING_PRESET_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                      {sc.backgroundRefUrl && (
+                        <div className="avs-bg-ref-strip">
+                          <img src={sc.backgroundRefUrl} alt="指定背景参考" />
+                          <span>已挂载指定背景图（生成锚点时三图融合）</span>
+                          <button
+                            type="button"
+                            className="btn-icon-tiny"
+                            title="移除指定背景图"
+                            onClick={async () => {
+                              const res = await api.updateAvatarStageScene(activeStage.id, sc.id, {
+                                backgroundRefUrl: null,
+                              });
+                              onStageUpserted(res.stage, false);
+                              onNotify('已移除该场景的指定背景图');
+                            }}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      )}
                       {sc.anchorSource === 'persona_face' && (
                         <div className="avs-anchor-fallback-tip">
                           当前为人物锁脸照兜底，建议点击『AI 生成同人锚点』融入真实直播间环境
@@ -1136,7 +1315,22 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
                           onClick={() => void handleGenerateSceneAnchor(sc.id)}
                         >
                           <IconSparkles size={11} />
-                          {isGenerating ? '生成中…' : 'AI 生成同人锚点'}
+                          {isGenerating
+                            ? '生成中…'
+                            : sc.backgroundRefUrl
+                              ? '融合指定背景生锚点'
+                              : 'AI 生成同人锚点'}
+                        </button>
+                        <button
+                          type="button"
+                          className="avs-tiny-btn"
+                          title="上传真实直播间/门店/书房空景图，点击 AI 生成即可将主播无缝置入该背景"
+                          onClick={() => {
+                            bgUploadTargetSceneRef.current = sc.id;
+                            bgUploadRef.current?.click();
+                          }}
+                        >
+                          <IconUpload size={11} /> 指定背景图
                         </button>
                         <button
                           type="button"
@@ -1146,7 +1340,7 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
                             anchorUploadRef.current?.click();
                           }}
                         >
-                          <IconUpload size={11} /> 上传底图
+                          <IconUpload size={11} /> 上传锚点
                         </button>
                       </div>
                       <StageSceneEditBar
@@ -1168,14 +1362,108 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
             <div className="avs-panel-card avs-clip-list-card">
               <div className="avs-card-head">
                 <h3>🎬 动作 / 待机 / 口播 / 转场库</h3>
-                <button
-                  type="button"
-                  className="avs-tiny-btn primary"
-                  onClick={() => setNewClipOpen((v) => !v)}
-                >
-                  <IconPlus size={12} /> 新增
-                </button>
+                <div className="avs-head-btn-row">
+                  <button
+                    type="button"
+                    className={`avs-tiny-btn ${templateLibOpen ? 'primary' : ''}`}
+                    onClick={() => setTemplateLibOpen((v) => !v)}
+                  >
+                    <IconSparkles size={11} /> 动作模板库 ({stageTemplates.length})
+                  </button>
+                  <button
+                    type="button"
+                    className="avs-tiny-btn primary"
+                    onClick={() => setNewClipOpen((v) => !v)}
+                  >
+                    <IconPlus size={12} /> 自定义
+                  </button>
+                </div>
               </div>
+
+              {templateLibOpen && (
+                <div className="avs-tpl-drawer">
+                  <div className="avs-tpl-controls">
+                    <select
+                      value={tplSceneId || activeStage.defaultSceneId}
+                      onChange={(e) => setTplSceneId(e.target.value)}
+                      aria-label="模板添加到哪个场景"
+                    >
+                      {activeStage.scenes.map((sc) => (
+                        <option key={sc.id} value={sc.id}>
+                          放入场景：{sc.name}
+                        </option>
+                      ))}
+                    </select>
+                    {activeStage.scenes.length > 1 && (
+                      <select
+                        value={tplTargetSceneId}
+                        onChange={(e) => setTplTargetSceneId(e.target.value)}
+                        aria-label="跨景别转场目标场景"
+                      >
+                        <option value="">转场目标（自动选另一场景）</option>
+                        {activeStage.scenes
+                          .filter((sc) => sc.id !== (tplSceneId || activeStage.defaultSceneId))
+                          .map((sc) => (
+                            <option key={sc.id} value={sc.id}>
+                              转场至：{sc.name}
+                            </option>
+                          ))}
+                      </select>
+                    )}
+                  </div>
+                  <div className="avs-filter-pills">
+                    {(
+                      ['all', 'general', 'ecommerce', 'fashion-full', 'knowledge', 'transition'] as const
+                    ).map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        className={`avs-filter-pill ${templateCatFilter === cat ? 'active' : ''}`}
+                        onClick={() => setTemplateCatFilter(cat)}
+                      >
+                        {TEMPLATE_CATEGORY_LABELS[cat]}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="avs-tpl-list">
+                    {stageTemplates
+                      .filter((t) => templateCatFilter === 'all' || t.category === templateCatFilter)
+                      .map((tpl) => (
+                        <div key={tpl.id} className="avs-tpl-item">
+                          <div className="avs-tpl-item-main">
+                            <strong>{tpl.name}</strong>
+                            <div className="avs-tpl-meta">
+                              <span>{tpl.durationSec}s</span>
+                              <span>·</span>
+                              <span>
+                                {tpl.recommendedFramings
+                                  .map((f) =>
+                                    f === 'standing-full'
+                                      ? '全身'
+                                      : f === 'desk-half'
+                                        ? '半身'
+                                        : f === 'medium-waist'
+                                          ? '齐腰'
+                                          : '自定义'
+                                  )
+                                  .join('/')}
+                              </span>
+                              {tpl.supportsProductImage && <span className="avs-tpl-tag">可挂商品图</span>}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="avs-tiny-btn primary"
+                            disabled={addingTemplateId === tpl.id}
+                            onClick={() => void handleAddFromTemplate(tpl)}
+                          >
+                            {addingTemplateId === tpl.id ? '添加中…' : '+ 添加'}
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
 
               {newClipOpen && (
                 <div className="avs-new-clip-box">
@@ -1534,7 +1822,14 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
                           <strong>
                             无缝度评分：{selectedClip.seamReport.seamScore}/100（首帧{' '}
                             {selectedClip.seamReport.startMatchScore} · 尾帧{' '}
-                            {selectedClip.seamReport.endMatchScore}）
+                            {selectedClip.seamReport.endMatchScore}
+                            {typeof selectedClip.seamReport.maxPixelShiftPx === 'number'
+                              ? ` · 位移 ${selectedClip.seamReport.maxPixelShiftPx}px`
+                              : ''}
+                            {typeof selectedClip.seamReport.fullResPsnrDb === 'number'
+                              ? ` · PSNR ${selectedClip.seamReport.fullResPsnrDb}dB`
+                              : ''}
+                            ）
                           </strong>
                           <p>{selectedClip.seamReport.note}</p>
                         </div>

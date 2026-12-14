@@ -10,6 +10,7 @@ import type {
   PersonaEntity,
   PersonaVisualStyle,
   ProviderSettings,
+  StageFramingPreset,
   VideoAspectRatio,
   VideoClipEntity,
   VideoReferenceSlot,
@@ -19,6 +20,7 @@ import type {
 import { getEffectiveSettings, loadStore, mutateStore } from '../store.js';
 import {
   computeSkillAndOverlayContentSignature,
+  getStageActionTemplateById,
   getVisualStyleOverlayById,
 } from '../skills/skillRegistry.js';
 import {
@@ -195,6 +197,7 @@ export function createAvatarStage(
         name: '精致带货直播间',
         description:
           '现代轻奢暖光带货直播间，背景有柔和书架与绿植虚化景深、暖白柔光主灯与轮廓发丝光，桌面简洁干净',
+        framingPreset: 'desk-half',
         anchorImageUrl: faceUrl,
         anchorSource: faceUrl ? 'persona_face' : undefined,
         anchorStatus: faceUrl ? 'ready' : 'idle',
@@ -206,6 +209,7 @@ export function createAvatarStage(
         name: '午后书房 / 知识角',
         description:
           '自然日光洒落的温馨质感书房，木质书架与咖啡杯虚化背景，适合知识IP分享与深度互动',
+        framingPreset: 'desk-half',
         anchorImageUrl: undefined,
         anchorStatus: 'idle',
         createdAt: now,
@@ -511,6 +515,8 @@ export function addAvatarStageScene(
   input: {
     name: string;
     description: string;
+    framingPreset?: StageFramingPreset;
+    backgroundRefUrl?: string;
     anchorImageUrl?: string;
     autoCreateDefaultIdleAndBridge?: boolean;
   },
@@ -522,10 +528,13 @@ export function addAvatarStageScene(
     const now = new Date().toISOString();
     const sceneId = `scn-${crypto.randomUUID().slice(0, 8)}`;
     const cleanName = input.name.trim().slice(0, 40) || `场景 ${stage.scenes.length + 1}`;
+    const framingPreset: StageFramingPreset = input.framingPreset || 'desk-half';
     const newScene: AvatarStageScene = {
       id: sceneId,
       name: cleanName,
       description: input.description.trim() || `${cleanName}直播与播报环境，光线自然通透`,
+      framingPreset,
+      backgroundRefUrl: input.backgroundRefUrl?.trim() || undefined,
       anchorImageUrl: input.anchorImageUrl?.trim() || undefined,
       anchorSource: input.anchorImageUrl?.trim() ? 'uploaded' : undefined,
       anchorStatus: input.anchorImageUrl?.trim() ? 'ready' : 'idle',
@@ -536,6 +545,10 @@ export function addAvatarStageScene(
 
     if (input.autoCreateDefaultIdleAndBridge !== false) {
       const baseScene = stage.scenes.find((s) => s.id === stage.defaultSceneId) || stage.scenes[0];
+      const idleSynopsis =
+        framingPreset === 'standing-full'
+          ? `全身站播自然待机：双脚稳稳踩实地面无滑步，头部端正稳重居中绝不左右晃动，双眼清亮直视镜头自然眨眼浅笑，肩胸随均匀呼吸轻微起伏，平稳贴回「${cleanName}」全身站姿基准态。`
+          : `真实直播间自然静候：头部端正稳重居中绝不左右摇头，双眼清亮直视镜头自然快速眨眼与柔和浅笑，肩颈随均匀呼吸轻缓起伏，平稳贴回「${cleanName}」黄金基准态。`;
       stage.clips.push({
         id: `aclip-${crypto.randomUUID().slice(0, 8)}`,
         kind: 'idle_loop',
@@ -545,7 +558,7 @@ export function addAvatarStageScene(
         sceneId,
         durationSec: 8,
         resolution: stage.resolution,
-        synopsis: `主播在「${cleanName}」固定机位正中自然呼吸、轻柔眨眼与微微笑意，最后平稳回归该场景黄金锚点站姿。`,
+        synopsis: idleSynopsis,
         strictFirstLastFrame: true,
         autoPolishEdges: true,
         storyBeats: [],
@@ -613,6 +626,8 @@ export function updateAvatarStageScene(
   patch: {
     name?: string;
     description?: string;
+    framingPreset?: StageFramingPreset;
+    backgroundRefUrl?: string | null;
     anchorImageUrl?: string;
     anchorSource?: 'persona_face' | 'generated' | 'uploaded';
   },
@@ -628,6 +643,14 @@ export function updateAvatarStageScene(
     }
     if (typeof patch.description === 'string') {
       scene.description = patch.description.trim();
+    }
+    if (patch.framingPreset) {
+      scene.framingPreset = patch.framingPreset;
+    }
+    if (patch.backgroundRefUrl === null || patch.backgroundRefUrl === '') {
+      scene.backgroundRefUrl = undefined;
+    } else if (typeof patch.backgroundRefUrl === 'string' && patch.backgroundRefUrl.trim()) {
+      scene.backgroundRefUrl = patch.backgroundRefUrl.trim();
     }
     if (typeof patch.anchorImageUrl === 'string' && patch.anchorImageUrl.trim()) {
       scene.anchorImageUrl = patch.anchorImageUrl.trim();
@@ -703,10 +726,14 @@ export async function generateSceneAnchorImage(params: {
       ? primaryScene.anchorImageUrl
       : undefined;
 
+  const backgroundRefUrl = scene.backgroundRefUrl?.trim() || undefined;
   const refUrls: string[] = [];
   if (faceUrl) refUrls.push(faceUrl);
   if (primarySceneAnchorUrl && !refUrls.includes(primarySceneAnchorUrl)) {
     refUrls.push(primarySceneAnchorUrl);
+  }
+  if (backgroundRefUrl && !refUrls.includes(backgroundRefUrl)) {
+    refUrls.push(backgroundRefUrl);
   }
 
   const effectiveQaFixNote =
@@ -728,8 +755,10 @@ export async function generateSceneAnchorImage(params: {
       persona,
       sceneName: scene.name,
       sceneDescription: scene.description,
+      framingPreset: scene.framingPreset || 'desk-half',
       outfitNote: params.outfitNote,
       primarySceneAnchorUrl,
+      backgroundRefUrl,
       qaFixNote: effectiveQaFixNote,
       visualStylePresetId: stage.visualStyle?.presetId,
       settings,
@@ -1132,8 +1161,11 @@ export async function planAvatarStageClip(params: {
         clipKind: clip.kind,
         sceneName: startScene.name,
         sceneAtmosphere: startScene.description,
+        framingPreset: startScene.framingPreset || 'desk-half',
         targetSceneName: endScene.id !== startScene.id ? endScene.name : undefined,
         targetSceneAtmosphere: endScene.id !== startScene.id ? endScene.description : undefined,
+        targetFramingPreset:
+          endScene.id !== startScene.id ? endScene.framingPreset || 'desk-half' : undefined,
         commandLabel: clip.commandLabel,
         speechScript: clip.speechScript,
         voiceDescriptor: stage.voiceDescriptor,
@@ -1890,4 +1922,205 @@ export async function exportAvatarStageSequence(params: {
   }, params.customStorePath);
 
   return { stage: updated, exportItem };
+}
+
+/**
+ * 基于磁盘热插拔动作库（server/skills/stage-templates/*.md）一键向主播台指定场景添加新动作/口播/转场片段。
+ */
+export function addClipFromStageTemplate(params: {
+  stageId: string;
+  templateId: string;
+  sceneId?: string;
+  targetSceneId?: string;
+  customTitle?: string;
+  customCommandLabel?: string;
+  customSynopsis?: string;
+  customSpeechScript?: string;
+  durationSec?: number;
+  extraProductImageUrl?: string;
+  customTemplatesDir?: string;
+  customStorePath?: string;
+}): { stage: AvatarStageEntity; clip: AvatarStageClip } {
+  const tpl = getStageActionTemplateById(params.templateId, params.customTemplatesDir);
+  if (!tpl) {
+    throw new Error(`未找到动作模板：${params.templateId}`);
+  }
+
+  let createdClip!: AvatarStageClip;
+  const stage = mutateStore((store) => {
+    const st = (store.avatarStages || []).find((s) => s.id === params.stageId);
+    if (!st) throw new Error('主播台不存在');
+
+    const startScene =
+      st.scenes.find((sc) => sc.id === params.sceneId) ||
+      st.scenes.find((sc) => sc.id === st.defaultSceneId) ||
+      st.scenes[0];
+    if (!startScene) throw new Error('当前主播台暂无场景');
+
+    let resolvedTargetSceneId: string | undefined;
+    if (tpl.kind === 'scene_transition') {
+      const targetScene =
+        st.scenes.find((sc) => sc.id === params.targetSceneId && sc.id !== startScene.id) ||
+        st.scenes.find((sc) => sc.id !== startScene.id);
+      if (!targetScene) {
+        throw new Error('跨场景/跨景别转场至少需要 2 个场景节点，请先新建目标场景');
+      }
+      resolvedTargetSceneId = targetScene.id;
+    }
+
+    const existingKeys = new Set(st.clips.map((c) => c.commandKey));
+    let cmdKey = tpl.commandKey;
+    if (existingKeys.has(cmdKey)) {
+      let suffix = 2;
+      while (existingKeys.has(`${cmdKey}_${suffix}`)) suffix += 1;
+      cmdKey = `${cmdKey}_${suffix}`;
+    }
+
+    const now = new Date().toISOString();
+    const targetSceneObj = resolvedTargetSceneId
+      ? st.scenes.find((sc) => sc.id === resolvedTargetSceneId)
+      : undefined;
+
+    const clip: AvatarStageClip = {
+      id: `aclip-${crypto.randomUUID().slice(0, 8)}`,
+      kind: tpl.kind,
+      title:
+        params.customTitle?.trim() ||
+        (targetSceneObj ? `${tpl.name}（${startScene.name} → ${targetSceneObj.name}）` : `${startScene.name} · ${tpl.name}`),
+      commandKey: cmdKey,
+      commandLabel: params.customCommandLabel?.trim() || tpl.commandLabel,
+      sceneId: startScene.id,
+      targetSceneId: resolvedTargetSceneId,
+      durationSec: Math.max(
+        4,
+        Math.min(30, Math.round(params.durationSec || tpl.durationSec))
+      ),
+      resolution: st.resolution,
+      synopsis: params.customSynopsis?.trim() || tpl.synopsis,
+      speechScript:
+        params.customSpeechScript !== undefined
+          ? params.customSpeechScript.trim() || undefined
+          : tpl.defaultSpeechScript,
+      extraProductImageUrl: params.extraProductImageUrl?.trim() || undefined,
+      strictFirstLastFrame: true,
+      autoPolishEdges: true,
+      storyBeats: [],
+      directorSummary: '',
+      enginePrompt: '',
+      generationStatus: 'idle',
+      createdAt: now,
+      updatedAt: now,
+    };
+    st.clips.push(clip);
+    st.updatedAt = now;
+    createdClip = clip;
+    return st;
+  }, params.customStorePath);
+
+  return { stage, clip: createdClip };
+}
+
+/**
+ * 跨人物一键克隆主播台整套复用模板：
+ * 完整复刻源主播台的场景拓扑（含景别 framingPreset、场景描述、可选背景参考图）与全部动作/转场蓝图，
+ * 自动重映射 sceneId / targetSceneId 并绑定至目标人物锁脸照与声线，新片段保持 idle 状态避免串播旧人物视频。
+ */
+export function cloneAvatarStageToPersona(params: {
+  sourceStageId: string;
+  targetPersonaId: string;
+  name?: string;
+  copyBackgroundRefs?: boolean;
+  customStorePath?: string;
+}): AvatarStageEntity {
+  return mutateStore((store) => {
+    if (!Array.isArray(store.avatarStages)) store.avatarStages = [];
+    const source = store.avatarStages.find((s) => s.id === params.sourceStageId);
+    if (!source) throw new Error('源主播台不存在');
+    const targetPersona = store.personas.find((p) => p.id === params.targetPersonaId);
+    if (!targetPersona) throw new Error('目标人物资产不存在');
+
+    const now = new Date().toISOString();
+    const faceUrl = getPersonaFaceImageUrl(targetPersona);
+    const sceneIdMap = new Map<string, string>();
+    const copyBg = params.copyBackgroundRefs !== false;
+
+    const clonedScenes: AvatarStageScene[] = source.scenes.map((sc, idx) => {
+      const newSceneId = `scn-${crypto.randomUUID().slice(0, 8)}`;
+      sceneIdMap.set(sc.id, newSceneId);
+      const isPrimary = sc.id === source.defaultSceneId || idx === 0;
+      return {
+        id: newSceneId,
+        name: sc.name,
+        description: sc.description,
+        framingPreset: sc.framingPreset || 'desk-half',
+        backgroundRefUrl: copyBg ? sc.backgroundRefUrl : undefined,
+        anchorImageUrl: isPrimary ? faceUrl : undefined,
+        anchorSource: isPrimary && faceUrl ? 'persona_face' : undefined,
+        anchorStatus: isPrimary && faceUrl ? 'ready' : 'idle',
+        createdAt: now,
+        updatedAt: now,
+      };
+    });
+
+    const newDefaultSceneId =
+      sceneIdMap.get(source.defaultSceneId) || clonedScenes[0]?.id || '';
+
+    const clonedClips: AvatarStageClip[] = source.clips.map((c) => {
+      const mappedSceneId = sceneIdMap.get(c.sceneId) || newDefaultSceneId;
+      const mappedTargetId = c.targetSceneId
+        ? sceneIdMap.get(c.targetSceneId)
+        : undefined;
+      return {
+        id: `aclip-${crypto.randomUUID().slice(0, 8)}`,
+        kind: c.kind,
+        title: c.title,
+        commandKey: c.commandKey,
+        commandLabel: c.commandLabel,
+        sceneId: mappedSceneId,
+        targetSceneId: mappedTargetId,
+        durationSec: c.durationSec,
+        resolution: c.resolution,
+        synopsis: c.synopsis,
+        speechScript: c.speechScript,
+        extraProductImageUrl: c.extraProductImageUrl,
+        strictFirstLastFrame: c.strictFirstLastFrame,
+        autoPolishEdges: c.autoPolishEdges,
+        storyBeats: [],
+        directorSummary: '',
+        enginePrompt: '',
+        generationStatus: 'idle',
+        createdAt: now,
+        updatedAt: now,
+      };
+    });
+
+    const targetStyle =
+      targetPersona.profile.visualStyle || source.visualStyle || {
+        category: 'realistic' as const,
+        presetId: 'realistic-film',
+      };
+
+    const clonedStage: AvatarStageEntity = {
+      id: `stage-${crypto.randomUUID().slice(0, 8)}`,
+      name:
+        params.name?.trim() ||
+        `${targetPersona.name} · 复刻主播台（源自 ${source.personaName}）`,
+      personaId: targetPersona.id,
+      personaName: targetPersona.name,
+      voiceDescriptor: deriveDefaultVoiceDescriptor(targetPersona),
+      webhookToken: `avs_${crypto.randomBytes(18).toString('base64url')}`,
+      aspectRatio: source.aspectRatio,
+      resolution: source.resolution,
+      visualStyle: targetStyle,
+      defaultSceneId: newDefaultSceneId,
+      scenes: clonedScenes,
+      clips: clonedClips,
+      exports: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    store.avatarStages.unshift(clonedStage);
+    return clonedStage;
+  }, params.customStorePath);
 }

@@ -6,12 +6,18 @@ import {
   LIBRARY_SKILLS_DIR,
   OVERLAYS_DIR,
   SKILLS_ROOT_DIR,
+  STAGE_TEMPLATES_DIR,
   STYLE_OVERLAYS_DIR,
 } from '../paths.js';
 import type {
+  AvatarStageClipKind,
   OverlayMetadata,
   SkillMetadata,
   SkillStage,
+  StageActionTemplateCategory,
+  StageActionTemplateMetadata,
+  StageActionTemplatePublic,
+  StageFramingPreset,
   VisualStyleCategory,
   VisualStyleOverlayMetadata,
   VisualStylePresetPublic,
@@ -30,7 +36,7 @@ export const VIDEO_MINIMAX_H3_SKILL_ID = 'default_video_h3_skill';
 
 const SUBFILE_DIRS = ['references', 'templates', 'examples'] as const;
 const ALLOWED_SUBFILE_EXT_RE = /\.(?:md|txt|ya?ml|json|csv)$/i;
-const IGNORED_DROPIN_DIRS = new Set(['builtin', 'library', 'overlays']);
+const IGNORED_DROPIN_DIRS = new Set(['builtin', 'library', 'overlays', 'stage-templates']);
 
 interface ParsedFrontmatter {
   fields: Record<string, string | string[] | boolean>;
@@ -485,6 +491,170 @@ export function listPublicVisualStylePresets(styleDir?: string): VisualStylePres
     tagline: s.tagline,
     order: s.order,
     isDefault: s.isDefault || undefined,
+  }));
+}
+
+const VALID_STAGE_TEMPLATE_CATEGORIES = new Set<StageActionTemplateCategory>([
+  'general',
+  'ecommerce',
+  'fashion-full',
+  'knowledge',
+  'transition',
+]);
+
+const VALID_STAGE_CLIP_KINDS = new Set<AvatarStageClipKind>([
+  'idle_loop',
+  'action_clip',
+  'scene_transition',
+  'talking_script',
+]);
+
+const VALID_FRAMING_PRESETS = new Set<StageFramingPreset>([
+  'desk-half',
+  'standing-full',
+  'medium-waist',
+  'custom',
+]);
+
+/**
+ * 零文件名白名单动态扫描 server/skills/stage-templates/*.md 热插拔动作与内容模板库。
+ * 新增、编辑或删除任意 .md 文件即可立即生效，无需修改业务代码。
+ */
+export function scanStageActionTemplates(
+  customDir?: string
+): StageActionTemplateMetadata[] {
+  const dir = customDir || STAGE_TEMPLATES_DIR;
+  if (!fs.existsSync(dir)) return [];
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const out: StageActionTemplateMetadata[] = [];
+  for (const ent of entries) {
+    if (!ent.isFile() || ent.name.startsWith('.') || !ent.name.endsWith('.md')) continue;
+    const fp = path.join(dir, ent.name);
+    let raw = '';
+    try {
+      raw = fs.readFileSync(fp, 'utf8');
+    } catch {
+      continue;
+    }
+    const { fields, body } = parseMarkdownFrontmatter(raw);
+    if (fields.enabled === false) continue;
+
+    const baseId = ent.name.replace(/\.md$/i, '');
+    const id =
+      typeof fields.id === 'string' && fields.id.trim() ? fields.id.trim() : baseId;
+    const rawCat = String(fields.category || 'general').trim() as StageActionTemplateCategory;
+    const category: StageActionTemplateCategory = VALID_STAGE_TEMPLATE_CATEGORIES.has(rawCat)
+      ? rawCat
+      : 'general';
+    const rawKind = String(fields.kind || 'action_clip').trim() as AvatarStageClipKind;
+    const kind: AvatarStageClipKind = VALID_STAGE_CLIP_KINDS.has(rawKind)
+      ? rawKind
+      : 'action_clip';
+    const name =
+      typeof fields.name === 'string' && fields.name.trim() ? fields.name.trim() : id;
+    const commandKey =
+      typeof fields.commandKey === 'string' && fields.commandKey.trim()
+        ? fields.commandKey.trim()
+        : baseId.replace(/[^a-zA-Z0-9_]+/g, '_');
+    const commandLabel =
+      typeof fields.commandLabel === 'string' && fields.commandLabel.trim()
+        ? fields.commandLabel.trim()
+        : name;
+    const durationSec = Math.max(
+      4,
+      Math.min(30, Math.round(Number(fields.durationSec) || 7))
+    );
+    const rawFramings = Array.isArray(fields.recommendedFramings)
+      ? fields.recommendedFramings
+      : typeof fields.recommendedFramings === 'string' && fields.recommendedFramings.trim()
+        ? [fields.recommendedFramings.trim()]
+        : ['desk-half'];
+    const recommendedFramings = rawFramings
+      .map((f) => f.trim() as StageFramingPreset)
+      .filter((f) => VALID_FRAMING_PRESETS.has(f));
+    const tags = Array.isArray(fields.tags)
+      ? fields.tags
+      : typeof fields.tags === 'string' && fields.tags.trim()
+        ? [fields.tags.trim()]
+        : [];
+    const defaultSpeechScript =
+      typeof fields.defaultSpeechScript === 'string' && fields.defaultSpeechScript.trim()
+        ? fields.defaultSpeechScript.trim()
+        : undefined;
+    const supportsProductImage = fields.supportsProductImage === true;
+    const order = Number(fields.order) || 100;
+    const synopsis =
+      typeof fields.synopsis === 'string' && fields.synopsis.trim()
+        ? fields.synopsis.trim()
+        : body.replace(/\s+/g, ' ').trim();
+
+    out.push({
+      id,
+      name,
+      category,
+      kind,
+      commandKey,
+      commandLabel,
+      durationSec,
+      recommendedFramings:
+        recommendedFramings.length > 0 ? recommendedFramings : ['desk-half'],
+      synopsis: synopsis || name,
+      defaultSpeechScript,
+      supportsProductImage: supportsProductImage || undefined,
+      tags,
+      order,
+      filePath: fp,
+      contentHash: hashFileList([fp]),
+      directorNotes: body,
+    });
+  }
+
+  return out.sort((a, b) => {
+    if (a.order !== b.order) return a.order - b.order;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+export function getStageActionTemplateById(
+  templateId: string,
+  customDir?: string
+): StageActionTemplateMetadata | null {
+  const clean = (templateId || '').trim();
+  if (!clean) return null;
+  const all = scanStageActionTemplates(customDir);
+  return (
+    all.find((t) => t.id === clean) ||
+    all.find((t) => t.id.toLowerCase() === clean.toLowerCase()) ||
+    null
+  );
+}
+
+/**
+ * 面向前端脱敏的公开动作模板目录：严禁泄露 filePath、contentHash 与内部导演全文。
+ */
+export function listPublicStageActionTemplates(
+  customDir?: string
+): StageActionTemplatePublic[] {
+  return scanStageActionTemplates(customDir).map((t) => ({
+    id: t.id,
+    name: t.name,
+    category: t.category,
+    kind: t.kind,
+    commandKey: t.commandKey,
+    commandLabel: t.commandLabel,
+    durationSec: t.durationSec,
+    recommendedFramings: t.recommendedFramings,
+    synopsis: t.synopsis,
+    defaultSpeechScript: t.defaultSpeechScript,
+    supportsProductImage: t.supportsProductImage,
+    tags: t.tags,
+    order: t.order,
   }));
 }
 
