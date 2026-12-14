@@ -52,6 +52,22 @@ export function getPersonaThumb(p: PersonaEntity): string | undefined {
   return face?.committedImageUrl || face?.candidates[0]?.imageUrl || p.coverImageUrl;
 }
 
+export function getPersonaTurnaroundThumb(p: PersonaEntity): string | undefined {
+  const faceUrl = getPersonaThumb(p);
+  const lookVariants = p.variants.filter(
+    (v) => v.id !== p.faceLockVariantId && !v.isFaceLockMaster
+  );
+  const committed = lookVariants
+    .map((v) => v.committedImageUrl)
+    .find((u) => Boolean(u && u !== faceUrl));
+  if (committed) return committed;
+  return (
+    lookVariants
+      .map((v) => v.candidates[0]?.imageUrl)
+      .find((u) => Boolean(u && u !== faceUrl)) || undefined
+  );
+}
+
 export function countChineseChars(text: string): number {
   return (text || '').replace(/\s+/g, '').length;
 }

@@ -207,6 +207,7 @@ export const api = {
     voiceDescriptor?: string;
     aspectRatio?: VideoAspectRatio;
     resolution?: VideoResolution;
+    framingPreset?: StageFramingPreset;
     visualStyle?: PersonaVisualStyle;
   }) =>
     requestJson<{ stage: AvatarStageEntity; creditCosts: VideoCreditCosts }>(

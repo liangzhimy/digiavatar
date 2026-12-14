@@ -6,6 +6,7 @@ import type {
   AvatarStageEntity,
   PersonaEntity,
   StageActionTemplatePublic,
+  StageFramingPreset,
   VideoAspectRatio,
   VideoCreditCosts,
   VideoResolution,
@@ -24,6 +25,7 @@ import { StageStepActions } from './StageStepActions.js';
 import { StageAdvancedDrawer } from './StageAdvancedDrawer.js';
 import { IconClose, IconFilm, IconPlay, IconPlus, IconSettings } from './Icons.js';
 import {
+  FRAMING_PRESET_OPTIONS,
   KIND_LABELS,
   STAGE_RATIOS,
   STAGE_RESOLUTIONS,
@@ -115,6 +117,7 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
   const [createPersonaId, setCreatePersonaId] = useState('');
   const [createRatio, setCreateRatio] = useState<VideoAspectRatio>('9:16');
   const [createResolution, setCreateResolution] = useState<VideoResolution>('480p');
+  const [createFraming, setCreateFraming] = useState<StageFramingPreset>('desk-half');
   const [cloneSourceStageId, setCloneSourceStageId] = useState('');
   const [creatingStage, setCreatingStage] = useState(false);
   const [demoPacking, setDemoPacking] = useState(false);
@@ -200,7 +203,14 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
   );
 
   const handleCreateStage = useCallback(
-    async (personaId: string, opts?: { aspectRatio?: VideoAspectRatio; resolution?: VideoResolution }) => {
+    async (
+      personaId: string,
+      opts?: {
+        aspectRatio?: VideoAspectRatio;
+        resolution?: VideoResolution;
+        framingPreset?: StageFramingPreset;
+      }
+    ) => {
       if (!personaId || creatingStage) return;
       setCreatingStage(true);
       try {
@@ -208,6 +218,7 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
           personaId,
           aspectRatio: opts?.aspectRatio || '9:16',
           resolution: opts?.resolution || '480p',
+          framingPreset: opts?.framingPreset,
         });
         onStageUpserted(res.stage, true);
         setWizardStep(1);
@@ -935,6 +946,20 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
                     ))}
                   </select>
                 </div>
+                <div className="avs-form-field">
+                  <label>默认构图景别</label>
+                  <select
+                    aria-label="新建主播默认构图景别"
+                    value={createFraming}
+                    onChange={(e) => setCreateFraming(e.target.value as StageFramingPreset)}
+                  >
+                    {FRAMING_PRESET_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             )}
 
@@ -993,6 +1018,7 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
                     void handleCreateStage(createPersonaId, {
                       aspectRatio: createRatio,
                       resolution: createResolution,
+                      framingPreset: createFraming,
                     });
                   }
                 }}

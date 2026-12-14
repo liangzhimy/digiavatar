@@ -281,6 +281,8 @@ export function sanitizeAvatarStageForClient(stage: AvatarStageEntity) {
       id: sc.id,
       name: sc.name,
       description: sc.description,
+      framingPreset: sc.framingPreset || 'desk-half',
+      backgroundRefUrl: sc.backgroundRefUrl,
       anchorImageUrl: sc.anchorImageUrl,
       anchorSource: sc.anchorSource,
       anchorStatus: sc.anchorStatus,
@@ -1272,12 +1274,16 @@ app.post('/api/avatar-stages', (req, res) => {
     const resolution = VALID_VIDEO_RES.has(body.resolution)
       ? (body.resolution as VideoResolution)
       : '480p';
+    const framingPreset = VALID_STAGE_FRAMING_PRESETS.has(body.framingPreset)
+      ? (body.framingPreset as StageFramingPreset)
+      : undefined;
     const stage = createAvatarStage({
       personaId,
       name: typeof body.name === 'string' ? body.name : undefined,
       voiceDescriptor: typeof body.voiceDescriptor === 'string' ? body.voiceDescriptor : undefined,
       aspectRatio,
       resolution,
+      framingPreset,
       visualStyle: body.visualStyle,
     });
     res.status(201).json({

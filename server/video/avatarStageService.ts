@@ -129,6 +129,28 @@ function getPersonaFaceImageUrl(persona?: PersonaEntity | null): string | undefi
   );
 }
 
+/**
+ * 获取人物已生成的全身标准定妆照 / 造型三视图（非锁脸大头照变体），
+ * 用于场景定妆照生成与视觉审片时完整延续人物服饰、发型、头饰、鞋履与身材比例。
+ */
+export function getPersonaTurnaroundImageUrl(
+  persona?: PersonaEntity | null
+): string | undefined {
+  if (!persona) return undefined;
+  const faceUrl = getPersonaFaceImageUrl(persona);
+  const lookVariants = persona.variants.filter(
+    (v) => v.id !== persona.faceLockVariantId && !v.isFaceLockMaster
+  );
+  const committed = lookVariants
+    .map((v) => v.committedImageUrl)
+    .find((u) => Boolean(u && u !== faceUrl));
+  if (committed) return committed;
+  const candidate = lookVariants
+    .map((v) => v.candidates[0]?.imageUrl)
+    .find((u) => Boolean(u && u !== faceUrl));
+  return candidate || undefined;
+}
+
 function deriveDefaultVoiceDescriptor(persona?: PersonaEntity | null): string {
   if (!persona) {
     return '自然清亮、语速适中、亲和力强且吐字清晰的真人主播人声';
@@ -162,6 +184,7 @@ export function createAvatarStage(
     name?: string;
     aspectRatio?: VideoAspectRatio;
     resolution?: VideoResolution;
+    framingPreset?: StageFramingPreset;
     voiceDescriptor?: string;
     visualStyle?: PersonaVisualStyle;
   },
@@ -187,6 +210,8 @@ export function createAvatarStage(
     const resolvedStyle = getVisualStyleOverlayById(inheritedStyle.presetId);
     const resolution: VideoResolution = input.resolution || '480p';
     const aspectRatio: VideoAspectRatio = input.aspectRatio || '9:16';
+    const initialFraming: StageFramingPreset = input.framingPreset || 'desk-half';
+    const isFullBody = initialFraming === 'standing-full';
 
     const sceneMainId = `scn-${crypto.randomUUID().slice(0, 8)}`;
     const sceneSecondId = `scn-${crypto.randomUUID().slice(0, 8)}`;
@@ -194,10 +219,11 @@ export function createAvatarStage(
     const scenes: AvatarStageScene[] = [
       {
         id: sceneMainId,
-        name: '精致带货直播间',
-        description:
-          '现代轻奢暖光带货直播间，背景有柔和书架与绿植虚化景深、暖白柔光主灯与轮廓发丝光，桌面简洁干净',
-        framingPreset: 'desk-half',
+        name: isFullBody ? '全身穿搭直播厅' : '精致带货直播间',
+        description: isFullBody
+          ? '现代轻奢开阔暖光展厅直播间，实木或浅石材开阔地面，背景有柔和艺术隔断与绿植虚化景深、暖白柔光主灯与轮廓发丝光，无前景桌面遮挡，适合全身穿搭与站播互动'
+          : '现代轻奢暖光带货直播间，背景有柔和书架与绿植虚化景深、暖白柔光主灯与轮廓发丝光，桌面简洁干净',
+        framingPreset: initialFraming,
         anchorImageUrl: faceUrl,
         anchorSource: faceUrl ? 'persona_face' : undefined,
         anchorStatus: faceUrl ? 'ready' : 'idle',
@@ -206,10 +232,11 @@ export function createAvatarStage(
       },
       {
         id: sceneSecondId,
-        name: '午后书房 / 知识角',
-        description:
-          '自然日光洒落的温馨质感书房，木质书架与咖啡杯虚化背景，适合知识IP分享与深度互动',
-        framingPreset: 'desk-half',
+        name: isFullBody ? '午后庭院 / 漫步书廊' : '午后书房 / 知识角',
+        description: isFullBody
+          ? '自然日光洒落的雅致开阔书廊与落地窗空间，实木地面与通透背景景深，无桌面遮挡，适合全身站播讲解与形象展示'
+          : '自然日光洒落的温馨质感书房，木质书架与咖啡杯虚化背景，适合知识IP分享与深度互动',
+        framingPreset: initialFraming,
         anchorImageUrl: undefined,
         anchorStatus: 'idle',
         createdAt: now,
@@ -227,8 +254,9 @@ export function createAvatarStage(
         sceneId: sceneMainId,
         durationSec: 8,
         resolution,
-        synopsis:
-          '真人直播间自然看弹幕静候：头部稳重居中不左右晃动，双眼清亮直视镜头、自然快速眨眼，中段视线轻扫下方弹幕并露出真诚浅笑与极轻垂直微点头，随后平稳回到松弛微笑呼吸态。',
+        synopsis: isFullBody
+          ? '全身站播自然待机：双脚稳稳踩实地面无滑步，头部稳重居中不左右晃动，双眼清亮直视镜头自然快速眨眼，中段微笑轻颔首，肩胸随均匀呼吸轻微起伏，平稳回到全身基准站姿。'
+          : '真人直播间自然看弹幕静候：头部稳重居中不左右晃动，双眼清亮直视镜头、自然快速眨眼，中段视线轻扫下方弹幕并露出真诚浅笑与极轻垂直微点头，随后平稳回到松弛微笑呼吸态。',
         strictFirstLastFrame: true,
         autoPolishEdges: true,
         storyBeats: [],
@@ -247,8 +275,9 @@ export function createAvatarStage(
         sceneId: sceneMainId,
         durationSec: 9,
         resolution,
-        synopsis:
-          '真人直播间松弛倾听态：头部端正稳定不左右摇头，肩膀随自然呼吸柔和起伏，嘴角含温和笑意与镜头交流，指尖在桌面极轻微放松微调，末尾柔和保持自然呼吸态贴回起始姿态。',
+        synopsis: isFullBody
+          ? '全身站播松弛倾听态：双脚稳踩地面保持优雅重心，头部端正稳定不左右摇头，肩膀随自然呼吸柔和起伏，嘴角含温和笑意与镜头交流，双手自然舒展垂落微调，末尾平稳贴回起始站姿。'
+          : '真人直播间松弛倾听态：头部端正稳定不左右摇头，肩膀随自然呼吸柔和起伏，嘴角含温和笑意与镜头交流，指尖在桌面极轻微放松微调，末尾柔和保持自然呼吸态贴回起始姿态。',
         strictFirstLastFrame: true,
         autoPolishEdges: true,
         storyBeats: [],
@@ -267,8 +296,9 @@ export function createAvatarStage(
         sceneId: sceneMainId,
         durationSec: 6,
         resolution,
-        synopsis:
-          '从松弛微笑坐姿柔和缓入，眉眼逐渐亮起笑意，自然抬起双手在胸前比出干净清晰的小心心（头部自然稳重不左右晃头），随后带着真诚余笑从容放下双手柔和落回桌面基准态。',
+        synopsis: isFullBody
+          ? '从松弛微笑站姿柔和缓入，双脚稳踩地面，眉眼亮起笑意，自然抬起双手在胸前比出干净清晰的小心心（头部自然稳重不左右晃头），随后带着真诚余笑从容放下双手柔和落回自然站姿基准态。'
+          : '从松弛微笑坐姿柔和缓入，眉眼逐渐亮起笑意，自然抬起双手在胸前比出干净清晰的小心心（头部自然稳重不左右晃头），随后带着真诚余笑从容放下双手柔和落回桌面基准态。',
         speechScript: '谢谢宝子们的喜欢，比个小心心送给你们！',
         strictFirstLastFrame: true,
         autoPolishEdges: true,
@@ -716,6 +746,7 @@ export async function generateSceneAnchorImage(params: {
   if (!persona) throw new Error('关联人物资产不存在');
 
   const faceUrl = getPersonaFaceImageUrl(persona);
+  const turnaroundUrl = getPersonaTurnaroundImageUrl(persona);
   const primaryScene =
     stage.scenes.find((sc) => sc.id === stage.defaultSceneId) || stage.scenes[0];
   const primarySceneAnchorUrl =
@@ -729,6 +760,9 @@ export async function generateSceneAnchorImage(params: {
   const backgroundRefUrl = scene.backgroundRefUrl?.trim() || undefined;
   const refUrls: string[] = [];
   if (faceUrl) refUrls.push(faceUrl);
+  if (turnaroundUrl && !refUrls.includes(turnaroundUrl)) {
+    refUrls.push(turnaroundUrl);
+  }
   if (primarySceneAnchorUrl && !refUrls.includes(primarySceneAnchorUrl)) {
     refUrls.push(primarySceneAnchorUrl);
   }
@@ -757,6 +791,7 @@ export async function generateSceneAnchorImage(params: {
       sceneDescription: scene.description,
       framingPreset: scene.framingPreset || 'desk-half',
       outfitNote: params.outfitNote,
+      turnaroundImageUrl: turnaroundUrl,
       primarySceneAnchorUrl,
       backgroundRefUrl,
       qaFixNote: effectiveQaFixNote,
@@ -807,8 +842,10 @@ export async function generateSceneAnchorImage(params: {
           const review = await qaFn({
             anchorImageUrl: img.imageUrl,
             faceLockImageUrl: faceUrl,
+            turnaroundImageUrl: turnaroundUrl,
             primarySceneAnchorUrl,
             sceneName: scene.name,
+            framingPreset: scene.framingPreset || 'desk-half',
             outfitNote: params.outfitNote,
             visualStyle: stage.visualStyle,
             settings,

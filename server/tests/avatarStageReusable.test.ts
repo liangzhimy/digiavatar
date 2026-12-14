@@ -19,8 +19,10 @@ import {
   cloneAvatarStageToPersona,
   createAvatarStage,
   generateSceneAnchorImage,
+  getPersonaTurnaroundImageUrl,
   updateAvatarStageScene,
 } from '../video/avatarStageService.js';
+import { sanitizeAvatarStageForClient } from '../index.js';
 import { resolveFfmpegBin } from '../video/frameExtractor.js';
 import {
   analyzeClipSeamQuality,
@@ -348,5 +350,137 @@ test('全分辨率像素位移自动门禁：精准通过 0px 零跳帧视频并
     assert.ok(badReport.note.includes('px'), '预警说明应包含实测像素位移数值');
   } finally {
     cleanupFiles();
+  }
+});
+
+test('新建全身站播主播 + 客户端脱敏保留 framingPreset/backgroundRefUrl + 自动继承人物全身标准定妆照', async () => {
+  const { storePath, cleanup } = makeTempStore();
+  try {
+    const persona = createPersonaEntity({
+      name: '沈砚秋',
+      tagline: '古风红衣气质女主',
+      roleBadge: '古风主播',
+      initialImageUrl: '/media/test-face-shen.png',
+    });
+    // 模拟用户已为该人物生成并定稿 16:9 全身标准定妆照（三视图）
+    const lookVariant = persona.variants.find((v) => !v.isFaceLockMaster);
+    assert.ok(lookVariant);
+    lookVariant.committedImageUrl = '/media/test-turnaround-shen-hanfu.png';
+    lookVariant.generationStatus = 'ready';
+
+    assert.equal(
+      getPersonaTurnaroundImageUrl(persona),
+      '/media/test-turnaround-shen-hanfu.png',
+      '应正确识别人物已定稿的全身标准定妆照'
+    );
+
+    mutateStore((s) => {
+      s.personas.push(persona);
+    }, storePath);
+
+    // 1) 新建主播时直接指定 standing-full 全身站播景别
+    const stage = createAvatarStage(
+      {
+        personaId: persona.id,
+        aspectRatio: '9:16',
+        resolution: '480p',
+        framingPreset: 'standing-full',
+      },
+      storePath
+    );
+    assert.equal(stage.scenes[0]?.framingPreset, 'standing-full');
+    assert.equal(stage.scenes[1]?.framingPreset, 'standing-full');
+    assert.equal(
+      stage.clips[0]?.synopsis.includes('全身站播'),
+      true,
+      '全身站播新建主播的默认待机描述应为全身站姿'
+    );
+
+    // 2) 挂载指定背景图并验证 sanitizeAvatarStageForClient 不再丢弃 framingPreset 与 backgroundRefUrl
+    const withBg = updateAvatarStageScene(
+      stage.id,
+      stage.scenes[0]!.id,
+      {
+        framingPreset: 'standing-full',
+        backgroundRefUrl: '/media/test-custom-stage-bg.jpg',
+      },
+      storePath
+    );
+    assert.ok(withBg);
+    const clientView = sanitizeAvatarStageForClient(withBg);
+    assert.equal(
+      clientView.scenes[0]?.framingPreset,
+      'standing-full',
+      'sanitizeAvatarStageForClient 必须保留 framingPreset 供前端下拉框回显'
+    );
+    assert.equal(
+      clientView.scenes[0]?.backgroundRefUrl,
+      '/media/test-custom-stage-bg.jpg',
+      'sanitizeAvatarStageForClient 必须保留 backgroundRefUrl 供前端预览背景图'
+    );
+
+    // 3) 生成场景定妆照时必须自动把人物全身标准定妆照传入参考图、提示词构建器与视觉审片
+    let capturedPromptTurnaround: string | undefined;
+    let capturedRefUrls: string[] = [];
+    let capturedQaParams: { turnaroundImageUrl?: string; framingPreset?: string } | null = null;
+    let resolveQaDone!: () => void;
+    const qaDone = new Promise<void>((resolve) => {
+      resolveQaDone = resolve;
+    });
+
+    await generateSceneAnchorImage({
+      stageId: stage.id,
+      sceneId: stage.scenes[0]!.id,
+      customStorePath: storePath,
+      settings: { ...getEffectiveSettings(), enableVisionQa: true },
+      promptBuilder: async (p) => {
+        capturedPromptTurnaround = p.turnaroundImageUrl;
+        return { prompt: 'mock standing-full with turnaround prompt', overlayHash: 'mockhash' };
+      },
+      imageGenerator: async (req) => {
+        capturedRefUrls = req.referenceUrls || [];
+        return {
+          imageUrl: '/media/test-shen-fullbody-anchor.png',
+          modelLabel: 'mock-img',
+          aspectRatio: req.aspectRatio,
+        };
+      },
+      qaRunner: async (qaP) => {
+        capturedQaParams = {
+          turnaroundImageUrl: qaP.turnaroundImageUrl,
+          framingPreset: qaP.framingPreset,
+        };
+        resolveQaDone();
+        return {
+          status: 'pass',
+          summary: '全身构图完整且延续红衣定妆造型',
+          issues: [],
+          checkedAt: new Date().toISOString(),
+          rubricSource: 'video-avatar-stage-qa',
+        };
+      },
+    });
+    await qaDone;
+
+    assert.equal(
+      capturedPromptTurnaround,
+      '/media/test-turnaround-shen-hanfu.png',
+      'promptBuilder 必须收到人物全身标准定妆照'
+    );
+    assert.deepEqual(
+      capturedRefUrls,
+      [
+        '/media/test-face-shen.png',
+        '/media/test-turnaround-shen-hanfu.png',
+        '/media/test-custom-stage-bg.jpg',
+      ],
+      '生图参考图顺序应为 [锁脸照, 人物全身定妆照, 指定背景图]'
+    );
+    assert.deepEqual(capturedQaParams, {
+      turnaroundImageUrl: '/media/test-turnaround-shen-hanfu.png',
+      framingPreset: 'standing-full',
+    });
+  } finally {
+    cleanup();
   }
 });

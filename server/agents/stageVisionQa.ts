@@ -3,6 +3,7 @@ import type {
   AvatarStageClipKind,
   PersonaVisualStyle,
   ProviderSettings,
+  StageFramingPreset,
   VisionQaReview,
 } from '../types.js';
 import {
@@ -153,14 +154,23 @@ async function invokeMultimodalQa(params: {
   }
 }
 
+const QA_FRAMING_LABELS: Record<StageFramingPreset, string> = {
+  'desk-half': '桌前半身坐播（desk-half）',
+  'standing-full': '全身站播像（standing-full，要求完整头顶至鞋底全身入画、无桌面遮挡）',
+  'medium-waist': '齐腰中景带货（medium-waist）',
+  custom: '自定义构图（custom）',
+};
+
 /**
  * 异步审片：对主播场景黄金基准帧（Anchor Frame）执行多模态视觉质检。
  */
 export async function runSceneAnchorVisionQa(params: {
   anchorImageUrl: string;
   faceLockImageUrl?: string;
+  turnaroundImageUrl?: string;
   primarySceneAnchorUrl?: string;
   sceneName: string;
+  framingPreset?: StageFramingPreset;
   outfitNote?: string;
   visualStyle?: PersonaVisualStyle;
   settings: ProviderSettings;
@@ -196,6 +206,20 @@ export async function runSceneAnchorVisionQa(params: {
     }
   }
   if (
+    params.turnaroundImageUrl &&
+    params.turnaroundImageUrl !== params.anchorImageUrl &&
+    params.turnaroundImageUrl !== params.faceLockImageUrl &&
+    !params.outfitNote?.trim()
+  ) {
+    const turnUri = await imageUrlToDataUri(params.turnaroundImageUrl, 768);
+    if (turnUri) {
+      extraUris.push(turnUri);
+      refNotes.push(
+        `第 ${extraUris.length + 1} 张图：人物全身标准定妆照（用于核验穿搭服饰、发饰发型与鞋履是否准确延续）`
+      );
+    }
+  }
+  if (
     params.primarySceneAnchorUrl &&
     params.primarySceneAnchorUrl !== params.anchorImageUrl &&
     params.primarySceneAnchorUrl !== params.faceLockImageUrl
@@ -209,11 +233,14 @@ export async function runSceneAnchorVisionQa(params: {
     }
   }
 
+  const framingDesc = QA_FRAMING_LABELS[params.framingPreset || 'desk-half'];
+
   const contentParts: VisionContentPart[] = [
     {
       type: 'text',
       text: `请依据下方动态加载的主播台视觉审片规范，对场景「${params.sceneName}」的黄金基准帧进行审片。
-${params.outfitNote ? `本场景用户指定的穿搭要求：${params.outfitNote}` : '本场景未指定换装，应延续人物原有或主场景同款穿搭。'}
+目标构图景别：${framingDesc}
+${params.outfitNote ? `本场景用户指定的穿搭要求：${params.outfitNote}` : '本场景未指定换装，应延续人物全身标准定妆照或主场景同款穿搭。'}
 附图顺序：
 ${refNotes.join('\n')}
 

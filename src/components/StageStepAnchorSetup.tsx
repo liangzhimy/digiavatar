@@ -18,6 +18,7 @@ import {
   computeWizardProgress,
   fileToDataUrl,
   getPersonaThumb,
+  getPersonaTurnaroundThumb,
 } from './stageWizardUtils.js';
 
 export interface StageStepAnchorSetupProps {
@@ -201,6 +202,9 @@ export const StageStepAnchorSetup: React.FC<StageStepAnchorSetupProps> = ({
   const personaThumb =
     (stagePersona ? getPersonaThumb(stagePersona) : undefined) ||
     stage.scenes[0]?.anchorImageUrl;
+  const personaTurnaroundThumb = stagePersona
+    ? getPersonaTurnaroundThumb(stagePersona)
+    : undefined;
 
   return (
     <div className="avs-wizard-step-shell">
@@ -315,6 +319,18 @@ export const StageStepAnchorSetup: React.FC<StageStepAnchorSetupProps> = ({
                     onNotify(`主播台画风已切换为「${preset.shortLabel}」`);
                   }}
                 />
+              </div>
+            )}
+
+            {personaTurnaroundThumb && (
+              <div
+                className="avs-turnaround-link-chip"
+                title="生成各场景定妆照与全身站播照时，将自动传入该人物全身标准定妆照以锁定服饰、发型与鞋履"
+              >
+                <img src={personaTurnaroundThumb} alt="已关联全身定妆照" />
+                <span>
+                  <IconCheck size={11} /> 已关联全身定妆照 · 场景生图自动延续穿搭造型
+                </span>
               </div>
             )}
           </div>
