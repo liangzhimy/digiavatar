@@ -6702,6 +6702,34 @@ button {
   color: var(--ink-secondary);
 }
 
+.avs-turnaround-link-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px 3px 4px;
+  border-radius: 10px;
+  background: var(--sage-soft);
+  border: 1px solid rgba(58, 125, 92, 0.24);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--sage);
+}
+
+.avs-turnaround-link-chip img {
+  width: 34px;
+  height: 22px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  flex-shrink: 0;
+}
+
+.avs-turnaround-link-chip span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .avs-new-scene-bar {
   padding: 10px;
   border-radius: 12px;
@@ -7144,7 +7172,7 @@ button {
 
 .avs-create-specs-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 

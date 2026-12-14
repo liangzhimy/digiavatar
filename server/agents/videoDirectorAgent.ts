@@ -299,6 +299,7 @@ export async function buildSceneAnchorImagePrompt(params: {
   sceneDescription: string;
   framingPreset?: StageFramingPreset;
   outfitNote?: string;
+  turnaroundImageUrl?: string;
   primarySceneAnchorUrl?: string;
   backgroundRefUrl?: string;
   qaFixNote?: string;
@@ -331,14 +332,22 @@ export async function buildSceneAnchorImagePrompt(params: {
   });
 
   const framingPreset: StageFramingPreset = params.framingPreset || 'desk-half';
+  const hasTurnaroundRef = Boolean(params.turnaroundImageUrl?.trim());
   const hasPrimaryAnchorRef = Boolean(params.primarySceneAnchorUrl?.trim());
   const hasBackgroundRef = Boolean(params.backgroundRefUrl?.trim());
   const refParts: string[] = [
-    `参考图 @图片1 为人物「${params.persona.name}」的锁脸主图`,
+    `参考图 @图片1 为人物「${params.persona.name}」的锁脸主图（仅锁定面部五官骨相与气质）`,
   ];
   let nextSlot = 2;
+  let turnaroundSlot = 0;
   let primaryAnchorSlot = 0;
   let backgroundSlot = 0;
+  if (hasTurnaroundRef) {
+    turnaroundSlot = nextSlot++;
+    refParts.push(
+      `参考图 @图片${turnaroundSlot} 为人物「${params.persona.name}」已定稿的全身标准定妆照（请严格提取其完整服饰、发饰发型、下装鞋履与身材比例，仅输出单人实景画面、彻底去除原图的灰底与多视角分栏）`
+    );
+  }
   if (hasPrimaryAnchorRef) {
     primaryAnchorSlot = nextSlot++;
     refParts.push(
@@ -356,8 +365,14 @@ export async function buildSceneAnchorImagePrompt(params: {
   const outfitLine = params.outfitNote?.trim()
     ? `本场景指定穿搭要求：${params.outfitNote.trim()}`
     : hasPrimaryAnchorRef
-      ? `本场景未指定换装：严格延续 @图片${primaryAnchorSlot} 中的同款服装、配饰与发型，仅按目标构图景别自然融入目标场景环境光中。`
-      : '延续人物原穿搭与发型。';
+      ? `本场景未指定换装：严格延续 @图片${primaryAnchorSlot} 中的同款服装、配饰与发型${
+          hasTurnaroundRef
+            ? `（全身穿搭、下装与鞋履细节同步对齐 @图片${turnaroundSlot} 的定妆造型）`
+            : ''
+        }，仅按目标构图景别自然融入目标场景环境光中。`
+      : hasTurnaroundRef
+        ? `本场景未指定换装：严格穿着 @图片${turnaroundSlot} 中的全套定妆服饰、发型发饰与鞋履，切勿回退为 @图片1 锁脸大头照中的素色基础打底衣。`
+        : '延续人物原穿搭与发型。';
   const qaLine = params.qaFixNote?.trim()
     ? `\n上版审片纠偏要求（务必优先修正）：${params.qaFixNote.trim()}`
     : '';
