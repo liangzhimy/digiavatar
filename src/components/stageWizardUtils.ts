@@ -381,6 +381,7 @@ export interface SimpleGenerateOrchestratorDeps<TGenResult> {
     clipId: string,
     dataUrl: string
   ) => Promise<AvatarStageEntity>;
+  skipPlan?: boolean;
   planClip: (stageId: string, clipId: string) => Promise<AvatarStageEntity>;
   generateClip: (stageId: string, clipId: string) => Promise<TGenResult>;
 }
@@ -535,7 +536,9 @@ export async function orchestrateSimpleDigitalHumanGenerate<TGenResult>(
     stage = await deps.uploadClipProduct(stage.id, clipId, overrides.productImageDataUrl);
   }
 
-  stage = await deps.planClip(stage.id, clipId);
+  if (!deps.skipPlan) {
+    stage = await deps.planClip(stage.id, clipId);
+  }
 
   deps.onPhaseChange?.('generating');
   const result = await deps.generateClip(stage.id, clipId);
@@ -546,5 +549,281 @@ export async function orchestrateSimpleDigitalHumanGenerate<TGenResult>(
     didCreateStage,
     didGenerateAnchor,
     result,
+  };
+}
+
+// ==================== 并发队列与一键生成全部模板编排 ====================
+
+export const DEFAULT_STAGE_QUEUE_CONCURRENCY = 3;
+export const STAGE_QUEUE_CONCURRENCY_CHOICES = [3, 4, 5] as const;
+
+export type SimpleBatchAllPhase = 'stage' | 'anchor' | 'clips' | 'enqueue';
+
+export interface SimpleBatchAllProgress {
+  phase: SimpleBatchAllPhase;
+  current: number;
+  total: number;
+  label: string;
+}
+
+/**
+ * 收集主播台中已有就绪成片的模板 commandKey，用于一键全部生成时可选跳过重复项。
+ */
+export function findReadyTemplateCommandKeys(
+  stage: AvatarStageEntity | null | undefined
+): Set<string> {
+  const ready = new Set<string>();
+  if (!stage) return ready;
+  for (const clip of stage.clips) {
+    if (clip.videoUrl && clip.commandKey) {
+      ready.add(clip.commandKey);
+    }
+  }
+  return ready;
+}
+
+export interface SimpleBatchTemplatesOrchestratorDeps<TEnqueueResult> {
+  personaId: string;
+  templates: StageActionTemplatePublic[];
+  overrides: SimpleAdvancedOverrides;
+  existingStage: AvatarStageEntity | null;
+  concurrency?: number;
+  customScriptByTemplateId?: Record<string, string>;
+  onProgress?: (progress: SimpleBatchAllProgress) => void;
+  createStage: SimpleGenerateOrchestratorDeps<unknown>['createStage'];
+  updateStage: SimpleGenerateOrchestratorDeps<unknown>['updateStage'];
+  addScene: SimpleGenerateOrchestratorDeps<unknown>['addScene'];
+  uploadSceneBackground: SimpleGenerateOrchestratorDeps<unknown>['uploadSceneBackground'];
+  generateSceneAnchor: SimpleGenerateOrchestratorDeps<unknown>['generateSceneAnchor'];
+  addClipFromTemplate: SimpleGenerateOrchestratorDeps<unknown>['addClipFromTemplate'];
+  updateClipResolution?: SimpleGenerateOrchestratorDeps<unknown>['updateClipResolution'];
+  uploadClipProduct: SimpleGenerateOrchestratorDeps<unknown>['uploadClipProduct'];
+  enqueueClips: (
+    stageId: string,
+    clipIds: string[],
+    concurrency: number
+  ) => Promise<TEnqueueResult>;
+}
+
+/**
+ * 一键生成全部/多选模板全自动编排：
+ * 1. 自动创建或同步人物主播台参数（画幅、清晰度、画风）；
+ * 2. 按所有待生成模板所需的景别去重补建场景，仅对缺失真实定妆照的景别各生成 1 次场景定妆照；
+ * 3. 依次按模板创建动作/口播片段（不阻塞等待单条 AI 编排）；
+ * 4. 一次性全部追加进后端并发渲染队列（3~5 并发），由并发槽位自动并行编排与渲染。
+ */
+export async function orchestrateSimpleBatchTemplatesGenerate<TEnqueueResult>(
+  deps: SimpleBatchTemplatesOrchestratorDeps<TEnqueueResult>
+): Promise<{
+  stageId: string;
+  clipIds: string[];
+  didCreateStage: boolean;
+  generatedAnchorCount: number;
+  enqueueResult: TEnqueueResult;
+}> {
+  const { personaId, templates, overrides } = deps;
+  if (templates.length === 0) {
+    throw new Error('请至少选择一个要生成的模板');
+  }
+  const concurrency = Math.max(
+    1,
+    Math.min(5, Math.floor(deps.concurrency ?? DEFAULT_STAGE_QUEUE_CONCURRENCY))
+  );
+
+  // 计算所有待生成模板所需的唯一景别（主景别优先，确保副场景定妆可锚定主场景穿搭）
+  const neededFramings: StageFramingPreset[] = [];
+  const pushFraming = (f: StageFramingPreset) => {
+    if (!neededFramings.includes(f)) neededFramings.push(f);
+  };
+  for (const tpl of templates) {
+    const primary = resolvePreferredFramingForTemplate(tpl, overrides.framingPreset);
+    pushFraming(primary);
+    if (tpl.kind === 'scene_transition') {
+      const alt: StageFramingPreset =
+        tpl.recommendedFramings.find((f) => f !== primary) ||
+        (primary === 'standing-full' ? 'desk-half' : 'standing-full');
+      pushFraming(alt);
+    }
+  }
+  const firstFraming = neededFramings[0] || 'desk-half';
+
+  deps.onProgress?.({
+    phase: 'stage',
+    current: 0,
+    total: templates.length,
+    label: '正在准备人物主播台与场景参数…',
+  });
+
+  let didCreateStage = false;
+  let stage = deps.existingStage;
+  if (!stage) {
+    stage = await deps.createStage({
+      personaId,
+      aspectRatio: overrides.aspectRatio,
+      resolution: overrides.resolution,
+      framingPreset: firstFraming,
+      visualStyle: overrides.visualStyle,
+    });
+    didCreateStage = true;
+  } else {
+    const patch: {
+      aspectRatio?: VideoAspectRatio;
+      resolution?: VideoResolution;
+      visualStyle?: PersonaVisualStyle;
+    } = {};
+    if (stage.aspectRatio !== overrides.aspectRatio) {
+      patch.aspectRatio = overrides.aspectRatio;
+    }
+    if (stage.resolution !== overrides.resolution) {
+      patch.resolution = overrides.resolution;
+    }
+    if (
+      overrides.visualStyle?.presetId &&
+      overrides.visualStyle.presetId !== stage.visualStyle?.presetId
+    ) {
+      patch.visualStyle = overrides.visualStyle;
+    }
+    if (Object.keys(patch).length > 0) {
+      stage = await deps.updateStage(stage.id, patch);
+    }
+  }
+
+  // 按景别映射/补建场景（去重）
+  const sceneIdByFraming = new Map<StageFramingPreset, string>();
+  const forceAnchorSceneIds = new Set<string>();
+
+  for (const framing of neededFramings) {
+    let sc = findMatchingSceneForFraming(stage, framing);
+    if (!sc) {
+      const meta = getDefaultSceneMetaForFraming(framing);
+      const prevIds = new Set(stage.scenes.map((s) => s.id));
+      stage = await deps.addScene(stage.id, {
+        name: meta.name,
+        description: meta.description,
+        framingPreset: framing,
+        autoCreateDefaultIdleAndBridge: false,
+      });
+      sc =
+        stage.scenes.find((s) => !prevIds.has(s.id)) ||
+        findMatchingSceneForFraming(stage, framing) ||
+        stage.scenes[stage.scenes.length - 1] ||
+        stage.scenes[0]!;
+    }
+    sceneIdByFraming.set(framing, sc.id);
+  }
+
+  // 若用户上传了自定义背景图，应用到主场景并标记强制重定妆
+  if (overrides.customBgDataUrl) {
+    const primarySceneId = sceneIdByFraming.get(firstFraming) || stage.defaultSceneId;
+    if (primarySceneId) {
+      stage = await deps.uploadSceneBackground(
+        stage.id,
+        primarySceneId,
+        overrides.customBgDataUrl
+      );
+      forceAnchorSceneIds.add(primarySceneId);
+    }
+  }
+
+  // 统计真正需要生成场景定妆照的唯一场景列表
+  const scenesToAnchor: string[] = [];
+  for (const framing of neededFramings) {
+    const sid = sceneIdByFraming.get(framing);
+    if (!sid || scenesToAnchor.includes(sid)) continue;
+    const sc = stage.scenes.find((s) => s.id === sid);
+    if (needsSceneAnchorGeneration(sc, forceAnchorSceneIds.has(sid))) {
+      scenesToAnchor.push(sid);
+    }
+  }
+
+  let generatedAnchorCount = 0;
+  for (let i = 0; i < scenesToAnchor.length; i++) {
+    const sid = scenesToAnchor[i]!;
+    const scName = stage.scenes.find((s) => s.id === sid)?.name || '场景';
+    deps.onProgress?.({
+      phase: 'anchor',
+      current: i + 1,
+      total: scenesToAnchor.length,
+      label: `正在生成「${scName}」定妆照（${i + 1}/${scenesToAnchor.length}）…`,
+    });
+    stage = await deps.generateSceneAnchor(stage.id, sid);
+    generatedAnchorCount += 1;
+  }
+
+  // 依次创建模板片段
+  const clipIds: string[] = [];
+  for (let i = 0; i < templates.length; i++) {
+    const tpl = templates[i]!;
+    deps.onProgress?.({
+      phase: 'clips',
+      current: i + 1,
+      total: templates.length,
+      label: `正在准备模板任务 ${i + 1}/${templates.length}：${tpl.commandLabel}`,
+    });
+
+    const primaryFraming = resolvePreferredFramingForTemplate(tpl, overrides.framingPreset);
+    const startSceneId = sceneIdByFraming.get(primaryFraming) || stage.defaultSceneId;
+
+    let targetSceneId: string | undefined;
+    if (tpl.kind === 'scene_transition') {
+      const altFraming: StageFramingPreset =
+        tpl.recommendedFramings.find((f) => f !== primaryFraming) ||
+        (primaryFraming === 'standing-full' ? 'desk-half' : 'standing-full');
+      const altSceneId = sceneIdByFraming.get(altFraming);
+      targetSceneId =
+        altSceneId && altSceneId !== startSceneId
+          ? altSceneId
+          : stage.scenes.find((s) => s.id !== startSceneId)?.id;
+    }
+
+    const customScriptRaw = deps.customScriptByTemplateId?.[tpl.id];
+    const effectiveScript =
+      typeof customScriptRaw === 'string' && customScriptRaw.trim()
+        ? customScriptRaw.trim()
+        : (tpl.defaultSpeechScript || '').trim();
+    const effectiveDuration = overrides.durationSec ?? tpl.durationSec;
+
+    const added = await deps.addClipFromTemplate(stage.id, {
+      templateId: tpl.id,
+      sceneId: startSceneId,
+      targetSceneId,
+      customSpeechScript: tpl.kind === 'idle_loop' ? undefined : effectiveScript || undefined,
+      customSynopsis:
+        tpl.kind === 'idle_loop' && customScriptRaw?.trim()
+          ? `${tpl.synopsis} 补充要求：${customScriptRaw.trim()}`
+          : undefined,
+      durationSec: effectiveDuration,
+    });
+    stage = added.stage;
+    const cid = added.clipId;
+    clipIds.push(cid);
+
+    if (deps.updateClipResolution && overrides.resolution) {
+      const createdClip = stage.clips.find((c) => c.id === cid);
+      if (createdClip && createdClip.resolution !== overrides.resolution) {
+        stage = await deps.updateClipResolution(stage.id, cid, overrides.resolution);
+      }
+    }
+
+    if (overrides.productImageDataUrl && tpl.supportsProductImage) {
+      stage = await deps.uploadClipProduct(stage.id, cid, overrides.productImageDataUrl);
+    }
+  }
+
+  deps.onProgress?.({
+    phase: 'enqueue',
+    current: clipIds.length,
+    total: clipIds.length,
+    label: `正在将 ${clipIds.length} 个模板视频加入 ${concurrency} 并发渲染队列…`,
+  });
+
+  const enqueueResult = await deps.enqueueClips(stage.id, clipIds, concurrency);
+
+  return {
+    stageId: stage.id,
+    clipIds,
+    didCreateStage,
+    generatedAnchorCount,
+    enqueueResult,
   };
 }

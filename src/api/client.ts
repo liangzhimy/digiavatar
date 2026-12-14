@@ -537,6 +537,7 @@ export const api = {
       clipIds?: string[];
       includeReady?: boolean;
       concurrency?: number;
+      append?: boolean;
       dryRun?: boolean;
     }
   ) =>
@@ -544,6 +545,8 @@ export const api = {
       dryRun?: boolean;
       batch?: StageBatchJob;
       estimate: StageBatchEstimate;
+      appendedCount?: number;
+      skippedCount?: number;
       stage?: AvatarStageEntity;
       account?: AccountProfile;
     }>(`/api/avatar-stages/${encodeURIComponent(stageId)}/batch-generate`, {
@@ -556,8 +559,20 @@ export const api = {
       `/api/avatar-stages/${encodeURIComponent(stageId)}/batch-status`
     ),
 
+  updateStageBatchConcurrency: (stageId: string, concurrency: number) =>
+    requestJson<{ batch: StageBatchJob; concurrency: number }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/batch-concurrency`,
+      { method: 'PATCH', body: JSON.stringify({ concurrency }) }
+    ),
+
+  cancelStageBatchItem: (stageId: string, clipId: string) =>
+    requestJson<{ batch: StageBatchJob; cancelledClipId: string; stage?: AvatarStageEntity }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/batch-items/${encodeURIComponent(clipId)}/cancel`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+
   cancelStageBatch: (stageId: string) =>
-    requestJson<{ batch: StageBatchJob; cancelled: boolean }>(
+    requestJson<{ batch: StageBatchJob; cancelled: boolean; stage?: AvatarStageEntity }>(
       `/api/avatar-stages/${encodeURIComponent(stageId)}/batch-cancel`,
       { method: 'POST', body: JSON.stringify({}) }
     ),

@@ -182,7 +182,7 @@ export interface AvatarStageClip {
   candidates?: AvatarStageClipCandidate[];
   selectedCandidateId?: string;
   qaReview?: VisionQaReview;
-  generationStatus: 'idle' | 'planning' | 'generating' | 'ready' | 'error';
+  generationStatus: 'idle' | 'queued' | 'planning' | 'generating' | 'ready' | 'error';
   generationProgressStage?: string;
   generationError?: string;
   createdAt: string;

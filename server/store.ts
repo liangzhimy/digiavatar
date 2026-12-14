@@ -239,7 +239,7 @@ export function saveStore(data: AppStoreData, customPath?: string): void {
   ensureDirs();
   const target = customPath || STORE_FILE_PATH;
   data.updatedAt = new Date().toISOString();
-  const tmpPath = `${target}.tmp.${process.pid}.${Date.now()}`;
+  const tmpPath = `${target}.tmp.${process.pid}.${Date.now()}.${crypto.randomUUID().slice(0, 8)}`;
   fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
   fs.renameSync(tmpPath, target);
   if (!customPath) {

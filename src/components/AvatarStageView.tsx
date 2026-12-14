@@ -159,12 +159,16 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
     };
   }, []);
 
-  // 自动轮询正在生成中或异步视觉审片中的主播台
+  // 自动轮询正在排队、策划、生成中或异步视觉审片中的主播台
   const generatingStagesKey = stages
     .filter(
       (st) =>
         st.clips.some(
-          (c) => c.generationStatus === 'generating' || c.qaReview?.status === 'pending'
+          (c) =>
+            c.generationStatus === 'generating' ||
+            c.generationStatus === 'queued' ||
+            c.generationStatus === 'planning' ||
+            c.qaReview?.status === 'pending'
         ) ||
         st.scenes.some(
           (sc) => sc.anchorStatus === 'generating' || sc.qaReview?.status === 'pending'
@@ -181,7 +185,14 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
         try {
           const res = await api.getAvatarStage(id);
           onStageUpserted(res.stage, false);
-          if (!res.stage.clips.some((c) => c.generationStatus === 'generating')) {
+          if (
+            !res.stage.clips.some(
+              (c) =>
+                c.generationStatus === 'generating' ||
+                c.generationStatus === 'queued' ||
+                c.generationStatus === 'planning'
+            )
+          ) {
             onRefreshAccount();
           }
         } catch {
@@ -389,6 +400,7 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
           onSelectStage={onSelectStage}
           onStageUpserted={onStageUpserted}
           onAccountUpdated={onAccountUpdated}
+          onRefreshAccount={onRefreshAccount}
           onOpenMemberCenter={onOpenMemberCenter}
           onEnterProMode={() => setViewMode('pro')}
           onNotify={onNotify}

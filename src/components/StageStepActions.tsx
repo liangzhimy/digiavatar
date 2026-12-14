@@ -16,13 +16,13 @@ import {
 } from './StageProductionTools.js';
 import { IconCheck, IconClose, IconPlus, IconRefresh, IconSparkles, IconTrash, IconUpload } from './Icons.js';
 import {
+  DEFAULT_STAGE_QUEUE_CONCURRENCY,
   KIND_LABELS,
   STAGE_DURATIONS,
   STAGE_RESOLUTIONS,
   TEMPLATE_CATEGORY_LABELS,
   countChineseChars,
   fileToDataUrl,
-  orchestrateOneClickClipGenerate,
   type OneClickGeneratePhase,
 } from './stageWizardUtils.js';
 
@@ -75,11 +75,12 @@ export const StageStepActions: React.FC<StageStepActionsProps> = ({
   // 高级细节折叠（默认折叠）
   const [advancedDetailsOpen, setAdvancedDetailsOpen] = useState(false);
 
-  // 一键生成执行阶段
+  // 一键入队提交状态（仅针对当前点击片段，不阻塞切换生成其他片段）
   const [oneClickState, setOneClickState] = useState<{
     clipId: string;
     phase: OneClickGeneratePhase;
   } | null>(null);
+  const [addingAllTemplates, setAddingAllTemplates] = useState(false);
   const [busyClipId, setBusyClipId] = useState<string | null>(null);
 
   const productUploadRef = useRef<HTMLInputElement | null>(null);
@@ -145,7 +146,14 @@ export const StageStepActions: React.FC<StageStepActionsProps> = ({
   };
 
   const handleOneClickGenerate = async (clip: AvatarStageClip) => {
-    if (oneClickState || clip.generationStatus === 'generating') return;
+    if (
+      oneClickState?.clipId === clip.id ||
+      clip.generationStatus === 'generating' ||
+      clip.generationStatus === 'queued' ||
+      clip.generationStatus === 'planning'
+    ) {
+      return;
+    }
     const isContentModified =
       draftDirtySincePlan ||
       clipSynopsisDraft.trim() !== clip.synopsis.trim() ||
@@ -153,27 +161,28 @@ export const StageStepActions: React.FC<StageStepActionsProps> = ({
       clipLabelDraft.trim() !== clip.commandLabel.trim();
 
     try {
-      const { didPlan, result } = await orchestrateOneClickClipGenerate({
-        clip,
-        draftDirty: isContentModified,
-        onPhaseChange: (phase) => setOneClickState({ clipId: clip.id, phase }),
-        saveDraft: async () => {
-          await saveSelectedClip(undefined, true);
-        },
-        planClip: async () => {
-          const planRes = await api.planAvatarStageClip(stage.id, clip.id);
-          onStageUpserted(planRes.stage, false);
-        },
-        generateClip: async () => api.generateAvatarStageClip(stage.id, clip.id),
+      if (isContentModified) {
+        setOneClickState({ clipId: clip.id, phase: 'saving' });
+        await saveSelectedClip(undefined, true);
+      }
+
+      setOneClickState({ clipId: clip.id, phase: 'generating' });
+      const res = await api.startStageBatchGenerate(stage.id, {
+        clipIds: [clip.id],
+        includeReady: true,
+        concurrency: DEFAULT_STAGE_QUEUE_CONCURRENCY,
+        append: true,
       });
 
       setDraftDirtySincePlan(false);
-      onStageUpserted(result.stage, false);
-      if (result.account) onAccountUpdated(result.account);
+      if (res.stage) onStageUpserted(res.stage, false);
+      if (res.account) onAccountUpdated(res.account);
+      const runningNow = res.batch?.currentClipIds.length || 0;
+      const pendingNow = res.batch?.items.filter((it) => it.status === 'pending').length || 0;
       onNotify(
-        didPlan
-          ? `已完成分镜策划并提交「${clip.commandLabel}」视频渲染（消耗 ${result.creditsCost} 积分）`
-          : `已提交「${clip.commandLabel}」视频渲染（消耗 ${result.creditsCost} 积分）`
+        `已将「${clip.commandLabel}」加入并行渲染队列（并行 ${runningNow}/${
+          res.batch?.concurrency ?? DEFAULT_STAGE_QUEUE_CONCURRENCY
+        }${pendingNow > 0 ? ` · 排队 ${pendingNow}` : ''}），可继续点击其他片段同时生成`
       );
     } catch (err) {
       if (err instanceof ApiError && (err.status === 402 || err.code === 'QUOTA_EXCEEDED')) {
@@ -181,9 +190,57 @@ export const StageStepActions: React.FC<StageStepActionsProps> = ({
         onOpenMemberCenter();
         return;
       }
-      onNotify(err instanceof Error ? err.message : '一键生成视频失败');
+      onNotify(err instanceof Error ? err.message : '加入渲染队列失败');
     } finally {
-      setOneClickState(null);
+      setOneClickState((prev) => (prev?.clipId === clip.id ? null : prev));
+    }
+  };
+
+  const handleAddAndGenerateAllTemplates = async () => {
+    if (addingAllTemplates || templates.length === 0) return;
+    setAddingAllTemplates(true);
+    try {
+      const startId = tplSceneId || stage.defaultSceneId;
+      const targetTemplates = templates.filter(
+        (t) => templateCatFilter === 'all' || t.category === templateCatFilter
+      );
+      const createdIds: string[] = [];
+      let latestStage = stage;
+      for (const tpl of targetTemplates) {
+        const targetId =
+          tpl.kind === 'scene_transition'
+            ? tplTargetSceneId || latestStage.scenes.find((s) => s.id !== startId)?.id
+            : undefined;
+        const added = await api.addAvatarStageClipFromTemplate(latestStage.id, {
+          templateId: tpl.id,
+          sceneId: startId,
+          targetSceneId: targetId,
+        });
+        latestStage = added.stage;
+        createdIds.push(added.clipId);
+      }
+      onStageUpserted(latestStage, false);
+      if (createdIds.length > 0) {
+        const res = await api.startStageBatchGenerate(latestStage.id, {
+          clipIds: createdIds,
+          includeReady: true,
+          concurrency: DEFAULT_STAGE_QUEUE_CONCURRENCY,
+          append: true,
+        });
+        if (res.stage) onStageUpserted(res.stage, false);
+        if (res.account) onAccountUpdated(res.account);
+        setBatchDrawerOpen(true);
+        setTemplateModalOpen(false);
+        onNotify(
+          `已一键添加 ${createdIds.length} 个模板并加入并行队列（${
+            res.batch?.concurrency ?? DEFAULT_STAGE_QUEUE_CONCURRENCY
+          } 并发）`
+        );
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '一键添加全部模板并生成失败');
+    } finally {
+      setAddingAllTemplates(false);
     }
   };
 
@@ -313,20 +370,28 @@ export const StageStepActions: React.FC<StageStepActionsProps> = ({
       if (oneClickState.phase === 'planning') return '第 1/2 步：AI 编写拍摄分镜…';
       return '第 2/2 步：正在渲染高清视频…';
     }
+    if (selectedClip.generationStatus === 'queued') {
+      return '🕒 已加入队列，等待空闲并发槽位…';
+    }
+    if (selectedClip.generationStatus === 'planning') {
+      return '正在 AI 编写拍摄分镜…';
+    }
     if (selectedClip.generationStatus === 'generating') {
-      return selectedClip.generationProgressStage || '第 2/2 步：正在渲染高清视频…';
+      return selectedClip.generationProgressStage || '正在并行渲染高清视频…';
     }
     const cost = getClientDurationCreditBreakdown(
       creditCosts,
       selectedClip.resolution,
       selectedClip.durationSec
     );
-    return `✨ 一键生成视频（${cost.totalCost} 积分）`;
+    return `✨ 一键加入队列生成（${cost.totalCost} 积分）`;
   })();
 
   const isSelectedBusy =
     Boolean(oneClickState && oneClickState.clipId === selectedClip?.id) ||
-    selectedClip?.generationStatus === 'generating';
+    selectedClip?.generationStatus === 'generating' ||
+    selectedClip?.generationStatus === 'queued' ||
+    selectedClip?.generationStatus === 'planning';
 
   return (
     <div className="avs-wizard-step-shell">
@@ -492,9 +557,18 @@ export const StageStepActions: React.FC<StageStepActionsProps> = ({
                   ? stage.scenes.find((s) => s.id === c.targetSceneId)?.name
                   : '';
                 const isGen =
-                  c.generationStatus === 'generating' || oneClickState?.clipId === c.id;
-                const statusClass = isGen ? 'busy' : c.videoUrl ? 'ready' : 'idle';
-                const statusText = isGen ? '生成中' : c.videoUrl ? '✓ 已就绪' : '待生成';
+                  c.generationStatus === 'generating' ||
+                  c.generationStatus === 'planning' ||
+                  oneClickState?.clipId === c.id;
+                const isQueued = c.generationStatus === 'queued';
+                const statusClass = isGen || isQueued ? 'busy' : c.videoUrl ? 'ready' : 'idle';
+                const statusText = isGen
+                  ? '生成中'
+                  : isQueued
+                    ? '排队中'
+                    : c.videoUrl
+                      ? '✓ 已就绪'
+                      : '待生成';
                 return (
                   <button
                     key={c.id}
@@ -1018,6 +1092,21 @@ export const StageStepActions: React.FC<StageStepActionsProps> = ({
                     ))}
                 </select>
               )}
+              <button
+                type="button"
+                className="btn-primary avs-compact-cta"
+                disabled={addingAllTemplates || templates.length === 0}
+                onClick={() => void handleAddAndGenerateAllTemplates()}
+              >
+                <IconSparkles size={13} />
+                {addingAllTemplates
+                  ? '正在添加并入队…'
+                  : `一键添加并生成全部 (${
+                      templates.filter(
+                        (t) => templateCatFilter === 'all' || t.category === templateCatFilter
+                      ).length
+                    })`}
+              </button>
             </div>
 
             <div className="avs-filter-pills">

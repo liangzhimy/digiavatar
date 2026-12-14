@@ -11,7 +11,11 @@ import {
   type VideoDurationCreditTier,
 } from '../billing/billingStore.js';
 import { MEDIA_DIR } from '../paths.js';
-import { getEffectiveSettings as defaultGetEffectiveSettings, loadStore } from '../store.js';
+import {
+  getEffectiveSettings as defaultGetEffectiveSettings,
+  loadStore,
+  mutateStore,
+} from '../store.js';
 import type {
   AvatarStageClip,
   AvatarStageEntity,
@@ -31,6 +35,18 @@ import {
   saveStageBgmUpload,
   type BuiltinBgmPresetId,
 } from './stagePackagingPipeline.js';
+
+export const MIN_STAGE_BATCH_CONCURRENCY = 1;
+export const MAX_STAGE_BATCH_CONCURRENCY = 5;
+export const DEFAULT_STAGE_BATCH_CONCURRENCY = 3;
+
+export function clampStageBatchConcurrency(
+  raw?: number,
+  fallback = DEFAULT_STAGE_BATCH_CONCURRENCY
+): number {
+  const num = typeof raw === 'number' && Number.isFinite(raw) ? Math.floor(raw) : fallback;
+  return Math.max(MIN_STAGE_BATCH_CONCURRENCY, Math.min(MAX_STAGE_BATCH_CONCURRENCY, num));
+}
 
 export type StageBatchItemStatus =
   | 'pending'
@@ -100,7 +116,15 @@ export interface StageBatchEstimate {
 interface InternalBatchRecord {
   job: StageBatchJob;
   cancelRequested: boolean;
+  inFlightCount: number;
+  finalized: boolean;
+  customStorePath?: string;
+  billing?: BillingService;
+  settings?: ProviderSettings;
+  renderer?: StageVideoRenderRunner;
   completionPromise: Promise<StageBatchJob>;
+  resolveCompletion: (job: StageBatchJob) => void;
+  pump: () => void;
 }
 
 const activeBatchesByStageId = new Map<string, InternalBatchRecord>();
@@ -111,6 +135,95 @@ function cloneBatchForOutput(job: StageBatchJob): StageBatchJob {
     currentClipIds: [...job.currentClipIds],
     items: job.items.map((it) => ({ ...it })),
   };
+}
+
+function syncBatchStats(job: StageBatchJob): void {
+  const runningIds: string[] = [];
+  let completed = 0;
+  let failed = 0;
+  let cancelled = 0;
+  let estimatedTotalCredits = 0;
+  let spentCredits = 0;
+
+  for (const item of job.items) {
+    estimatedTotalCredits += item.estimatedCredits;
+    if (item.status === 'running') {
+      runningIds.push(item.clipId);
+    } else if (item.status === 'completed') {
+      completed += 1;
+      spentCredits += item.actualCredits ?? item.estimatedCredits;
+    } else if (item.status === 'failed') {
+      failed += 1;
+    } else if (item.status === 'cancelled') {
+      cancelled += 1;
+    }
+  }
+
+  job.total = job.items.length;
+  job.completed = completed;
+  job.failed = failed;
+  job.cancelled = cancelled;
+  job.estimatedTotalCredits = estimatedTotalCredits;
+  job.spentCredits = spentCredits;
+  job.currentClipIds = runningIds;
+  job.currentClipId = runningIds[0];
+  job.updatedAt = new Date().toISOString();
+}
+
+function markClipsQueuedInStore(
+  stageId: string,
+  clipIds: string[],
+  customStorePath?: string
+): void {
+  if (clipIds.length === 0) return;
+  const idSet = new Set(clipIds);
+  mutateStore((store) => {
+    const stage = (store.avatarStages || []).find((s) => s.id === stageId);
+    if (!stage) return;
+    const now = new Date().toISOString();
+    let changed = false;
+    for (const clip of stage.clips) {
+      if (!idSet.has(clip.id)) continue;
+      if (clip.generationStatus === 'generating' || clip.generationStatus === 'planning') {
+        continue;
+      }
+      clip.generationStatus = 'queued';
+      clip.generationProgressStage = '已进入渲染队列，等待空闲并发槽位…';
+      clip.generationError = undefined;
+      clip.updatedAt = now;
+      changed = true;
+    }
+    if (changed) {
+      stage.updatedAt = now;
+    }
+  }, customStorePath);
+}
+
+function restoreCancelledClipsInStore(
+  stageId: string,
+  clipIds: string[],
+  customStorePath?: string
+): void {
+  if (clipIds.length === 0) return;
+  const idSet = new Set(clipIds);
+  mutateStore((store) => {
+    const stage = (store.avatarStages || []).find((s) => s.id === stageId);
+    if (!stage) return;
+    const now = new Date().toISOString();
+    let changed = false;
+    for (const clip of stage.clips) {
+      if (!idSet.has(clip.id)) continue;
+      if (clip.generationStatus === 'queued') {
+        clip.generationStatus = clip.videoUrl ? 'ready' : 'idle';
+        clip.generationProgressStage = undefined;
+        clip.updatedAt = now;
+        changed = true;
+      }
+    }
+    if (changed) {
+      stage.updatedAt = now;
+    }
+  }, customStorePath);
 }
 
 function checkClipAnchorReadiness(
@@ -215,7 +328,8 @@ export function estimateStageBatchGeneration(params: {
 }
 
 /**
- * 启动主播台批量渲染队列（限并发 1~2，单段失败不中断后续任务，支持实时查询进度与随时取消剩余任务）。
+ * 启动或向主播台并行渲染队列追加任务（支持 1~5 并发，默认 3 并发；
+ * 运行中支持随时追加新任务、动态调整并发度，单段失败自动退费且不中断后续任务）。
  */
 export async function startStageBatchGeneration(params: {
   stageId: string;
@@ -223,14 +337,25 @@ export async function startStageBatchGeneration(params: {
   clipIds?: string[];
   includeReady?: boolean;
   concurrency?: number;
+  append?: boolean;
   settings?: ProviderSettings;
   customStorePath?: string;
   billing?: BillingService;
   renderer?: StageVideoRenderRunner;
   awaitCompletion?: boolean;
-}): Promise<{ batch: StageBatchJob; estimate: StageBatchEstimate }> {
+}): Promise<{
+  batch: StageBatchJob;
+  estimate: StageBatchEstimate;
+  appendedCount: number;
+  skippedCount: number;
+}> {
   const existing = activeBatchesByStageId.get(params.stageId);
-  if (existing && (existing.job.status === 'queued' || existing.job.status === 'running')) {
+  const existingActive =
+    Boolean(existing) &&
+    !existing!.finalized &&
+    (existing!.job.status === 'queued' || existing!.job.status === 'running');
+
+  if (existingActive && params.append === false) {
     throw new Error('该主播台已有正在执行的批量渲染队列，请等待完成或先中止当前批次');
   }
 
@@ -247,7 +372,72 @@ export async function startStageBatchGeneration(params: {
     throw new Error('当前没有待生成的未就绪片段');
   }
 
-  const concurrency = Math.max(1, Math.min(2, Math.floor(params.concurrency ?? 1)));
+  // 若已有运行中的并发队列，直接动态追加任务（对已在排队/渲染中的片段自动去重）
+  if (existingActive && existing) {
+    const job = existing.job;
+    if (typeof params.concurrency === 'number' && Number.isFinite(params.concurrency)) {
+      job.concurrency = clampStageBatchConcurrency(params.concurrency, job.concurrency);
+    }
+    if (params.settings) existing.settings = params.settings;
+    if (params.billing) existing.billing = params.billing;
+    if (params.renderer) existing.renderer = params.renderer;
+
+    let appendedCount = 0;
+    let skippedCount = 0;
+    const newlyQueuedIds: string[] = [];
+
+    for (const estItem of estimate.items) {
+      const existingIdx = job.items.findIndex((it) => it.clipId === estItem.clipId);
+      if (existingIdx >= 0) {
+        const hit = job.items[existingIdx]!;
+        if (hit.status === 'pending' || hit.status === 'running') {
+          skippedCount += 1;
+          continue;
+        }
+        // 已失败 / 已取消 / 已完成（重新生成）的条目，移至队尾重新排队执行
+        job.items.splice(existingIdx, 1);
+      }
+
+      job.items.push({
+        clipId: estItem.clipId,
+        title: estItem.title,
+        commandLabel: estItem.commandLabel,
+        resolution: estItem.resolution,
+        durationSec: estItem.durationSec,
+        estimatedCredits: estItem.credits,
+        status: 'pending',
+      });
+      newlyQueuedIds.push(estItem.clipId);
+      appendedCount += 1;
+    }
+
+    if (newlyQueuedIds.length > 0) {
+      // 若之前刚点过中止剩余但已有任务仍在收尾，新追加任务恢复队列调度
+      existing.cancelRequested = false;
+      markClipsQueuedInStore(params.stageId, newlyQueuedIds, existing.customStorePath);
+      syncBatchStats(job);
+      existing.pump();
+    } else {
+      syncBatchStats(job);
+    }
+
+    if (params.awaitCompletion) {
+      const finished = await existing.completionPromise;
+      return { batch: finished, estimate, appendedCount, skippedCount };
+    }
+
+    return {
+      batch: cloneBatchForOutput(job),
+      estimate,
+      appendedCount,
+      skippedCount,
+    };
+  }
+
+  const concurrency = clampStageBatchConcurrency(
+    params.concurrency,
+    DEFAULT_STAGE_BATCH_CONCURRENCY
+  );
   const now = new Date().toISOString();
 
   const job: StageBatchJob = {
@@ -277,116 +467,151 @@ export async function startStageBatchGeneration(params: {
     updatedAt: now,
   };
 
-  let cursor = 0;
+  let resolveCompletion!: (finished: StageBatchJob) => void;
+  const completionPromise = new Promise<StageBatchJob>((resolve) => {
+    resolveCompletion = resolve;
+  });
 
   const record: InternalBatchRecord = {
     job,
     cancelRequested: false,
-    completionPromise: Promise.resolve(job),
+    inFlightCount: 0,
+    finalized: false,
+    customStorePath: params.customStorePath,
+    billing: params.billing,
+    settings: params.settings,
+    renderer: params.renderer,
+    completionPromise,
+    resolveCompletion,
+    pump: () => {},
   };
 
-  const syncCurrentClips = () => {
-    const runningIds = job.items.filter((i) => i.status === 'running').map((i) => i.clipId);
-    job.currentClipIds = runningIds;
-    job.currentClipId = runningIds[0];
-    job.updatedAt = new Date().toISOString();
-  };
+  const finalizeIfIdle = () => {
+    if (record.finalized) return;
+    const hasPending = job.items.some((i) => i.status === 'pending');
+    if (record.inFlightCount > 0 || (!record.cancelRequested && hasPending)) {
+      return;
+    }
 
-  const runQueue = async (): Promise<StageBatchJob> => {
-    job.status = 'running';
-    job.updatedAt = new Date().toISOString();
-
-    const worker = async () => {
-      while (true) {
-        if (record.cancelRequested) {
-          break;
-        }
-        const idx = cursor++;
-        if (idx >= job.items.length) break;
-        const item = job.items[idx]!;
-        if (item.status !== 'pending') continue;
-
-        item.status = 'running';
-        item.startedAt = new Date().toISOString();
-        syncCurrentClips();
-
-        try {
-          const res = await startAvatarStageClipGeneration({
-            stageId: params.stageId,
-            clipId: item.clipId,
-            userId: params.userId,
-            settings: params.settings,
-            customStorePath: params.customStorePath,
-            billing: params.billing,
-            renderer: params.renderer,
-            awaitCompletion: true,
-          });
-
-          const latestClip = res.stage.clips.find((c) => c.id === item.clipId);
-          if (latestClip?.generationError || latestClip?.generationStatus === 'error') {
-            item.status = 'failed';
-            item.error = latestClip.generationError || '视频渲染失败';
-            item.actualCredits = 0;
-            job.failed += 1;
-          } else {
-            item.status = 'completed';
-            item.actualCredits = res.creditsCost;
-            job.completed += 1;
-            job.spentCredits += res.creditsCost;
-          }
-        } catch (err) {
-          const e = err as Error & { code?: string; requiredCredits?: number };
-          item.status = 'failed';
-          item.actualCredits = 0;
-          item.error =
-            e.code === 'QUOTA_EXCEEDED' || e.message === 'QUOTA_EXCEEDED'
-              ? `积分不足（本段需要 ${e.requiredCredits ?? item.estimatedCredits} 积分）`
-              : e.message || '批量渲染单段失败';
-          job.failed += 1;
-        } finally {
-          item.finishedAt = new Date().toISOString();
-          syncCurrentClips();
-        }
-      }
-    };
-
-    const workers = Array.from({ length: Math.min(concurrency, job.items.length) }, () => worker());
-    await Promise.all(workers);
-
+    const finishedAt = new Date().toISOString();
     if (record.cancelRequested) {
-      const finishedAt = new Date().toISOString();
+      const cancelledIds: string[] = [];
       for (const item of job.items) {
         if (item.status === 'pending') {
           item.status = 'cancelled';
           item.finishedAt = finishedAt;
-          job.cancelled += 1;
+          cancelledIds.push(item.clipId);
         }
       }
+      restoreCancelledClipsInStore(params.stageId, cancelledIds, record.customStorePath);
+    }
+
+    syncBatchStats(job);
+    if (record.cancelRequested) {
       job.status = 'cancelled';
     } else if (job.completed === 0 && job.failed > 0) {
       job.status = 'failed';
+    } else if (job.completed === 0 && job.failed === 0 && job.cancelled > 0) {
+      job.status = 'cancelled';
     } else {
       job.status = 'completed';
     }
 
     job.currentClipId = undefined;
     job.currentClipIds = [];
-    job.finishedAt = new Date().toISOString();
-    job.updatedAt = job.finishedAt;
-
-    return cloneBatchForOutput(job);
+    job.finishedAt = finishedAt;
+    job.updatedAt = finishedAt;
+    record.finalized = true;
+    record.resolveCompletion(cloneBatchForOutput(job));
   };
 
-  // 必须先写入 activeBatchesByStageId 再启动 runQueue，防止同步/快返回渲染器回调中查询或取消时命中旧批次
+  const runSingleItem = async (item: StageBatchItem): Promise<void> => {
+    try {
+      const res = await startAvatarStageClipGeneration({
+        stageId: params.stageId,
+        clipId: item.clipId,
+        userId: job.userId,
+        settings: record.settings,
+        customStorePath: record.customStorePath,
+        billing: record.billing,
+        renderer: record.renderer,
+        awaitCompletion: true,
+      });
+
+      const latestClip = res.stage.clips.find((c) => c.id === item.clipId);
+      if (latestClip?.generationError || latestClip?.generationStatus === 'error') {
+        item.status = 'failed';
+        item.error = latestClip.generationError || '视频渲染失败';
+        item.actualCredits = 0;
+      } else {
+        item.status = 'completed';
+        item.actualCredits = res.creditsCost;
+      }
+    } catch (err) {
+      const e = err as Error & { code?: string; requiredCredits?: number };
+      item.status = 'failed';
+      item.actualCredits = 0;
+      item.error =
+        e.code === 'QUOTA_EXCEEDED' || e.message === 'QUOTA_EXCEEDED'
+          ? `积分不足（本段需要 ${e.requiredCredits ?? item.estimatedCredits} 积分）`
+          : e.message || '批量渲染单段失败';
+      // 若还未进入 generating 就失败（如余额不足/缺少锚点），清除 queued 占位态
+      restoreCancelledClipsInStore(params.stageId, [item.clipId], record.customStorePath);
+    } finally {
+      item.finishedAt = new Date().toISOString();
+      record.inFlightCount = Math.max(0, record.inFlightCount - 1);
+      syncBatchStats(job);
+      record.pump();
+    }
+  };
+
+  record.pump = () => {
+    if (record.finalized) return;
+
+    while (!record.cancelRequested && record.inFlightCount < job.concurrency) {
+      const nextItem = job.items.find((it) => it.status === 'pending');
+      if (!nextItem) break;
+
+      job.status = 'running';
+      nextItem.status = 'running';
+      nextItem.startedAt = new Date().toISOString();
+      nextItem.error = undefined;
+      record.inFlightCount += 1;
+      syncBatchStats(job);
+
+      void runSingleItem(nextItem);
+    }
+
+    finalizeIfIdle();
+  };
+
+  markClipsQueuedInStore(
+    params.stageId,
+    job.items.map((it) => it.clipId),
+    params.customStorePath
+  );
+
+  // 必须先写入 activeBatchesByStageId 再启动 pump，防止同步/快返回渲染器回调中查询或取消时命中旧批次
   activeBatchesByStageId.set(params.stageId, record);
-  record.completionPromise = runQueue();
+  job.status = 'running';
+  record.pump();
 
   if (params.awaitCompletion) {
     const finished = await record.completionPromise;
-    return { batch: finished, estimate };
+    return {
+      batch: finished,
+      estimate,
+      appendedCount: estimate.items.length,
+      skippedCount: 0,
+    };
   }
 
-  return { batch: cloneBatchForOutput(job), estimate };
+  return {
+    batch: cloneBatchForOutput(job),
+    estimate,
+    appendedCount: estimate.items.length,
+    skippedCount: 0,
+  };
 }
 
 export function getStageBatchStatus(stageId: string): StageBatchJob | null {
@@ -396,22 +621,68 @@ export function getStageBatchStatus(stageId: string): StageBatchJob | null {
 }
 
 /**
+ * 动态调整运行中队列的并发数（1~5）。若调大并发，立即唤醒排队中的任务补位执行。
+ */
+export function updateStageBatchConcurrency(
+  stageId: string,
+  concurrency: number
+): StageBatchJob | null {
+  const rec = activeBatchesByStageId.get(stageId);
+  if (!rec) return null;
+  rec.job.concurrency = clampStageBatchConcurrency(concurrency, rec.job.concurrency);
+  rec.job.updatedAt = new Date().toISOString();
+  if (!rec.finalized && (rec.job.status === 'queued' || rec.job.status === 'running')) {
+    rec.pump();
+  }
+  return cloneBatchForOutput(rec.job);
+}
+
+/**
+ * 取消队列中单条尚未开始（pending）的任务；已在渲染中的任务不受影响。
+ */
+export function cancelStageBatchItem(
+  stageId: string,
+  clipId: string
+): StageBatchJob | null {
+  const rec = activeBatchesByStageId.get(stageId);
+  if (!rec) return null;
+  const item = rec.job.items.find((it) => it.clipId === clipId);
+  if (!item) {
+    throw new Error('队列中未找到该视频任务');
+  }
+  if (item.status === 'running') {
+    throw new Error('该视频已开始渲染，无法中途取消排队；仅等待中的任务可单条取消');
+  }
+  if (item.status === 'pending') {
+    item.status = 'cancelled';
+    item.finishedAt = new Date().toISOString();
+    restoreCancelledClipsInStore(stageId, [clipId], rec.customStorePath);
+    syncBatchStats(rec.job);
+    rec.pump();
+  }
+  return cloneBatchForOutput(rec.job);
+}
+
+/**
  * 中止尚未开始执行的剩余批量任务（已开始渲染中的任务自然收尾后停止队列）。
  */
 export function cancelStageBatch(stageId: string): StageBatchJob | null {
   const rec = activeBatchesByStageId.get(stageId);
   if (!rec) return null;
-  if (rec.job.status === 'queued' || rec.job.status === 'running') {
+  if (!rec.finalized && (rec.job.status === 'queued' || rec.job.status === 'running')) {
     rec.cancelRequested = true;
     const now = new Date().toISOString();
+    const cancelledIds: string[] = [];
     for (const item of rec.job.items) {
       if (item.status === 'pending') {
         item.status = 'cancelled';
         item.finishedAt = now;
-        rec.job.cancelled += 1;
+        cancelledIds.push(item.clipId);
       }
     }
-    rec.job.updatedAt = now;
+    restoreCancelledClipsInStore(stageId, cancelledIds, rec.customStorePath);
+    syncBatchStats(rec.job);
+    rec.pump();
   }
   return cloneBatchForOutput(rec.job);
 }
@@ -693,10 +964,10 @@ export function registerAvatarStageProductionRoutes(
         return;
       }
 
-      const concurrency =
-        typeof body.concurrency === 'number' && Number.isFinite(body.concurrency)
-          ? Math.max(1, Math.min(2, Math.floor(body.concurrency)))
-          : 1;
+      const concurrency = clampStageBatchConcurrency(
+        typeof body.concurrency === 'number' ? body.concurrency : undefined,
+        DEFAULT_STAGE_BATCH_CONCURRENCY
+      );
 
       const started = await startStageBatchGeneration({
         stageId: req.params.id,
@@ -704,6 +975,7 @@ export function registerAvatarStageProductionRoutes(
         clipIds,
         includeReady: Boolean(body.includeReady),
         concurrency,
+        append: body.append !== false,
         settings: getSettings(),
         billing,
       });
@@ -712,6 +984,8 @@ export function registerAvatarStageProductionRoutes(
       res.status(202).json({
         batch: started.batch,
         estimate: started.estimate,
+        appendedCount: started.appendedCount,
+        skippedCount: started.skippedCount,
         stage: liveStage ? deps.sanitizeAvatarStageForClient(liveStage) : undefined,
         account: deps.sanitizeUserForClient(billing.getOrDefaultUser(user.id)),
       });
@@ -734,6 +1008,41 @@ export function registerAvatarStageProductionRoutes(
     });
   });
 
+  // 4.5) 运行中动态调整并发数（1~5）
+  app.patch('/api/avatar-stages/:id/batch-concurrency', (req, res) => {
+    const raw = Number(req.body?.concurrency);
+    if (!Number.isFinite(raw)) {
+      res.status(400).json({ error: '请传入有效的并发数（1~5）' });
+      return;
+    }
+    const concurrency = clampStageBatchConcurrency(raw, DEFAULT_STAGE_BATCH_CONCURRENCY);
+    const batch = updateStageBatchConcurrency(req.params.id, concurrency);
+    if (!batch) {
+      res.status(404).json({ error: '当前主播台没有活动中的渲染队列' });
+      return;
+    }
+    res.json({ batch, concurrency });
+  });
+
+  // 4.6) 取消队列中单条排队任务
+  app.post('/api/avatar-stages/:id/batch-items/:clipId/cancel', (req, res) => {
+    try {
+      const batch = cancelStageBatchItem(req.params.id, req.params.clipId);
+      if (!batch) {
+        res.status(404).json({ error: '当前主播台没有活动中的渲染队列' });
+        return;
+      }
+      const liveStage = getAvatarStageById(req.params.id);
+      res.json({
+        batch,
+        cancelledClipId: req.params.clipId,
+        stage: liveStage ? deps.sanitizeAvatarStageForClient(liveStage) : undefined,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '取消排队任务失败' });
+    }
+  });
+
   // 5) 中止批量渲染剩余任务
   app.post('/api/avatar-stages/:id/batch-cancel', (req, res) => {
     const batch = cancelStageBatch(req.params.id);
@@ -741,7 +1050,12 @@ export function registerAvatarStageProductionRoutes(
       res.status(404).json({ error: '当前主播台没有活动中的批量任务' });
       return;
     }
-    res.json({ batch, cancelled: true });
+    const liveStage = getAvatarStageById(req.params.id);
+    res.json({
+      batch,
+      cancelled: true,
+      stage: liveStage ? deps.sanitizeAvatarStageForClient(liveStage) : undefined,
+    });
   });
 
   // 6) 获取内置无版权轻氛围 BGM 预设

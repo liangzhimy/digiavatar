@@ -1136,7 +1136,7 @@ function buildVirtualVideoClipForStage(
     directorSummary: clip.directorSummary,
     enginePrompt: clip.enginePrompt,
     candidates: [],
-    generationStatus: clip.generationStatus,
+    generationStatus: clip.generationStatus === 'queued' ? 'planning' : clip.generationStatus,
     directorMessages: [],
     createdAt: clip.createdAt,
     updatedAt: clip.updatedAt,
@@ -1176,6 +1176,7 @@ export async function planAvatarStageClip(params: {
     const target = st?.clips.find((x) => x.id === params.clipId);
     if (target) {
       target.generationStatus = 'planning';
+      target.generationProgressStage = '正在 AI 编排镜头与口播分镜…';
       target.generationError = undefined;
     }
   }, params.customStorePath);
@@ -1297,6 +1298,14 @@ export function recoverOrphanAvatarStageJobs(
 
       for (const clip of stage.clips || []) {
         const jobKey = `${stage.id}:${clip.id}`;
+        if (clip.generationStatus === 'queued' && !activeStageRenderJobs.has(jobKey)) {
+          clip.generationStatus = clip.videoUrl ? 'ready' : 'idle';
+          clip.generationProgressStage = undefined;
+          clip.updatedAt = now;
+          result.recoveredClips += 1;
+          stageTouched = true;
+          continue;
+        }
         if (clip.generationStatus === 'generating' && !activeStageRenderJobs.has(jobKey)) {
           if (
             clip.pendingJobUserId &&
