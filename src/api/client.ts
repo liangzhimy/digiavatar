@@ -14,7 +14,9 @@ import type {
   PersonaVisualStyle,
   PromoConfig,
   RefineReferenceAttachment,
+  StageActionTemplatePublic,
   StageCommandPriority,
+  StageFramingPreset,
   StageLivePolicy,
   StageLiveQaItem,
   StageBatchEstimate,
@@ -237,11 +239,29 @@ export const api = {
       method: 'DELETE',
     }),
 
+  listAvatarStageTemplates: () =>
+    requestJson<{ templates: StageActionTemplatePublic[] }>('/api/avatar-stage-templates'),
+
+  cloneAvatarStage: (
+    stageId: string,
+    payload: {
+      targetPersonaId: string;
+      name?: string;
+      copyBackgroundRefs?: boolean;
+    }
+  ) =>
+    requestJson<{ stage: AvatarStageEntity }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/clone`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
   addAvatarStageScene: (
     stageId: string,
     payload: {
       name: string;
       description: string;
+      framingPreset?: StageFramingPreset;
+      backgroundRefUrl?: string;
       anchorImageUrl?: string;
       autoCreateDefaultIdleAndBridge?: boolean;
     }
@@ -254,7 +274,13 @@ export const api = {
   updateAvatarStageScene: (
     stageId: string,
     sceneId: string,
-    payload: { name?: string; description?: string; anchorImageUrl?: string }
+    payload: {
+      name?: string;
+      description?: string;
+      framingPreset?: StageFramingPreset;
+      backgroundRefUrl?: string | null;
+      anchorImageUrl?: string;
+    }
   ) =>
     requestJson<{ stage: AvatarStageEntity }>(
       `/api/avatar-stages/${encodeURIComponent(stageId)}/scenes/${encodeURIComponent(sceneId)}`,
@@ -273,6 +299,12 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ dataUrl }) }
     ),
 
+  uploadSceneBackgroundImage: (stageId: string, sceneId: string, dataUrl: string) =>
+    requestJson<{ stage: AvatarStageEntity; imageUrl: string }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/scenes/${encodeURIComponent(sceneId)}/upload-background`,
+      { method: 'POST', body: JSON.stringify({ dataUrl }) }
+    ),
+
   generateSceneAnchorImage: (
     stageId: string,
     sceneId: string,
@@ -281,6 +313,25 @@ export const api = {
     requestJson<{ stage: AvatarStageEntity }>(
       `/api/avatar-stages/${encodeURIComponent(stageId)}/scenes/${encodeURIComponent(sceneId)}/generate-anchor`,
       { method: 'POST', body: JSON.stringify(payload || {}) }
+    ),
+
+  addAvatarStageClipFromTemplate: (
+    stageId: string,
+    payload: {
+      templateId: string;
+      sceneId?: string;
+      targetSceneId?: string;
+      customTitle?: string;
+      customCommandLabel?: string;
+      customSynopsis?: string;
+      customSpeechScript?: string;
+      durationSec?: number;
+      extraProductImageUrl?: string;
+    }
+  ) =>
+    requestJson<{ stage: AvatarStageEntity; clipId: string }>(
+      `/api/avatar-stages/${encodeURIComponent(stageId)}/clips/from-template`,
+      { method: 'POST', body: JSON.stringify(payload) }
     ),
 
   addAvatarStageClip: (

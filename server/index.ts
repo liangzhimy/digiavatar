@@ -17,6 +17,7 @@ import {
 } from './skills/characterStandard.js';
 import {
   getVisualStyleOverlayById,
+  listPublicStageActionTemplates,
   listPublicVisualStylePresets,
 } from './skills/skillRegistry.js';
 import { expandPersonaFromBrief } from './agents/personaWriterAgent.js';
@@ -57,6 +58,8 @@ import {
 import {
   addAvatarStageClip,
   addAvatarStageScene,
+  addClipFromStageTemplate,
+  cloneAvatarStageToPersona,
   createAvatarStage,
   deleteAvatarStage,
   deleteAvatarStageClip,
@@ -89,6 +92,7 @@ import type {
   PersonaEntity,
   PersonaProfile,
   PersonaVariant,
+  StageFramingPreset,
   VideoAspectRatio,
   VideoClipEntity,
   VideoReferenceSlot,
@@ -1221,6 +1225,19 @@ const VALID_STAGE_CLIP_KINDS = new Set<AvatarStageClipKind>([
   'talking_script',
 ]);
 
+const VALID_STAGE_FRAMING_PRESETS = new Set<StageFramingPreset>([
+  'desk-half',
+  'standing-full',
+  'medium-waist',
+  'custom',
+]);
+
+app.get('/api/avatar-stage-templates', (_req, res) => {
+  res.json({
+    templates: listPublicStageActionTemplates(),
+  });
+});
+
 app.get('/api/avatar-stages', (_req, res) => {
   const stages = listAvatarStages();
   res.json({
@@ -1328,12 +1345,38 @@ app.delete('/api/avatar-stages/:id', (req, res) => {
   res.json({ ok: true });
 });
 
+app.post('/api/avatar-stages/:id/clone', (req, res) => {
+  try {
+    const body = req.body || {};
+    const targetPersonaId = String(body.targetPersonaId || '').trim();
+    if (!targetPersonaId) {
+      res.status(400).json({ error: '请选择要复刻到的目标人物' });
+      return;
+    }
+    const cloned = cloneAvatarStageToPersona({
+      sourceStageId: req.params.id,
+      targetPersonaId,
+      name: typeof body.name === 'string' ? body.name : undefined,
+      copyBackgroundRefs: body.copyBackgroundRefs !== false,
+    });
+    res.status(201).json({ stage: sanitizeAvatarStageForClient(cloned) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : '克隆主播台模板失败' });
+  }
+});
+
 app.post('/api/avatar-stages/:id/scenes', (req, res) => {
   try {
     const body = req.body || {};
+    const framingPreset = VALID_STAGE_FRAMING_PRESETS.has(body.framingPreset)
+      ? (body.framingPreset as StageFramingPreset)
+      : undefined;
     const updated = addAvatarStageScene(req.params.id, {
       name: String(body.name || '').trim() || '新播报场景',
       description: String(body.description || '').trim(),
+      framingPreset,
+      backgroundRefUrl:
+        typeof body.backgroundRefUrl === 'string' ? body.backgroundRefUrl : undefined,
       anchorImageUrl: typeof body.anchorImageUrl === 'string' ? body.anchorImageUrl : undefined,
       autoCreateDefaultIdleAndBridge: body.autoCreateDefaultIdleAndBridge !== false,
     });
@@ -1349,9 +1392,17 @@ app.post('/api/avatar-stages/:id/scenes', (req, res) => {
 
 app.patch('/api/avatar-stages/:id/scenes/:sceneId', (req, res) => {
   const body = req.body || {};
+  const framingPreset = VALID_STAGE_FRAMING_PRESETS.has(body.framingPreset)
+    ? (body.framingPreset as StageFramingPreset)
+    : undefined;
   const updated = updateAvatarStageScene(req.params.id, req.params.sceneId, {
     name: typeof body.name === 'string' ? body.name : undefined,
     description: typeof body.description === 'string' ? body.description : undefined,
+    framingPreset,
+    backgroundRefUrl:
+      body.backgroundRefUrl === null || typeof body.backgroundRefUrl === 'string'
+        ? body.backgroundRefUrl
+        : undefined,
     anchorImageUrl: typeof body.anchorImageUrl === 'string' ? body.anchorImageUrl : undefined,
   });
   if (!updated) {
@@ -1396,6 +1447,27 @@ app.post('/api/avatar-stages/:id/scenes/:sceneId/upload-anchor', async (req, res
   }
 });
 
+app.post('/api/avatar-stages/:id/scenes/:sceneId/upload-background', async (req, res) => {
+  try {
+    const dataUrl = String(req.body?.dataUrl || '').trim();
+    if (!dataUrl.startsWith('data:image/')) {
+      res.status(400).json({ error: '请上传有效的背景参考图片文件' });
+      return;
+    }
+    const imageUrl = await saveDataUrlToMedia(dataUrl, 'stage-bg');
+    const updated = updateAvatarStageScene(req.params.id, req.params.sceneId, {
+      backgroundRefUrl: imageUrl,
+    });
+    if (!updated) {
+      res.status(404).json({ error: '场景不存在' });
+      return;
+    }
+    res.json({ stage: sanitizeAvatarStageForClient(updated), imageUrl });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : '上传指定背景图失败' });
+  }
+});
+
 app.post('/api/avatar-stages/:id/scenes/:sceneId/generate-anchor', async (req, res) => {
   try {
     const updated = await generateSceneAnchorImage({
@@ -1409,6 +1481,38 @@ app.post('/api/avatar-stages/:id/scenes/:sceneId/generate-anchor', async (req, r
     res.json({ stage: sanitizeAvatarStageForClient(updated) });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : '生成场景黄金基准帧失败' });
+  }
+});
+
+app.post('/api/avatar-stages/:id/clips/from-template', (req, res) => {
+  try {
+    const body = req.body || {};
+    const templateId = String(body.templateId || '').trim();
+    if (!templateId) {
+      res.status(400).json({ error: '请选择要添加的动作模板' });
+      return;
+    }
+    const result = addClipFromStageTemplate({
+      stageId: req.params.id,
+      templateId,
+      sceneId: typeof body.sceneId === 'string' ? body.sceneId : undefined,
+      targetSceneId: typeof body.targetSceneId === 'string' ? body.targetSceneId : undefined,
+      customTitle: typeof body.customTitle === 'string' ? body.customTitle : undefined,
+      customCommandLabel:
+        typeof body.customCommandLabel === 'string' ? body.customCommandLabel : undefined,
+      customSynopsis: typeof body.customSynopsis === 'string' ? body.customSynopsis : undefined,
+      customSpeechScript:
+        typeof body.customSpeechScript === 'string' ? body.customSpeechScript : undefined,
+      durationSec: typeof body.durationSec === 'number' ? body.durationSec : undefined,
+      extraProductImageUrl:
+        typeof body.extraProductImageUrl === 'string' ? body.extraProductImageUrl : undefined,
+    });
+    res.status(201).json({
+      stage: sanitizeAvatarStageForClient(result.stage),
+      clipId: result.clip.id,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : '从动作库添加片段失败' });
   }
 });
 

@@ -2,6 +2,7 @@ import { Agent, Runner } from '@openai/agents';
 import type {
   PersonaEntity,
   ProviderSettings,
+  StageFramingPreset,
   VideoClipEntity,
   VideoStoryBeat,
 } from '../types.js';
@@ -108,13 +109,22 @@ export interface AvatarStageDirectorContext {
   clipKind: AvatarStageClipKind;
   sceneName: string;
   sceneAtmosphere?: string;
+  framingPreset?: StageFramingPreset;
   targetSceneName?: string;
   targetSceneAtmosphere?: string;
+  targetFramingPreset?: StageFramingPreset;
   commandLabel?: string;
   speechScript?: string;
   voiceDescriptor?: string;
   strictFirstLastFrame?: boolean;
 }
+
+const FRAMING_PRESET_LABELS: Record<StageFramingPreset, string> = {
+  'desk-half': 'desk-half（桌前半身坐播）',
+  'standing-full': 'standing-full（全身站播 / 完整穿搭入画）',
+  'medium-waist': 'medium-waist（齐腰中景带货）',
+  custom: 'custom（自定义构图）',
+};
 
 export async function runVideoDirectorAgent(params: {
   clip: VideoClipEntity;
@@ -192,7 +202,8 @@ ${styleSection}
     ? `\n=== 数字主播台任务参数 ===
 任务类型：${avatarStageContext.clipKind}
 当前场景：${avatarStageContext.sceneName}${avatarStageContext.sceneAtmosphere ? `（${avatarStageContext.sceneAtmosphere}）` : ''}
-${avatarStageContext.targetSceneName ? `目标转场场景：${avatarStageContext.targetSceneName}${avatarStageContext.targetSceneAtmosphere ? `（${avatarStageContext.targetSceneAtmosphere}）` : ''}\n` : ''}${avatarStageContext.commandLabel ? `触发指令名：${avatarStageContext.commandLabel}\n` : ''}${avatarStageContext.voiceDescriptor ? `角色固定声线描述：${avatarStageContext.voiceDescriptor}\n` : ''}${avatarStageContext.speechScript ? `指定口播逐字稿（必须一字不改纳入对白预算）：${avatarStageContext.speechScript}\n` : ''}首尾帧锁定模式：${avatarStageContext.strictFirstLastFrame ? '已严格锁定首尾锚点帧（FL2V）' : '多图参考模式'}\n`
+当前场景构图景别：${FRAMING_PRESET_LABELS[avatarStageContext.framingPreset || 'desk-half']}
+${avatarStageContext.targetSceneName ? `目标转场场景：${avatarStageContext.targetSceneName}${avatarStageContext.targetSceneAtmosphere ? `（${avatarStageContext.targetSceneAtmosphere}）` : ''}\n` : ''}${avatarStageContext.targetSceneName && avatarStageContext.targetFramingPreset ? `目标场景构图景别：${FRAMING_PRESET_LABELS[avatarStageContext.targetFramingPreset]}\n` : ''}${avatarStageContext.commandLabel ? `触发指令名：${avatarStageContext.commandLabel}\n` : ''}${avatarStageContext.voiceDescriptor ? `角色固定声线描述：${avatarStageContext.voiceDescriptor}\n` : ''}${avatarStageContext.speechScript ? `指定口播逐字稿（必须一字不改纳入对白预算）：${avatarStageContext.speechScript}\n` : ''}首尾帧锁定模式：${avatarStageContext.strictFirstLastFrame ? '已严格锁定首尾锚点帧（FL2V）' : '多图参考模式'}\n`
     : '';
 
   const userPrompt = `=== 片段基础信息 ===
@@ -286,8 +297,10 @@ export async function buildSceneAnchorImagePrompt(params: {
   persona: PersonaEntity;
   sceneName: string;
   sceneDescription: string;
+  framingPreset?: StageFramingPreset;
   outfitNote?: string;
   primarySceneAnchorUrl?: string;
+  backgroundRefUrl?: string;
   qaFixNote?: string;
   visualStylePresetId?: string;
   settings: ProviderSettings;
@@ -316,14 +329,34 @@ export async function buildSceneAnchorImagePrompt(params: {
     modelProvider,
     workflowName: 'AvatorPlat-SceneAnchorPrompt',
   });
+
+  const framingPreset: StageFramingPreset = params.framingPreset || 'desk-half';
   const hasPrimaryAnchorRef = Boolean(params.primarySceneAnchorUrl?.trim());
-  const refLine = hasPrimaryAnchorRef
-    ? `参考图 @图片1 为人物「${params.persona.name}」的锁脸主图；参考图 @图片2 为主场景黄金基准帧（请以 @图片2 的人物身形占比、景别构图与穿搭为跨场景连续基准）。`
-    : `参考图 @图片1 为人物「${params.persona.name}」的锁脸主图。`;
+  const hasBackgroundRef = Boolean(params.backgroundRefUrl?.trim());
+  const refParts: string[] = [
+    `参考图 @图片1 为人物「${params.persona.name}」的锁脸主图`,
+  ];
+  let nextSlot = 2;
+  let primaryAnchorSlot = 0;
+  let backgroundSlot = 0;
+  if (hasPrimaryAnchorRef) {
+    primaryAnchorSlot = nextSlot++;
+    refParts.push(
+      `参考图 @图片${primaryAnchorSlot} 为主场景黄金基准帧（严格延续 @图片${primaryAnchorSlot} 的同款穿搭、配饰、发型与身份连续性）`
+    );
+  }
+  if (hasBackgroundRef) {
+    backgroundSlot = nextSlot++;
+    refParts.push(
+      `参考图 @图片${backgroundSlot} 为用户指定的目标真实背景空景图（请完整保留 @图片${backgroundSlot} 的房间结构、家具陈设、透视与环境光，将人物自然融合置入其中）`
+    );
+  }
+  const refLine = `${refParts.join('；')}。`;
+
   const outfitLine = params.outfitNote?.trim()
     ? `本场景指定穿搭要求：${params.outfitNote.trim()}`
     : hasPrimaryAnchorRef
-      ? '本场景未指定换装：严格延续 @图片2 主场景黄金锚点图中的同款服装、配饰、发型与身形比例，仅将人物自然融入下方目标新场景环境光中。'
+      ? `本场景未指定换装：严格延续 @图片${primaryAnchorSlot} 中的同款服装、配饰与发型，仅按目标构图景别自然融入目标场景环境光中。`
       : '延续人物原穿搭与发型。';
   const qaLine = params.qaFixNote?.trim()
     ? `\n上版审片纠偏要求（务必优先修正）：${params.qaFixNote.trim()}`
@@ -331,10 +364,11 @@ export async function buildSceneAnchorImagePrompt(params: {
 
   const userPrompt = `${refLine}
 人物档案：${summarizePersonaForDirector(params.persona)}
+目标构图景别（framingPreset）：${FRAMING_PRESET_LABELS[framingPreset]}
 目标直播/播报场景名：${params.sceneName}
-目标场景环境与灯光要求：${params.sceneDescription}
+目标场景环境与灯光要求：${params.sceneDescription}${hasBackgroundRef ? `（优先以 @图片${backgroundSlot} 真实背景为准）` : ''}
 ${outfitLine}${qaLine}
-请严格遵循上述磁盘外带规范（含自然松弛直播构图、景别占比与环境光融合要求），生成本场景的单张「黄金基准帧」生图提示词。`;
+请严格遵循上述磁盘外带规范中对应构图景别与背景融合规则，生成本场景的单张「黄金基准帧」生图提示词。`;
 
   const result = await runner.run(agent, userPrompt, { maxTurns: 2 });
   const text =

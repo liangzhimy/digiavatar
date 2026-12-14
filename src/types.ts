@@ -86,11 +86,46 @@ export type AvatarStageClipKind =
   | 'scene_transition'
   | 'talking_script';
 
+export type StageFramingPreset =
+  | 'desk-half'
+  | 'standing-full'
+  | 'medium-waist'
+  | 'custom';
+
+export type StageActionTemplateCategory =
+  | 'general'
+  | 'ecommerce'
+  | 'fashion-full'
+  | 'knowledge'
+  | 'transition';
+
+export interface StageActionTemplatePublic {
+  id: string;
+  name: string;
+  category: StageActionTemplateCategory;
+  kind: AvatarStageClipKind;
+  commandKey: string;
+  commandLabel: string;
+  durationSec: number;
+  recommendedFramings: StageFramingPreset[];
+  synopsis: string;
+  defaultSpeechScript?: string;
+  supportsProductImage?: boolean;
+  tags: string[];
+  order: number;
+}
+
 export interface AvatarStageSeamReport {
   seamScore: number;
   startMatchScore: number;
   endMatchScore: number;
   loopSelfMatchScore: number;
+  pixelShiftTopPx?: number;
+  pixelShiftMidPx?: number;
+  pixelShiftBotPx?: number;
+  maxPixelShiftPx?: number;
+  fullResPsnrDb?: number;
+  fullResSsim?: number;
   grade: 'seamless' | 'good' | 'noticeable';
   note: string;
   checkedAt: string;
@@ -100,6 +135,8 @@ export interface AvatarStageScene {
   id: string;
   name: string;
   description: string;
+  framingPreset?: StageFramingPreset;
+  backgroundRefUrl?: string;
   anchorImageUrl?: string;
   anchorSource?: 'persona_face' | 'generated' | 'uploaded';
   anchorStatus: 'idle' | 'generating' | 'ready' | 'error';
