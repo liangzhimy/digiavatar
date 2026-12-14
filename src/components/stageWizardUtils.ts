@@ -2,8 +2,11 @@ import type {
   AvatarStageClip,
   AvatarStageClipKind,
   AvatarStageEntity,
+  AvatarStageScene,
   PersonaEntity,
+  PersonaVisualStyle,
   StageActionTemplateCategory,
+  StageActionTemplatePublic,
   StageFramingPreset,
   VideoAspectRatio,
   VideoResolution,
@@ -173,4 +176,375 @@ export async function orchestrateOneClickClipGenerate<TGenResult>(
   deps.onPhaseChange?.('generating');
   const result = await deps.generateClip();
   return { didPlan: needPlan, result };
+}
+
+// ==================== 极简数字人视频生成（选人物 + 选模板 + 文案生成） ====================
+
+export type SimpleGeneratePhase = 'stage' | 'anchor' | 'planning' | 'generating';
+
+export interface SimpleAdvancedOverrides {
+  aspectRatio: VideoAspectRatio;
+  resolution: VideoResolution;
+  durationSec: number | null; // null 表示自动跟随模板默认时长
+  framingPreset: 'auto' | StageFramingPreset;
+  visualStyle?: PersonaVisualStyle;
+  customBgDataUrl?: string | null;
+  customBgName?: string | null;
+  productImageDataUrl?: string | null;
+  productImageName?: string | null;
+}
+
+export const DEFAULT_SIMPLE_OVERRIDES: SimpleAdvancedOverrides = {
+  aspectRatio: '9:16',
+  resolution: '480p',
+  durationSec: null,
+  framingPreset: 'auto',
+  visualStyle: undefined,
+  customBgDataUrl: null,
+  customBgName: null,
+  productImageDataUrl: null,
+  productImageName: null,
+};
+
+const SIMPLE_KIND_PRIORITY: Record<AvatarStageClipKind, number> = {
+  talking_script: 0,
+  action_clip: 1,
+  idle_loop: 2,
+  scene_transition: 3,
+};
+
+/**
+ * 极简模式模板排序：优先展示口播带货/知识干货与互动动作模板，待机与跨景别转场排后
+ */
+export function sortTemplatesForSimpleMode(
+  templates: StageActionTemplatePublic[]
+): StageActionTemplatePublic[] {
+  return [...templates].sort((a, b) => {
+    const pa = SIMPLE_KIND_PRIORITY[a.kind] ?? 9;
+    const pb = SIMPLE_KIND_PRIORITY[b.kind] ?? 9;
+    if (pa !== pb) return pa - pb;
+    return (a.order ?? 999) - (b.order ?? 999);
+  });
+}
+
+export function resolvePreferredFramingForTemplate(
+  template: Pick<StageActionTemplatePublic, 'recommendedFramings'> | null | undefined,
+  framingOverride: 'auto' | StageFramingPreset
+): StageFramingPreset {
+  if (framingOverride && framingOverride !== 'auto') {
+    return framingOverride;
+  }
+  return template?.recommendedFramings?.[0] || 'desk-half';
+}
+
+export function getDefaultSceneMetaForFraming(framing: StageFramingPreset): {
+  name: string;
+  description: string;
+} {
+  if (framing === 'standing-full') {
+    return {
+      name: '全身穿搭直播厅',
+      description:
+        '现代轻奢开阔暖光展厅直播间，实木或浅石材开阔地面，背景有柔和艺术隔断与绿植虚化景深、暖白柔光主灯，无前景桌面遮挡，适合全身站播展示',
+    };
+  }
+  if (framing === 'medium-waist') {
+    return {
+      name: '中景带货播报角',
+      description:
+        '现代轻奢暖光直播空间，齐腰中景自然构图，背景柔和虚化带暖白主光与轮廓发丝光，适合口播带货与手势展示',
+    };
+  }
+  return {
+    name: '精致带货直播间',
+    description:
+      '现代轻奢暖光带货直播间，背景有柔和书架与绿植虚化景深、暖白柔光主灯与轮廓发丝光，桌面简洁干净',
+  };
+}
+
+export function findMatchingStageForPersona(
+  stages: AvatarStageEntity[],
+  personaId: string,
+  preferredStageId?: string
+): AvatarStageEntity | null {
+  if (!personaId) return null;
+  if (preferredStageId) {
+    const preferred = stages.find((s) => s.id === preferredStageId && s.personaId === personaId);
+    if (preferred) return preferred;
+  }
+  return stages.find((s) => s.personaId === personaId) || null;
+}
+
+export function findMatchingSceneForFraming(
+  stage: AvatarStageEntity | null | undefined,
+  desiredFraming: StageFramingPreset
+): AvatarStageScene | null {
+  if (!stage || !stage.scenes.length) return null;
+  const matching = stage.scenes.filter(
+    (sc) => (sc.framingPreset || 'desk-half') === desiredFraming
+  );
+  if (matching.length === 0) return null;
+  const withRealAnchor = matching.find(
+    (sc) => Boolean(sc.anchorImageUrl) && sc.anchorSource !== 'persona_face'
+  );
+  if (withRealAnchor) return withRealAnchor;
+  const defMatch = matching.find((sc) => sc.id === stage.defaultSceneId);
+  return defMatch || matching[0] || null;
+}
+
+export function needsSceneAnchorGeneration(
+  scene: Pick<AvatarStageScene, 'anchorImageUrl' | 'anchorSource'> | null | undefined,
+  forceRegenerate = false
+): boolean {
+  if (forceRegenerate) return true;
+  if (!scene?.anchorImageUrl) return true;
+  if (scene.anchorSource === 'persona_face') return true;
+  return false;
+}
+
+export function countActiveSimpleOverrides(
+  overrides: SimpleAdvancedOverrides,
+  stageVisualStylePresetId?: string
+): number {
+  let count = 0;
+  if (overrides.aspectRatio !== DEFAULT_SIMPLE_OVERRIDES.aspectRatio) count += 1;
+  if (overrides.resolution !== DEFAULT_SIMPLE_OVERRIDES.resolution) count += 1;
+  if (overrides.durationSec !== null) count += 1;
+  if (overrides.framingPreset !== 'auto') count += 1;
+  if (
+    overrides.visualStyle?.presetId &&
+    stageVisualStylePresetId &&
+    overrides.visualStyle.presetId !== stageVisualStylePresetId
+  ) {
+    count += 1;
+  }
+  if (overrides.customBgDataUrl) count += 1;
+  if (overrides.productImageDataUrl) count += 1;
+  return count;
+}
+
+export interface SimpleGenerateOrchestratorDeps<TGenResult> {
+  personaId: string;
+  template: StageActionTemplatePublic;
+  scriptText: string;
+  overrides: SimpleAdvancedOverrides;
+  existingStage: AvatarStageEntity | null;
+  onPhaseChange?: (phase: SimpleGeneratePhase) => void;
+  createStage: (payload: {
+    personaId: string;
+    aspectRatio: VideoAspectRatio;
+    resolution: VideoResolution;
+    framingPreset: StageFramingPreset;
+    visualStyle?: PersonaVisualStyle;
+  }) => Promise<AvatarStageEntity>;
+  updateStage: (
+    stageId: string,
+    payload: {
+      aspectRatio?: VideoAspectRatio;
+      resolution?: VideoResolution;
+      visualStyle?: PersonaVisualStyle;
+    }
+  ) => Promise<AvatarStageEntity>;
+  addScene: (
+    stageId: string,
+    payload: {
+      name: string;
+      description: string;
+      framingPreset: StageFramingPreset;
+      autoCreateDefaultIdleAndBridge: boolean;
+    }
+  ) => Promise<AvatarStageEntity>;
+  uploadSceneBackground: (
+    stageId: string,
+    sceneId: string,
+    dataUrl: string
+  ) => Promise<AvatarStageEntity>;
+  generateSceneAnchor: (stageId: string, sceneId: string) => Promise<AvatarStageEntity>;
+  addClipFromTemplate: (
+    stageId: string,
+    payload: {
+      templateId: string;
+      sceneId: string;
+      targetSceneId?: string;
+      customSpeechScript?: string;
+      customSynopsis?: string;
+      durationSec?: number;
+    }
+  ) => Promise<{ stage: AvatarStageEntity; clipId: string }>;
+  updateClipResolution?: (
+    stageId: string,
+    clipId: string,
+    resolution: VideoResolution
+  ) => Promise<AvatarStageEntity>;
+  uploadClipProduct: (
+    stageId: string,
+    clipId: string,
+    dataUrl: string
+  ) => Promise<AvatarStageEntity>;
+  planClip: (stageId: string, clipId: string) => Promise<AvatarStageEntity>;
+  generateClip: (stageId: string, clipId: string) => Promise<TGenResult>;
+}
+
+/**
+ * 极简模式「选人物 + 选模板 + 文案 → 一键生成数字人视频」全自动编排：
+ * 1. 自动复用或创建对应人物主播台，并同步画幅/清晰度/画风设置；
+ * 2. 自动匹配模板推荐景别的场景（不足则补建），若有自定义背景则先上传；
+ * 3. 若场景尚无真实场景定妆照（或刚换背景），自动生成场景定妆照；
+ * 4. 从模板创建动作/口播片段（写入文案、时长、可选商品图）→ 自动 AI 编排分镜 → 提交高清渲染。
+ */
+export async function orchestrateSimpleDigitalHumanGenerate<TGenResult>(
+  deps: SimpleGenerateOrchestratorDeps<TGenResult>
+): Promise<{
+  stageId: string;
+  clipId: string;
+  didCreateStage: boolean;
+  didGenerateAnchor: boolean;
+  result: TGenResult;
+}> {
+  const { personaId, template, scriptText, overrides } = deps;
+  const desiredFraming = resolvePreferredFramingForTemplate(template, overrides.framingPreset);
+
+  deps.onPhaseChange?.('stage');
+  let didCreateStage = false;
+  let stage = deps.existingStage;
+
+  if (!stage) {
+    stage = await deps.createStage({
+      personaId,
+      aspectRatio: overrides.aspectRatio,
+      resolution: overrides.resolution,
+      framingPreset: desiredFraming,
+      visualStyle: overrides.visualStyle,
+    });
+    didCreateStage = true;
+  } else {
+    const patch: {
+      aspectRatio?: VideoAspectRatio;
+      resolution?: VideoResolution;
+      visualStyle?: PersonaVisualStyle;
+    } = {};
+    if (stage.aspectRatio !== overrides.aspectRatio) {
+      patch.aspectRatio = overrides.aspectRatio;
+    }
+    if (stage.resolution !== overrides.resolution) {
+      patch.resolution = overrides.resolution;
+    }
+    if (
+      overrides.visualStyle?.presetId &&
+      overrides.visualStyle.presetId !== stage.visualStyle?.presetId
+    ) {
+      patch.visualStyle = overrides.visualStyle;
+    }
+    if (Object.keys(patch).length > 0) {
+      stage = await deps.updateStage(stage.id, patch);
+    }
+  }
+
+  // 匹配对应景别的场景；如不存在则自动补建
+  let startScene = findMatchingSceneForFraming(stage, desiredFraming);
+  if (!startScene) {
+    const meta = getDefaultSceneMetaForFraming(desiredFraming);
+    const prevIds = new Set(stage.scenes.map((s) => s.id));
+    stage = await deps.addScene(stage.id, {
+      name: meta.name,
+      description: meta.description,
+      framingPreset: desiredFraming,
+      autoCreateDefaultIdleAndBridge: false,
+    });
+    startScene =
+      stage.scenes.find((s) => !prevIds.has(s.id)) ||
+      findMatchingSceneForFraming(stage, desiredFraming) ||
+      stage.scenes[stage.scenes.length - 1] ||
+      stage.scenes[0]!;
+  }
+
+  let forceAnchorRegen = false;
+  if (overrides.customBgDataUrl) {
+    stage = await deps.uploadSceneBackground(stage.id, startScene.id, overrides.customBgDataUrl);
+    startScene = stage.scenes.find((s) => s.id === startScene!.id) || startScene;
+    forceAnchorRegen = true;
+  }
+
+  let didGenerateAnchor = false;
+  if (needsSceneAnchorGeneration(startScene, forceAnchorRegen)) {
+    deps.onPhaseChange?.('anchor');
+    stage = await deps.generateSceneAnchor(stage.id, startScene.id);
+    startScene = stage.scenes.find((s) => s.id === startScene!.id) || startScene;
+    didGenerateAnchor = true;
+  }
+
+  // 若选中的是跨景别/跨场景转场模板，自动补齐目标场景与定妆照
+  let targetSceneId: string | undefined;
+  if (template.kind === 'scene_transition') {
+    const altFraming: StageFramingPreset =
+      template.recommendedFramings.find((f) => f !== desiredFraming) ||
+      (desiredFraming === 'standing-full' ? 'desk-half' : 'standing-full');
+    let endScene =
+      stage.scenes.find(
+        (s) => s.id !== startScene!.id && (s.framingPreset || 'desk-half') === altFraming
+      ) || stage.scenes.find((s) => s.id !== startScene!.id);
+
+    if (!endScene) {
+      const meta = getDefaultSceneMetaForFraming(altFraming);
+      const prevIds = new Set(stage.scenes.map((s) => s.id));
+      stage = await deps.addScene(stage.id, {
+        name: meta.name,
+        description: meta.description,
+        framingPreset: altFraming,
+        autoCreateDefaultIdleAndBridge: false,
+      });
+      endScene = stage.scenes.find((s) => !prevIds.has(s.id)) || stage.scenes[stage.scenes.length - 1];
+    }
+
+    if (endScene) {
+      targetSceneId = endScene.id;
+      if (needsSceneAnchorGeneration(endScene, false)) {
+        deps.onPhaseChange?.('anchor');
+        stage = await deps.generateSceneAnchor(stage.id, endScene.id);
+        didGenerateAnchor = true;
+      }
+    }
+  }
+
+  deps.onPhaseChange?.('planning');
+  const trimmedScript = scriptText.trim();
+  const effectiveDuration = overrides.durationSec ?? template.durationSec;
+
+  const added = await deps.addClipFromTemplate(stage.id, {
+    templateId: template.id,
+    sceneId: startScene.id,
+    targetSceneId,
+    customSpeechScript: template.kind === 'idle_loop' ? undefined : trimmedScript,
+    customSynopsis:
+      template.kind === 'idle_loop' && trimmedScript
+        ? `${template.synopsis} 补充要求：${trimmedScript}`
+        : undefined,
+    durationSec: effectiveDuration,
+  });
+  stage = added.stage;
+  const clipId = added.clipId;
+
+  if (deps.updateClipResolution && overrides.resolution) {
+    const createdClip = stage.clips.find((c) => c.id === clipId);
+    if (createdClip && createdClip.resolution !== overrides.resolution) {
+      stage = await deps.updateClipResolution(stage.id, clipId, overrides.resolution);
+    }
+  }
+
+  if (overrides.productImageDataUrl) {
+    stage = await deps.uploadClipProduct(stage.id, clipId, overrides.productImageDataUrl);
+  }
+
+  stage = await deps.planClip(stage.id, clipId);
+
+  deps.onPhaseChange?.('generating');
+  const result = await deps.generateClip(stage.id, clipId);
+
+  return {
+    stageId: stage.id,
+    clipId,
+    didCreateStage,
+    didGenerateAnchor,
+    result,
+  };
 }

@@ -23,6 +23,7 @@ import { StageWizardStepper } from './StageWizardStepper.js';
 import { StageStepAnchorSetup } from './StageStepAnchorSetup.js';
 import { StageStepActions } from './StageStepActions.js';
 import { StageAdvancedDrawer } from './StageAdvancedDrawer.js';
+import { StageSimpleGenerator } from './StageSimpleGenerator.js';
 import { IconClose, IconFilm, IconPlay, IconPlus, IconSettings } from './Icons.js';
 import {
   FRAMING_PRESET_OPTIONS,
@@ -79,6 +80,9 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
     () => stages.find((s) => s.id === activeStageId) || stages[0] || null,
     [stages, activeStageId]
   );
+
+  // 默认极简模式（选人物 + 选模板 + 文案生成），全部复杂功能收拢在「高级选项」按钮内可切入完整专业主播台
+  const [viewMode, setViewMode] = useState<'simple' | 'pro'>('simple');
 
   // 顶部 1 → 2 → 3 向导步骤状态（含智能默认着陆）
   const [wizardStep, setWizardStep] = useState<StageWizardStep>(() =>
@@ -341,9 +345,9 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
     return map;
   }, [shortcutClips]);
 
-  // 第 3 步导播快捷键（1~9 触发前 9 个就绪动作，Space 暂停/继续）
+  // 第 3 步导播快捷键（仅在专业模式第 3 步生效：1~9 触发前 9 个就绪动作，Space 暂停/继续）
   useEffect(() => {
-    if (wizardStep !== 3 || !activeStage || createModalOpen) return;
+    if (viewMode !== 'pro' || wizardStep !== 3 || !activeStage || createModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isEditableElement(e.target) || isEditableElement(document.activeElement)) return;
@@ -368,7 +372,30 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [wizardStep, activeStage, createModalOpen, shortcutClips, handleTriggerAction, onNotify]);
+  }, [viewMode, wizardStep, activeStage, createModalOpen, shortcutClips, handleTriggerAction, onNotify]);
+
+  if (viewMode === 'simple') {
+    return (
+      <main className="vwb-shell avs-shell">
+        <StageSimpleGenerator
+          stages={stages}
+          activeStage={activeStage}
+          personas={personas}
+          templates={stageTemplates}
+          visualStyles={visualStyles}
+          creditCosts={creditCosts}
+          theme={theme}
+          onToggleTheme={onToggleTheme}
+          onSelectStage={onSelectStage}
+          onStageUpserted={onStageUpserted}
+          onAccountUpdated={onAccountUpdated}
+          onOpenMemberCenter={onOpenMemberCenter}
+          onEnterProMode={() => setViewMode('pro')}
+          onNotify={onNotify}
+        />
+      </main>
+    );
+  }
 
   return (
     <main className="vwb-shell avs-shell">
@@ -388,6 +415,7 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
         }}
         onOpenCreateModal={() => openCreateModal('create')}
         onOpenAdvancedDrawer={() => setAdvancedDrawerOpen(true)}
+        onBackToSimple={() => setViewMode('simple')}
         onToggleTheme={onToggleTheme}
       />
 
