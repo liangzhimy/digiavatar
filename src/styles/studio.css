@@ -6265,3 +6265,1028 @@ button {
   color: #8c6326;
   font-size: 10px;
 }
+
+
+/* ============================================================================
+   数字主播台 · 向导化极简交互重构（1 → 2 → 3 Stepper / Step 1-3 / Drawer / Modal）
+   ============================================================================ */
+.avs-wizard-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: nowrap !important;
+  gap: 10px;
+  padding: 10px 18px !important;
+  min-height: 58px;
+}
+
+.avs-stepper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+}
+
+.avs-step-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface-soft);
+  color: var(--ink-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 0.16s var(--ease-silk);
+}
+
+.avs-step-node:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+}
+
+.avs-step-node.active {
+  background: var(--bg-surface);
+  border-color: var(--ink-primary);
+  color: var(--ink-primary);
+  box-shadow: var(--shadow-pill);
+}
+
+.avs-step-node.done:not(.active) {
+  border-color: rgba(30, 122, 76, 0.28);
+  background: var(--sage-soft);
+}
+
+.avs-step-node.disabled,
+.avs-step-node:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.avs-step-circle {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+  background: var(--bg-well);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border-hairline);
+}
+
+.avs-step-node.active .avs-step-circle {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
+  border-color: var(--btn-primary-bg);
+}
+
+.avs-step-node.done:not(.active) .avs-step-circle {
+  background: var(--sage);
+  color: #ffffff;
+  border-color: var(--sage);
+}
+
+.avs-step-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.2;
+  min-width: 0;
+}
+
+.avs-step-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  white-space: nowrap;
+}
+
+.avs-step-sub {
+  font-size: 10.5px;
+  color: var(--ink-secondary);
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.avs-step-arrow {
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.avs-wizard-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  flex-wrap: nowrap !important;
+}
+
+.avs-wizard-actions .avs-stage-switcher {
+  max-width: 138px;
+  height: 32px;
+  font-size: 12px;
+  padding: 0 8px;
+}
+
+.avs-topbar-create-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid var(--btn-primary-bg);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+.avs-topbar-create-btn:hover {
+  background: var(--btn-primary-hover);
+}
+
+.avs-topbar-adv-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.avs-topbar-adv-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-surface-soft);
+}
+
+.avs-topbar-util-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+/* ==================== 向导内容区 & 底部固定引导条 ==================== */
+.avs-wizard-step-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.avs-wizard-scroll-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.avs-wizard-footer {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border-hairline);
+  background: var(--bg-glass-strong);
+  backdrop-filter: blur(12px);
+}
+
+.avs-wizard-footer-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.avs-wizard-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.avs-wizard-footer-hint {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.avs-wizard-next-btn {
+  padding: 9px 18px !important;
+  font-size: 13px !important;
+  font-weight: 700 !important;
+  border-radius: 12px !important;
+  white-space: nowrap;
+}
+
+.avs-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.avs-status-dot.ok,
+.avs-status-dot.ready {
+  background: var(--sage);
+}
+
+.avs-status-dot.busy {
+  background: var(--amber);
+}
+
+/* ==================== 第 1 步：主播身份卡 & 精简场景定妆卡 ==================== */
+.avs-identity-card {
+  gap: 12px;
+}
+
+.avs-identity-main {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.avs-identity-avatar {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--bg-well);
+  border: 1px solid var(--border-hairline);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 18px;
+  flex-shrink: 0;
+}
+
+.avs-identity-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.avs-identity-info {
+  flex: 1;
+  min-width: 220px;
+}
+
+.avs-identity-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.avs-identity-title-row h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.avs-identity-persona-pill {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--champagne-card-bg);
+  border: 1px solid var(--champagne-border);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.avs-identity-cta-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.avs-identity-specs {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.avs-spec-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 10px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-hairline);
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.avs-spec-chip select {
+  border: none;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+}
+
+.avs-spec-style-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.avs-spec-label {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.avs-new-scene-bar {
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-hairline);
+}
+
+.avs-new-scene-bar select {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 12.5px;
+}
+
+.avs-wizard-scenes-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(430px, 1fr));
+  gap: 14px;
+}
+
+.avs-wizard-scene-card {
+  display: flex;
+  gap: 14px;
+  padding: 14px;
+  border-radius: 16px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface-soft);
+  transition: border-color 0.16s ease;
+}
+
+.avs-wizard-scene-card:hover {
+  border-color: var(--border-strong);
+}
+
+.avs-wizard-scene-visual {
+  position: relative;
+  width: 112px;
+  min-height: 152px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--bg-well);
+  border: 1px solid var(--border-hairline);
+  flex-shrink: 0;
+}
+
+.avs-wizard-scene-visual img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.avs-scene-ready-pill {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(22, 128, 72, 0.88);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.avs-wizard-scene-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.avs-wizard-scene-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.avs-wizard-scene-name-wrap {
+  min-width: 0;
+  flex: 1;
+}
+
+.avs-wizard-scene-name-wrap strong {
+  display: block;
+  font-size: 14.5px;
+  color: var(--ink-primary);
+}
+
+.avs-framing-select {
+  padding: 5px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.avs-bg-optional-row {
+  display: flex;
+  align-items: center;
+}
+
+.avs-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.avs-link-btn:hover {
+  color: var(--ink-primary);
+  text-decoration: underline;
+}
+
+.avs-wizard-scene-actions {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.avs-scene-main-btn {
+  padding: 7px 14px !important;
+  font-size: 12.5px !important;
+  border-radius: 10px !important;
+}
+
+.avs-scene-more-box {
+  margin-top: 4px;
+  padding: 10px;
+  border-radius: 11px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.avs-scene-more-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ==================== 第 2 步：极简动作配置 & 一键生成 ==================== */
+.avs-step2-summary-bar {
+  flex-direction: row !important;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 16px !important;
+}
+
+.avs-step2-summary-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.avs-step2-progress-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--sage-soft);
+  color: var(--sage);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.avs-compact-cta {
+  padding: 6px 12px !important;
+  font-size: 12px !important;
+  border-radius: 9px !important;
+}
+
+.avs-custom-clip-bar .avs-inline-form select {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface-soft);
+  color: var(--ink-primary);
+  font-size: 12.5px;
+}
+
+.avs-step2-split {
+  grid-template-columns: 290px 1fr !important;
+}
+
+.avs-step2-clip-list {
+  max-height: 540px;
+}
+
+.avs-editor-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.avs-editor-title-group h3 {
+  margin: 0;
+}
+
+.avs-step2-core-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.avs-step2-core-row select {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface-soft);
+  color: var(--ink-primary);
+  font-size: 12.5px;
+}
+
+.avs-step2-product-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-hairline);
+}
+
+.avs-step2-product-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.avs-product-preview-bar.compact {
+  margin: 0;
+  padding: 4px 8px;
+}
+
+.avs-step2-primary-action {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.avs-oneclick-generate-btn {
+  padding: 10px 22px !important;
+  font-size: 13.5px !important;
+  font-weight: 700 !important;
+  border-radius: 12px !important;
+}
+
+.avs-oneclick-hint {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.avs-advanced-accordion {
+  border-top: 1px solid var(--border-hairline);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.avs-advanced-accordion-trigger {
+  align-self: flex-start;
+  border: none;
+  background: transparent;
+  padding: 4px 2px;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.avs-advanced-accordion-trigger:hover {
+  color: var(--ink-primary);
+}
+
+.avs-advanced-accordion-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-hairline);
+}
+
+.avs-step2-adv-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ==================== 第 3 步：纯净开播与导成片 ==================== */
+.avs-step3-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.avs-step3-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-hairline);
+}
+
+.avs-step3-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.avs-step3-seg-btn.active {
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  box-shadow: var(--shadow-pill);
+}
+
+.avs-step3-empty-tip {
+  flex-direction: row !important;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  background: var(--champagne-card-bg) !important;
+  border-color: var(--champagne-border) !important;
+}
+
+.avs-step3-export-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.avs-step3-seq-pool {
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+/* ==================== 弹窗（新建/克隆主播 & 动作模板库） ==================== */
+.avs-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(16, 14, 12, 0.52);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.avs-modal-card {
+  width: 100%;
+  max-width: 680px;
+  max-height: 86vh;
+  overflow-y: auto;
+  border-radius: 20px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.avs-template-modal {
+  max-width: 760px;
+}
+
+.avs-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.avs-modal-head h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-primary);
+}
+
+.avs-create-mode-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-hairline);
+  align-self: flex-start;
+}
+
+.avs-create-specs-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.avs-create-specs-row select,
+.avs-create-modal select {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface-soft);
+  color: var(--ink-primary);
+  font-size: 12.5px;
+}
+
+.avs-modal-persona-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 10px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.avs-modal-persona-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px;
+  border-radius: 12px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface-soft);
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.14s ease;
+}
+
+.avs-modal-persona-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-surface);
+}
+
+.avs-modal-persona-card.selected {
+  border-color: var(--ink-primary);
+  background: var(--champagne-card-bg);
+  box-shadow: var(--shadow-pill);
+}
+
+.avs-modal-persona-thumb {
+  width: 40px;
+  height: 50px;
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--bg-well);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+}
+
+.avs-modal-persona-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.avs-modal-persona-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.avs-modal-persona-info strong {
+  font-size: 13px;
+  color: var(--ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.avs-modal-persona-info span {
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+.avs-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.avs-tpl-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 9px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.avs-tpl-modal-grid .avs-tpl-item {
+  background: var(--bg-surface-soft);
+  border-color: var(--border-hairline);
+}
+
+/* ==================== 右侧「⚙ 高级设置」侧边抽屉 ==================== */
+.avs-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  background: rgba(16, 14, 12, 0.45);
+  backdrop-filter: blur(3px);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.avs-drawer-panel {
+  width: min(640px, 92vw);
+  height: 100%;
+  background: var(--bg-main-panel);
+  border-left: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.avs-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+}
+
+.avs-drawer-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink-primary);
+}
+
+.avs-drawer-title h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.avs-drawer-title span {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+.avs-drawer-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-surface-soft);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.avs-drawer-tab {
+  padding: 6px 11px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.avs-drawer-tab.active {
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  border-color: var(--border-hairline);
+  box-shadow: var(--shadow-pill);
+}
+
+.avs-drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+@media (max-width: 1180px) {
+  .avs-step-sub {
+    display: none;
+  }
+  .avs-wizard-scenes-grid {
+    grid-template-columns: 1fr;
+  }
+  .avs-step2-split {
+    grid-template-columns: 1fr !important;
+  }
+}
