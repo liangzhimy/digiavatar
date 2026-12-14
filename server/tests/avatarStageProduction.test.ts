@@ -22,7 +22,10 @@ import {
 } from '../store.js';
 import { resolveActiveVideoSkillId } from '../agents/videoDirectorAgent.js';
 import {
+  addAvatarStageClip,
   createAvatarStage,
+  getAvatarStageById,
+  recoverOrphanAvatarStageJobs,
   updateAvatarStageScene,
 } from '../video/avatarStageService.js';
 import {
@@ -32,10 +35,13 @@ import {
 import { resolveLocalMediaFilePath } from '../video/mediaPipeline.js';
 import {
   cancelStageBatch,
+  cancelStageBatchItem,
+  clampStageBatchConcurrency,
   estimateStageBatchGeneration,
   getStageBatchStatus,
   scanAndCleanOrphanStageMedia,
   startStageBatchGeneration,
+  updateStageBatchConcurrency,
   uploadAvatarStageVoiceSample,
 } from '../video/stageBatchQueue.js';
 import {
@@ -645,5 +651,267 @@ test('参考音色样本上传校验落盘与孤儿媒体垃圾回收（dryRun �
     assert.equal(fs.existsSync(path.join(isolatedMediaDir, nonStageFile)), true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('并发队列升级：3~5 并行限流、运行中动态追加去重、单条取消排队、在线提速并发与孤儿 queued 恢复', async () => {
+  assert.equal(clampStageBatchConcurrency(undefined), 3);
+  assert.equal(clampStageBatchConcurrency(0), 1);
+  assert.equal(clampStageBatchConcurrency(4), 4);
+  assert.equal(clampStageBatchConcurrency(5), 5);
+  assert.equal(clampStageBatchConcurrency(9), 5);
+
+  const { dir, storePath, personaId } = createTempStageEnv();
+  const billing = new BillingService(path.join(dir, 'billing.json'));
+  const createdMediaFiles: string[] = [];
+
+  try {
+    const reg = billing.registerOrLogin({
+      username: `queue_u_${Date.now()}`,
+      password: 'password123',
+      mode: 'register',
+      agreedCopyright: true,
+    });
+    assert.equal(reg.ok, true);
+    if (!reg.ok) return;
+    billing.refundCredit(reg.user.id, 500, '并发队列测试发券');
+
+    await fs.promises.mkdir(MEDIA_DIR, { recursive: true });
+    const anchorName = `stage-test-q-anchor-${Date.now()}.png`;
+    const anchorPath = path.join(MEDIA_DIR, anchorName);
+    createdMediaFiles.push(anchorPath);
+    await sharp({
+      create: { width: 240, height: 320, channels: 3, background: { r: 205, g: 180, b: 160 } },
+    })
+      .png()
+      .toFile(anchorPath);
+
+    const mockVidName = `stage-test-q-src-${Date.now()}.mp4`;
+    const mockVidPath = path.join(MEDIA_DIR, mockVidName);
+    createdMediaFiles.push(mockVidPath);
+    const ffmpeg = await resolveFfmpegBin();
+    await execFileAsync(ffmpeg, [
+      '-y',
+      '-loop',
+      '1',
+      '-t',
+      '1.0',
+      '-i',
+      anchorPath,
+      '-f',
+      'lavfi',
+      '-t',
+      '1.0',
+      '-i',
+      'anullsrc=channel_layout=stereo:sample_rate=44100',
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      mockVidPath,
+    ]);
+
+    let stage = createAvatarStage({ personaId, resolution: '480p' }, storePath);
+    const mainSceneId = stage.scenes[0]!.id;
+    stage = updateAvatarStageScene(
+      stage.id,
+      mainSceneId,
+      { anchorImageUrl: `/media/${anchorName}` },
+      storePath
+    )!;
+
+    // 准备 7 条主场景 5s 片段用于高并发测试
+    const testClipIds: string[] = [];
+    for (let i = 1; i <= 7; i++) {
+      stage = addAvatarStageClip(
+        stage.id,
+        {
+          kind: 'action_clip',
+          title: `队列压测动作 #${i}`,
+          commandKey: `q_act_${i}`,
+          commandLabel: `动作#${i}`,
+          sceneId: mainSceneId,
+          durationSec: 5,
+          resolution: '480p',
+          synopsis: `自然测试动作 #${i}`,
+        },
+        storePath
+      )!;
+      testClipIds.push(stage.clips[stage.clips.length - 1]!.id);
+    }
+
+    const settings = getEffectiveSettings();
+    const skillId = resolveActiveVideoSkillId(settings);
+    const sig = computeSkillAndOverlayContentSignature(skillId, {
+      stage: 'video',
+      scopes: ['generation', 'avatar-stage'],
+      stylePresetId: stage.visualStyle?.presetId,
+    });
+
+    mutateStore((s) => {
+      const st = s.avatarStages?.find((x) => x.id === stage.id);
+      if (!st) return;
+      for (const c of st.clips) {
+        c.enginePrompt = `【并发测试】${c.commandLabel}`;
+        c.enginePromptHashSignature = sig;
+        c.skillIdUsed = skillId;
+        c.autoPolishEdges = false;
+      }
+    }, storePath);
+
+    // 门控渲染器：精确控制每个并发槽位何时释放，以验证 3 并发上限 + 动态追加 + 单条取消 + 在线调大到 5 并发
+    let activeNow = 0;
+    let peakActive = 0;
+    const resolvers: Array<() => void> = [];
+    const startedPrompts: string[] = [];
+
+    const controlledRenderer = {
+      render: async (req: {
+        prompt: string;
+        resolution: '480p' | '720p' | '1080p';
+        durationSec: number;
+      }) => {
+        activeNow += 1;
+        peakActive = Math.max(peakActive, activeNow);
+        startedPrompts.push(req.prompt);
+        await new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+        });
+        activeNow -= 1;
+        return {
+          videoUrl: `/media/${mockVidName}`,
+          providerUsed: 'volcengine-seedance' as const,
+          modelUsed: 'dreamina-seedance-2-5-260628',
+          resolutionUsed: req.resolution,
+          durationSecUsed: req.durationSec,
+        };
+      },
+    };
+
+    const waitTicks = () => new Promise((r) => setTimeout(r, 40));
+
+    // 1) 提交前 5 条，concurrency=3：应立即并行启动 3 条，其余 2 条为 queued/pending
+    const first = await startStageBatchGeneration({
+      stageId: stage.id,
+      userId: reg.user.id,
+      clipIds: testClipIds.slice(0, 5),
+      concurrency: 3,
+      settings,
+      customStorePath: storePath,
+      billing,
+      renderer: controlledRenderer,
+      awaitCompletion: false,
+    });
+    await waitTicks();
+
+    assert.equal(first.appendedCount, 5);
+    assert.equal(activeNow, 3, 'concurrency=3 时应精确并行启动 3 个任务');
+    assert.equal(peakActive, 3);
+
+    const midStage = getAvatarStageById(stage.id, storePath)!;
+    assert.equal(
+      midStage.clips.find((c) => c.id === testClipIds[3])?.generationStatus,
+      'queued',
+      '第 4 条超出并发槽位的片段应标记为 queued'
+    );
+    assert.equal(
+      midStage.clips.find((c) => c.id === testClipIds[4])?.generationStatus,
+      'queued',
+      '第 5 条超出并发槽位的片段应标记为 queued'
+    );
+
+    // 2) 运行中追加：包含 1 条重复（已在排队中）+ 2 条新片段（#6、#7），应自动去重并追加 2 条
+    const appended = await startStageBatchGeneration({
+      stageId: stage.id,
+      userId: reg.user.id,
+      clipIds: [testClipIds[3]!, testClipIds[5]!, testClipIds[6]!],
+      concurrency: 3,
+      append: true,
+      settings,
+      customStorePath: storePath,
+      billing,
+      renderer: controlledRenderer,
+      awaitCompletion: false,
+    });
+    assert.equal(appended.skippedCount, 1, '已在队列中的片段应自动去重跳过');
+    assert.equal(appended.appendedCount, 2, '新增的 2 条片段应成功追加至队尾');
+    assert.equal(appended.batch.total, 7);
+    assert.equal(activeNow, 3, '并发上限仍为 3，不会超发');
+
+    // 3) 单条取消仍在排队的第 7 条（testClipIds[6]），并验证正在运行中的第 1 条不可单条取消
+    assert.throws(
+      () => cancelStageBatchItem(stage.id, testClipIds[0]!),
+      /已开始渲染/
+    );
+    const afterSingleCancel = cancelStageBatchItem(stage.id, testClipIds[6]!);
+    assert.equal(
+      afterSingleCancel?.items.find((i) => i.clipId === testClipIds[6])?.status,
+      'cancelled'
+    );
+    assert.equal(
+      getAvatarStageById(stage.id, storePath)?.clips.find((c) => c.id === testClipIds[6])
+        ?.generationStatus,
+      'idle',
+      '取消排队后片段状态应恢复为 idle'
+    );
+
+    // 4) 运行中将并发度从 3 动态提升到 5：应立刻唤醒 2 条排队任务，实时并发达到 5！
+    const scaled = updateStageBatchConcurrency(stage.id, 5);
+    assert.equal(scaled?.concurrency, 5);
+    await waitTicks();
+    assert.equal(activeNow, 5, '并发度调至 5 后应立刻补启 2 条排队任务达到 5 并发');
+    assert.equal(peakActive, 5);
+
+    // 放行所有任务直到全部结束（含真实 ffmpeg 无缝检测与首帧抽取收尾）
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      while (resolvers.length > 0) {
+        resolvers.shift()!();
+      }
+      const st = getStageBatchStatus(stage.id);
+      if (st && st.status !== 'running' && st.status !== 'queued') break;
+      await waitTicks();
+    }
+
+    const finalBatch = getStageBatchStatus(stage.id);
+    assert.equal(finalBatch?.status, 'completed');
+    assert.equal(finalBatch?.completed, 6, '除被单条取消的第 7 条外，其余 6 条应全部完成');
+    assert.equal(finalBatch?.cancelled, 1);
+    assert.equal(finalBatch?.failed, 0);
+    assert.equal(startedPrompts.length, 6, '被取消的第 7 条绝不应触发渲染与扣费');
+
+    // 收集生成的封面图清理
+    const finalStage = getAvatarStageById(stage.id, storePath)!;
+    for (const c of finalStage.clips) {
+      const covFp = resolveLocalMediaFilePath(c.coverImageUrl);
+      if (covFp && covFp !== anchorPath && !createdMediaFiles.includes(covFp)) {
+        createdMediaFiles.push(covFp);
+      }
+    }
+
+    // 5) 模拟服务重启遗留 queued 片段，验证 recoverOrphanAvatarStageJobs 自动恢复
+    mutateStore((s) => {
+      const st = s.avatarStages?.find((x) => x.id === stage.id);
+      const target = st?.clips.find((c) => c.id === testClipIds[6]);
+      if (target) {
+        target.generationStatus = 'queued';
+        target.generationProgressStage = '遗留排队状态';
+      }
+    }, storePath);
+
+    const rec = recoverOrphanAvatarStageJobs(storePath, billing);
+    assert.equal(rec.recoveredClips, 1);
+    assert.equal(
+      getAvatarStageById(stage.id, storePath)?.clips.find((c) => c.id === testClipIds[6])
+        ?.generationStatus,
+      'idle'
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    for (const fp of createdMediaFiles) {
+      fs.rmSync(fp, { force: true });
+    }
   }
 });

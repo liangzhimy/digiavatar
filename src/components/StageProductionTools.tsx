@@ -496,11 +496,13 @@ export const StageBatchProductionPanel: React.FC<StageBatchProductionPanelProps>
   onOpenMemberCenter,
   onNotify,
 }) => {
-  const [concurrency, setConcurrency] = useState<1 | 2>(1);
+  const [concurrency, setConcurrency] = useState<number>(3);
   const [batch, setBatch] = useState<StageBatchJob | null>(null);
   const [estimate, setEstimate] = useState<StageBatchEstimate | null>(null);
   const [starting, setStarting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [cancellingItemId, setCancellingItemId] = useState<string | null>(null);
+  const [retryingItemId, setRetryingItemId] = useState<string | null>(null);
 
   const unreadyClips = useMemo(
     () =>
@@ -531,6 +533,9 @@ export const StageBatchProductionPanel: React.FC<StageBatchProductionPanelProps>
         ]);
         if (!alive) return;
         setBatch(statusRes.batch);
+        if (statusRes.batch?.concurrency) {
+          setConcurrency(statusRes.batch.concurrency);
+        }
         setEstimate(estRes.estimate);
       } catch {
         // ignore initial fetch error
@@ -561,18 +566,22 @@ export const StageBatchProductionPanel: React.FC<StageBatchProductionPanelProps>
   }, [isRunning, stage.id, onStageUpserted, onRefreshAccount]);
 
   const handleStartBatch = async () => {
-    if (starting || isRunning) return;
+    if (starting) return;
     setStarting(true);
     try {
       const res = await api.startStageBatchGenerate(stage.id, {
         concurrency,
+        append: true,
       });
       if (res.batch) setBatch(res.batch);
       setEstimate(res.estimate);
       if (res.stage) onStageUpserted(res.stage, false);
       if (res.account) onAccountUpdated(res.account);
+      const appended = res.appendedCount ?? res.estimate.clipCount;
       onNotify(
-        `已启动批量生产队列：共 ${res.estimate.clipCount} 段，预计 ${res.estimate.estimatedTotalCredits} 积分（并发 ${concurrency}）`
+        isRunning
+          ? `已向运行中的队列追加 ${appended} 段任务（当前并发 ${concurrency}）`
+          : `已启动并行渲染队列：共 ${res.estimate.clipCount} 段，预计 ${res.estimate.estimatedTotalCredits} 积分（${concurrency} 并发）`
       );
     } catch (err) {
       if (err instanceof ApiError && (err.status === 402 || err.code === 'QUOTA_EXCEEDED')) {
@@ -586,12 +595,62 @@ export const StageBatchProductionPanel: React.FC<StageBatchProductionPanelProps>
     }
   };
 
+  const handleConcurrencyChange = async (next: number) => {
+    const clamped = Math.max(1, Math.min(5, Math.floor(next)));
+    setConcurrency(clamped);
+    if (isRunning) {
+      try {
+        const res = await api.updateStageBatchConcurrency(stage.id, clamped);
+        setBatch(res.batch);
+        onNotify(`队列并发度已调整为 ${clamped} 并行`);
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : '调整并发度失败');
+      }
+    }
+  };
+
+  const handleCancelBatchItem = async (clipId: string) => {
+    if (cancellingItemId) return;
+    setCancellingItemId(clipId);
+    try {
+      const res = await api.cancelStageBatchItem(stage.id, clipId);
+      setBatch(res.batch);
+      if (res.stage) onStageUpserted(res.stage, false);
+      onNotify('已取消该条排队任务');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '取消排队任务失败');
+    } finally {
+      setCancellingItemId(null);
+    }
+  };
+
+  const handleRetryBatchItem = async (clipId: string) => {
+    if (retryingItemId) return;
+    setRetryingItemId(clipId);
+    try {
+      const res = await api.startStageBatchGenerate(stage.id, {
+        clipIds: [clipId],
+        includeReady: true,
+        concurrency,
+        append: true,
+      });
+      if (res.batch) setBatch(res.batch);
+      if (res.stage) onStageUpserted(res.stage, false);
+      onNotify('已重新加入渲染队列');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '重试入队失败');
+    } finally {
+      setRetryingItemId(null);
+    }
+  };
+
   const handleCancelBatch = async () => {
     if (cancelling) return;
     setCancelling(true);
     try {
       const res = await api.cancelStageBatch(stage.id);
       setBatch(res.batch);
+      if (res.stage) onStageUpserted(res.stage, false);
       onNotify('已中止批量队列中尚未开始的剩余片段');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '中止批量任务失败');
@@ -616,37 +675,40 @@ export const StageBatchProductionPanel: React.FC<StageBatchProductionPanelProps>
           <select
             className="avs-prod-compact-select"
             value={concurrency}
-            disabled={isRunning}
-            onChange={(e) => setConcurrency(Number(e.target.value) === 2 ? 2 : 1)}
-            title="限制并发度以避免触发视频 API 限流"
+            onChange={(e) => void handleConcurrencyChange(Number(e.target.value))}
+            title="设置同时并行渲染的视频数量（推荐 3~5 并发，运行中可实时调整）"
           >
-            <option value={1}>稳健串行（并发 1）</option>
-            <option value={2}>加速双轨（并发 2）</option>
+            <option value={3}>并行 3 轨（推荐）</option>
+            <option value={4}>并行 4 轨（高速）</option>
+            <option value={5}>并行 5 轨（极速）</option>
+            <option value={2}>并行 2 轨</option>
+            <option value={1}>串行 1 轨</option>
           </select>
-          {isRunning ? (
+          {unreadyClips.length > 0 && (
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={starting}
+              onClick={() => void handleStartBatch()}
+            >
+              <IconSparkles size={13} />
+              {starting
+                ? '正在加入队列…'
+                : isRunning
+                  ? `追加 ${unreadyClips.length} 段未就绪进队`
+                  : `批量生成 ${unreadyClips.length} 段未就绪（预估 ${
+                      estimate?.estimatedTotalCredits ?? localTotalCredits
+                    } 积分）`}
+            </button>
+          )}
+          {isRunning && (
             <button
               type="button"
               className="avs-tiny-btn danger"
               disabled={cancelling}
               onClick={() => void handleCancelBatch()}
             >
-              {cancelling ? '中止中…' : '⏹ 中止剩余任务'}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={starting || unreadyClips.length === 0}
-              onClick={() => void handleStartBatch()}
-            >
-              <IconSparkles size={13} />
-              {starting
-                ? '正在提交队列…'
-                : unreadyClips.length === 0
-                  ? '全部片段已就绪'
-                  : `批量生成 ${unreadyClips.length} 段未就绪（预估 ${
-                      estimate?.estimatedTotalCredits ?? localTotalCredits
-                    } 积分）`}
+              {cancelling ? '中止中…' : '⏹ 中止排队任务'}
             </button>
           )}
         </div>
@@ -701,8 +763,28 @@ export const StageBatchProductionPanel: React.FC<StageBatchProductionPanelProps>
                         ? `✕ 失败：${item.error || '异常'}`
                         : item.status === 'cancelled'
                           ? '已取消'
-                          : '排队中'}
+                          : '🕒 排队中'}
                 </span>
+                {item.status === 'pending' && (
+                  <button
+                    type="button"
+                    className="avs-tiny-btn"
+                    disabled={cancellingItemId === item.clipId}
+                    onClick={() => void handleCancelBatchItem(item.clipId)}
+                  >
+                    取消
+                  </button>
+                )}
+                {(item.status === 'failed' || item.status === 'cancelled') && (
+                  <button
+                    type="button"
+                    className="avs-tiny-btn"
+                    disabled={retryingItemId === item.clipId}
+                    onClick={() => void handleRetryBatchItem(item.clipId)}
+                  >
+                    重试
+                  </button>
+                )}
               </div>
             ))}
           </div>

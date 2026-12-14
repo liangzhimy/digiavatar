@@ -10,8 +10,10 @@ import {
   countActiveSimpleOverrides,
   findMatchingSceneForFraming,
   findMatchingStageForPersona,
+  findReadyTemplateCommandKeys,
   needsSceneAnchorGeneration,
   orchestrateOneClickClipGenerate,
+  orchestrateSimpleBatchTemplatesGenerate,
   orchestrateSimpleDigitalHumanGenerate,
   resolveDefaultWizardStep,
   resolvePreferredFramingForTemplate,
@@ -459,4 +461,196 @@ test('极简数字人生成编排：已有对应景别定妆照时跳过定妆�
     'plan',
     'generate',
   ]);
+});
+
+test('一键生成全部模板编排：同景别定妆照自动去重、仅商品模板挂载商品图并一次性推入 3~5 并发队列', async () => {
+  const calls: string[] = [];
+  const now = new Date().toISOString();
+
+  const templates: StageActionTemplatePublic[] = [
+    makeTemplateFixture({
+      id: 'tpl-talk-15s',
+      commandKey: 'ecommerce_pitch_15s',
+      commandLabel: '15秒带货口播',
+      kind: 'talking_script',
+      durationSec: 15,
+      recommendedFramings: ['desk-half'],
+      supportsProductImage: true,
+    }),
+    makeTemplateFixture({
+      id: 'tpl-heart',
+      commandKey: 'heart_gesture',
+      commandLabel: '比小心心',
+      kind: 'action_clip',
+      durationSec: 7,
+      recommendedFramings: ['desk-half'],
+      supportsProductImage: false,
+    }),
+    makeTemplateFixture({
+      id: 'tpl-full-turn',
+      commandKey: 'fullbody_turn',
+      commandLabel: '全身转身展示',
+      kind: 'action_clip',
+      durationSec: 8,
+      recommendedFramings: ['standing-full'],
+      supportsProductImage: false,
+    }),
+    makeTemplateFixture({
+      id: 'tpl-trans-standup',
+      commandKey: 'to_fullbody',
+      commandLabel: '起身看全身',
+      kind: 'scene_transition',
+      durationSec: 7,
+      recommendedFramings: ['desk-half', 'standing-full'],
+      supportsProductImage: false,
+    }),
+  ];
+
+  let stageState: AvatarStageEntity = {
+    ...makeStageFixture({ hasAnchor: true, hasVideo: false }),
+    id: 'stage-all-1',
+    scenes: [
+      {
+        id: 'scn-desk',
+        name: '精致带货直播间',
+        description: '半身直播间',
+        framingPreset: 'desk-half',
+        anchorImageUrl: '/media/face.png',
+        anchorSource: 'persona_face',
+        anchorStatus: 'ready',
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+  };
+
+  let clipCounter = 0;
+  let enqueuedPayload: { stageId: string; clipIds: string[]; concurrency: number } | null = null;
+
+  const out = await orchestrateSimpleBatchTemplatesGenerate({
+    personaId: 'persona-1',
+    templates,
+    overrides: {
+      ...DEFAULT_SIMPLE_OVERRIDES,
+      resolution: '720p',
+      productImageDataUrl: 'data:image/png;base64,PROD',
+    },
+    existingStage: null,
+    concurrency: 4,
+    createStage: async (payload) => {
+      calls.push(`createStage:${payload.framingPreset}:${payload.resolution}`);
+      stageState = { ...stageState, resolution: payload.resolution };
+      return stageState;
+    },
+    updateStage: async () => {
+      calls.push('updateStage');
+      return stageState;
+    },
+    addScene: async (_sid, payload) => {
+      calls.push(`addScene:${payload.framingPreset}`);
+      stageState = {
+        ...stageState,
+        scenes: [
+          ...stageState.scenes,
+          {
+            id: `scn-${payload.framingPreset}`,
+            name: payload.name,
+            description: payload.description,
+            framingPreset: payload.framingPreset,
+            anchorImageUrl: undefined,
+            anchorStatus: 'idle',
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+      };
+      return stageState;
+    },
+    uploadSceneBackground: async () => {
+      calls.push('uploadBg');
+      return stageState;
+    },
+    generateSceneAnchor: async (_sid, sceneId) => {
+      calls.push(`generateAnchor:${sceneId}`);
+      stageState = {
+        ...stageState,
+        scenes: stageState.scenes.map((sc) =>
+          sc.id === sceneId
+            ? { ...sc, anchorImageUrl: `/media/anchor-${sceneId}.png`, anchorSource: 'generated' }
+            : sc
+        ),
+      };
+      return stageState;
+    },
+    addClipFromTemplate: async (_sid, payload) => {
+      clipCounter += 1;
+      const cid = `clip-batch-${clipCounter}`;
+      calls.push(
+        `addClip:${payload.templateId}:${payload.sceneId}${payload.targetSceneId ? `->${payload.targetSceneId}` : ''}`
+      );
+      return { stage: stageState, clipId: cid };
+    },
+    uploadClipProduct: async (_sid, cid) => {
+      calls.push(`uploadProduct:${cid}`);
+      return stageState;
+    },
+    enqueueClips: async (stageId, clipIds, concurrency) => {
+      enqueuedPayload = { stageId, clipIds, concurrency };
+      calls.push(`enqueue:${clipIds.length}:c${concurrency}`);
+      return { ok: true };
+    },
+  });
+
+  assert.equal(out.didCreateStage, true);
+  assert.equal(out.generatedAnchorCount, 2, '4 个模板覆盖 2 种景别，场景定妆照应去重仅生成 2 次');
+  assert.equal(out.clipIds.length, 4);
+  assert.deepEqual(enqueuedPayload, {
+    stageId: 'stage-all-1',
+    clipIds: ['clip-batch-1', 'clip-batch-2', 'clip-batch-3', 'clip-batch-4'],
+    concurrency: 4,
+  });
+  assert.deepEqual(calls, [
+    'createStage:desk-half:720p',
+    'addScene:standing-full',
+    'generateAnchor:scn-desk',
+    'generateAnchor:scn-standing-full',
+    'addClip:tpl-talk-15s:scn-desk',
+    'uploadProduct:clip-batch-1',
+    'addClip:tpl-heart:scn-desk',
+    'addClip:tpl-full-turn:scn-standing-full',
+    'addClip:tpl-trans-standup:scn-desk->scn-standing-full',
+    'enqueue:4:c4',
+  ]);
+
+  // 验证已有成片模板识别
+  const stageWithReady = makeStageFixture({ hasAnchor: true, hasVideo: true });
+  const readyKeys = findReadyTemplateCommandKeys(stageWithReady);
+  assert.equal(readyKeys.has('idle'), true);
+  assert.equal(readyKeys.has('heart_gesture'), false);
+});
+
+test('极简页交互门禁：生成按钮不得因预览片 generating 锁死，且包含一键生成全部模板与队列面板', () => {
+  const simpleCode = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src/components/StageSimpleGenerator.tsx'),
+    'utf8'
+  );
+  const btnMatch = simpleCode.match(
+    /className="btn-primary avs-simple-generate-btn"[\s\S]{0,400}data-testid="simple-generate-btn"/
+  );
+  assert.ok(btnMatch, '应存在主生成按钮 simple-generate-btn');
+  assert.equal(
+    btnMatch[0].includes("generationStatus === 'generating'"),
+    false,
+    '主生成按钮的 disabled 条件不应因预览片处于 generating 而锁死'
+  );
+  assert.equal(
+    simpleCode.includes('data-testid="simple-generate-all-btn"'),
+    true,
+    '应提供一键生成全部模板入口按钮'
+  );
+  assert.equal(
+    simpleCode.includes('data-testid="simple-render-queue"'),
+    true,
+    '应提供可视化并行渲染队列面板'
+  );
 });

@@ -437,7 +437,7 @@ export interface AvatarStageClip {
   qaReview?: VisionQaReview;
   pendingJobUserId?: string;
   pendingJobCredits?: number;
-  generationStatus: 'idle' | 'planning' | 'generating' | 'ready' | 'error';
+  generationStatus: 'idle' | 'queued' | 'planning' | 'generating' | 'ready' | 'error';
   generationProgressStage?: string;
   generationError?: string;
   createdAt: string;
