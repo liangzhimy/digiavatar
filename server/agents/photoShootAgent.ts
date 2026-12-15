@@ -68,7 +68,7 @@ export interface PhotoCampaignPlanOutput {
 
 const VALID_PHOTO_RATIOS = new Set<AspectRatio>(['16:9', '3:4', '4:3', '9:16', '1:1']);
 
-function coerceAspectRatio(raw: unknown, fallback: AspectRatio = '3:4'): AspectRatio {
+function coerceAspectRatio(raw: unknown, fallback: AspectRatio = '9:16'): AspectRatio {
   return typeof raw === 'string' && VALID_PHOTO_RATIOS.has(raw as AspectRatio)
     ? (raw as AspectRatio)
     : fallback;
@@ -445,6 +445,10 @@ export function buildPhotoCampaignPlannerContext(params: {
     recentShootTitles: (params.recentShootTitles || []).slice(0, 15),
   };
 
+  const primaryPlatRatio = targetPlatform?.defaultAspectRatio || candidatePlatforms[0]?.defaultAspectRatio;
+  const defaultAspectRatio: AspectRatio =
+    primaryPlatRatio === '16:9' || primaryPlatRatio === '4:3' ? primaryPlatRatio : '9:16';
+
   return {
     instructions: sections.join('\n\n'),
     input: JSON.stringify(inputPayload, null, 2),
@@ -452,7 +456,7 @@ export function buildPhotoCampaignPlannerContext(params: {
     candidatePlatformIds: candidatePlatforms.map((c) => c.id),
     candidateSceneIds: allScenes.map((s) => s.id),
     targetPlatformName: targetPlatform?.name,
-    defaultAspectRatio: targetPlatform?.defaultAspectRatio || candidatePlatforms[0]?.defaultAspectRatio || '3:4',
+    defaultAspectRatio,
   };
 }
 

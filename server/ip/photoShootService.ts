@@ -47,7 +47,7 @@ const MAX_CONCURRENT_IMAGE_GENERATIONS = 3;
 
 export function normalizePhotoAspectRatio(
   raw: unknown,
-  fallback: AspectRatio = '3:4'
+  fallback: AspectRatio = '9:16'
 ): AspectRatio {
   return typeof raw === 'string' && VALID_RATIOS.has(raw as AspectRatio)
     ? (raw as AspectRatio)
@@ -225,7 +225,9 @@ export async function previewPhotoIdeaShots(
 
   const platform = input.platformId ? getIpPlatformCardById(input.platformId) : null;
   const fallbackRatio: AspectRatio =
-    platform?.defaultAspectRatio || scene?.recommendedRatios[0] || '3:4';
+    platform?.defaultAspectRatio === '16:9' || platform?.defaultAspectRatio === '4:3'
+      ? platform.defaultAspectRatio
+      : '9:16';
   const aspectRatio = normalizePhotoAspectRatio(input.aspectRatio, fallbackRatio);
   const shotCount = normalizePhotoBatchCount(input.shotCount, 4);
   const slots = buildPhotoShootReferenceSlots({ persona });
@@ -410,11 +412,18 @@ async function prepareShootContext(
     : existingCampaign?.platformId
       ? getIpPlatformCardById(existingCampaign.platformId)
       : null;
+  const explicitPlatformRatio = input.platformId ? platform?.defaultAspectRatio : undefined;
+  const samePlatformCampaignRatio =
+    !input.platformId ||
+    !existingCampaign?.platformId ||
+    existingCampaign.platformId === platform?.id
+      ? existingCampaign?.recommendedAspectRatio
+      : undefined;
   const fallbackRatio: AspectRatio =
-    existingCampaign?.recommendedAspectRatio ||
+    samePlatformCampaignRatio ||
+    explicitPlatformRatio ||
     platform?.defaultAspectRatio ||
-    scene?.recommendedRatios[0] ||
-    '3:4';
+    '9:16';
   const aspectRatio = normalizePhotoAspectRatio(input.aspectRatio, fallbackRatio);
 
   const requestedCount =
