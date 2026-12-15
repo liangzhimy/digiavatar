@@ -1002,3 +1002,36 @@ export function computePhotoShootContentSignature(opts: {
 
   return h.digest('hex').slice(0, 16);
 }
+
+/**
+ * 爆款图文策划内容哈希签名：绑定目标平台卡 .md + 画风 .md + ip-post 阶段 Overlays .md。
+ */
+export function computeIpPostContentSignature(opts: {
+  platformId: string;
+  stylePresetId?: string;
+  platformDir?: string;
+  overlayDir?: string;
+  styleOverlayDir?: string;
+}): string {
+  const h = crypto.createHash('sha256');
+  const platform = getIpPlatformCardById(opts.platformId, opts.platformDir);
+  h.update(`platform:${platform?.id || opts.platformId}:${platform?.contentHash || 'none'}\n`);
+
+  const style =
+    opts.stylePresetId || opts.styleOverlayDir
+      ? getVisualStyleOverlayById(opts.stylePresetId, opts.styleOverlayDir)
+      : null;
+  if (style) {
+    h.update(`style:${style.id}:${style.contentHash}\n`);
+  }
+
+  for (const ov of scanDiskOverlays({
+    stage: 'ip-post',
+    scopes: ['planning'],
+    overlayDir: opts.overlayDir,
+  })) {
+    h.update(`overlay:${ov.id}:${ov.contentHash}\n`);
+  }
+
+  return h.digest('hex').slice(0, 16);
+}

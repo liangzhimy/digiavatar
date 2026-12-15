@@ -12,6 +12,8 @@ import type {
   CharacterStandardId,
   IpPhotoShootEntity,
   IpPlatformCardPublic,
+  IpPostEntity,
+  IpPostSlide,
   IpStrategy,
   PersonaEntity,
   PersonaProfile,
@@ -151,6 +153,60 @@ export const api = {
       `/api/photo-shoots/${encodeURIComponent(shootId)}/candidates/${encodeURIComponent(candidateId)}`,
       { method: 'DELETE' }
     ),
+
+  // ==================== 爆款图文工坊 API ====================
+  listIpPosts: (personaId?: string) =>
+    requestJson<{ posts: IpPostEntity[] }>(
+      personaId
+        ? `/api/ip-posts?personaId=${encodeURIComponent(personaId)}`
+        : '/api/ip-posts'
+    ),
+
+  getIpPost: (postId: string) =>
+    requestJson<{ post: IpPostEntity }>(`/api/ip-posts/${encodeURIComponent(postId)}`),
+
+  planIpPost: (payload: {
+    personaId: string;
+    platformId?: string;
+    topic: string;
+    slideCount?: number;
+    aspectRatio?: AspectRatio;
+  }) =>
+    requestJson<{ post: IpPostEntity }>('/api/ip-posts/plan', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateIpPost: (
+    postId: string,
+    patch: {
+      title?: string;
+      body?: string;
+      hashtags?: string[];
+      spokenScript?: string;
+      starred?: boolean;
+      slides?: Array<Partial<IpPostSlide> & { id: string }>;
+    }
+  ) =>
+    requestJson<{ post: IpPostEntity }>(`/api/ip-posts/${encodeURIComponent(postId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  generateIpPostImages: (postId: string, slideIds?: string[]) =>
+    requestJson<{
+      post: IpPostEntity;
+      generatedSlideIds: string[];
+      user?: AccountProfile;
+    }>(`/api/ip-posts/${encodeURIComponent(postId)}/generate-images`, {
+      method: 'POST',
+      body: JSON.stringify({ slideIds }),
+    }),
+
+  deleteIpPost: (postId: string) =>
+    requestJson<{ ok: boolean }>(`/api/ip-posts/${encodeURIComponent(postId)}`, {
+      method: 'DELETE',
+    }),
 
   suggestIpStrategy: (
     personaId: string,

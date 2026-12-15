@@ -220,6 +220,9 @@ export function loadStore(customPath?: string): AppStoreData {
         if (!Array.isArray(parsed.photoShoots)) {
           parsed.photoShoots = [];
         }
+        if (!Array.isArray(parsed.ipPosts)) {
+          parsed.ipPosts = [];
+        }
         if (!customPath) storeCache = parsed;
         return parsed;
       }
@@ -232,6 +235,7 @@ export function loadStore(customPath?: string): AppStoreData {
     personas: createSeedPersonas(),
     videoClips: [],
     photoShoots: [],
+    ipPosts: [],
     favoriteYoliokuIds: [],
     settings: {},
     updatedAt: new Date().toISOString(),

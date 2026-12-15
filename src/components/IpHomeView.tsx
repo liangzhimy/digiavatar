@@ -50,7 +50,7 @@ export const IP_WORKSHOP_ENTRIES: IpWorkshopEntry[] = [
     mode: 'post-studio',
     title: '图文工坊',
     sub: '一个选题 → 人设口吻文案 + 同人配图 + 封面排版',
-    status: 'soon',
+    status: 'ready',
     icon: <IconSparkles size={15} />,
   },
   {
