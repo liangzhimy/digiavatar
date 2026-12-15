@@ -8,6 +8,7 @@ import type {
   PersonaVisualStyle,
   PhotoCampaignIdea,
   PhotoCampaignShotDraft,
+  PhotoRealismSkillMetadata,
   ProviderSettings,
   VisionQaReview,
 } from '../types.js';
@@ -18,6 +19,7 @@ import {
 } from '../providers/llmProvider.js';
 import { loadImageUrlAsBuffer } from '../providers/imageProvider.js';
 import {
+  collectPhotoRealismQaRubrics,
   getIpPlatformCardById,
   getPhotoSceneTemplateById,
   getVisualStyleOverlayById,
@@ -26,6 +28,10 @@ import {
   scanIpPlatformCards,
   scanPhotoSceneTemplates,
 } from '../skills/skillRegistry.js';
+import {
+  buildPhotoRealismPromptSection,
+  createPhotoRealismShelfTools,
+} from './skillShelfTools.js';
 import { resolvePersonaIpStrategy } from '../ip/ipStrategy.js';
 
 export interface PhotoShootReferenceSlot {
@@ -39,6 +45,7 @@ export interface PhotoShootReferenceSlot {
 export interface PhotoShootPlanResult {
   directorSummary: string;
   imagePrompt: string;
+  readRealismReferences?: string[];
 }
 
 export interface MultiShotPlannedItem {
@@ -174,6 +181,7 @@ export function buildPhotoShootDirectorContext(params: {
   platformName?: string;
   realismSkillId?: string;
   realismSkillName?: string;
+  realismSkill: PhotoRealismSkillMetadata | null;
 } {
   const overlays = scanDiskOverlays({
     stage: 'photo-shoot',
@@ -192,7 +200,7 @@ export function buildPhotoShootDirectorContext(params: {
   );
   const isRealisticStyle = !style || style.category === 'realistic';
   const realismSkill = isRealisticStyle
-    ? resolvePhotoRealismSkill(params.realismSkillId, params.realismSkillDir)
+    ? resolvePhotoRealismSkill(params.realismSkillId, params.realismSkillDir, params.overlayDir)
     : null;
 
   const sections: string[] = [];
@@ -200,7 +208,7 @@ export function buildPhotoShootDirectorContext(params: {
     sections.push(`## ${ov.name}\n${ov.content}`);
   }
   if (realismSkill) {
-    sections.push(`## 当前去 AI 感摄影 Skill：${realismSkill.name}（${realismSkill.id}）\n${realismSkill.content}`);
+    sections.push(buildPhotoRealismPromptSection(realismSkill));
   }
   if (scene) {
     sections.push(`## 当前选定场景模板：${scene.name}（${scene.id}）\n${scene.directorNotes}`);
@@ -264,6 +272,7 @@ export function buildPhotoShootDirectorContext(params: {
     platformName: platform?.name,
     realismSkillId: realismSkill?.id,
     realismSkillName: realismSkill?.shortLabel,
+    realismSkill,
   };
 }
 
@@ -298,10 +307,12 @@ export async function planPhotoShootPrompt(params: {
     slots: params.slots,
   });
 
+  const realismShelf = createPhotoRealismShelfTools(ctx.realismSkill);
   const { modelProvider, channel } = createAgentsModelProvider(params.settings, params.signal);
   const agent = new Agent({
     name: 'PhotoShootDirectorAgent',
     instructions: ctx.instructions,
+    tools: realismShelf.tools,
   });
   const runner = new Runner({
     model: channel.modelName,
@@ -309,7 +320,8 @@ export async function planPhotoShootPrompt(params: {
     workflowName: 'AvatorPlat-PhotoShootDirector',
   });
 
-  const result = await runner.run(agent, ctx.input, { maxTurns: 3 });
+  const maxTurns = realismShelf.tools.length > 0 ? 6 : 3;
+  const result = await runner.run(agent, ctx.input, { maxTurns });
   const raw =
     typeof result.finalOutput === 'string'
       ? result.finalOutput
@@ -325,6 +337,10 @@ export async function planPhotoShootPrompt(params: {
       (parsed.directorSummary || '').trim() ||
       `${ctx.sceneName}${ctx.platformName ? ` · ${ctx.platformName}` : ''}（${params.aspectRatio}）`,
     imagePrompt: parsed.imagePrompt.trim(),
+    readRealismReferences:
+      realismShelf.trace.readReferences.length > 0
+        ? realismShelf.trace.readReferences
+        : undefined,
   };
 }
 
@@ -642,6 +658,7 @@ export function buildMultiShotPhotoDirectorContext(params: {
   platformName?: string;
   realismSkillId?: string;
   realismSkillName?: string;
+  realismSkill: PhotoRealismSkillMetadata | null;
 } {
   const overlays = scanDiskOverlays({
     stage: 'photo-shoot',
@@ -660,12 +677,12 @@ export function buildMultiShotPhotoDirectorContext(params: {
   );
   const isRealisticStyle = !style || style.category === 'realistic';
   const realismSkill = isRealisticStyle
-    ? resolvePhotoRealismSkill(params.realismSkillId, params.realismSkillDir)
+    ? resolvePhotoRealismSkill(params.realismSkillId, params.realismSkillDir, params.overlayDir)
     : null;
 
   const sections: string[] = overlays.map((ov) => `## ${ov.name}\n${ov.content}`);
   if (realismSkill) {
-    sections.push(`## 当前去 AI 感摄影 Skill：${realismSkill.name}（${realismSkill.id}）\n${realismSkill.content}`);
+    sections.push(buildPhotoRealismPromptSection(realismSkill));
   }
   if (scene) {
     sections.push(`## 可选经典场景氛围参考：${scene.name}（${scene.id}）\n${scene.directorNotes}`);
@@ -738,6 +755,7 @@ export function buildMultiShotPhotoDirectorContext(params: {
     platformName: platform?.name,
     realismSkillId: realismSkill?.id,
     realismSkillName: realismSkill?.shortLabel,
+    realismSkill,
   };
 }
 
@@ -793,10 +811,12 @@ export async function planMultiShotPhotoShoot(params: {
     slots: params.slots,
   });
 
+  const realismShelf = createPhotoRealismShelfTools(ctx.realismSkill);
   const { modelProvider, channel } = createAgentsModelProvider(params.settings, params.signal);
   const agent = new Agent({
     name: 'MultiShotPhotoDirectorAgent',
     instructions: ctx.instructions,
+    tools: realismShelf.tools,
   });
   const runner = new Runner({
     model: channel.modelName,
@@ -804,7 +824,8 @@ export async function planMultiShotPhotoShoot(params: {
     workflowName: 'AvatorPlat-MultiShotPhotoDirector',
   });
 
-  const result = await runner.run(agent, ctx.input, { maxTurns: 3 });
+  const maxTurns = realismShelf.tools.length > 0 ? 6 : 3;
+  const result = await runner.run(agent, ctx.input, { maxTurns });
   const raw =
     typeof result.finalOutput === 'string'
       ? result.finalOutput
@@ -873,8 +894,10 @@ export function buildPhotoShootQaContext(params: {
   hasFaceRef: boolean;
   hasProductRef: boolean;
   visualStyle?: PersonaVisualStyle;
+  realismSkillId?: string;
   overlayDir?: string;
   styleOverlayDir?: string;
+  realismSkillDir?: string;
 }): { promptText: string; rubricSource: string } {
   const qaOverlays = scanDiskOverlays({
     stage: 'photo-shoot',
@@ -882,6 +905,11 @@ export function buildPhotoShootQaContext(params: {
     overlayDir: params.overlayDir,
   });
   const style = getVisualStyleOverlayById(params.visualStyle?.presetId, params.styleOverlayDir);
+  const isRealisticStyle = !style || style.category === 'realistic';
+  const realismSkill = isRealisticStyle
+    ? resolvePhotoRealismSkill(params.realismSkillId, params.realismSkillDir, params.overlayDir)
+    : null;
+  const skillQaRubrics = realismSkill ? collectPhotoRealismQaRubrics(realismSkill) : [];
 
   const parts: string[] = [
     `待检图片信息：场景「${params.sceneName}」，目标画幅 ${params.aspectRatio}。`,
@@ -890,13 +918,23 @@ export function buildPhotoShootQaContext(params: {
   for (const ov of qaOverlays) {
     parts.push(`=== ${ov.name} (${ov.id}) ===\n${ov.content}`);
   }
+  for (const rub of skillQaRubrics) {
+    parts.push(
+      `=== 当前去 AI 感 Skill 专项缺陷核验清单（${realismSkill!.id}/${rub.relPath}） ===\n${rub.content}`
+    );
+  }
   if (style && style.category !== 'realistic') {
     parts.push(`=== 当前画风专项标准（${style.name}） ===\n${style.content}`);
   }
 
+  const rubricIds = [
+    ...qaOverlays.map((o) => o.id),
+    ...skillQaRubrics.map((r) => `${realismSkill!.id}:${r.relPath}`),
+  ];
+
   return {
     promptText: parts.join('\n\n'),
-    rubricSource: qaOverlays.map((o) => o.id).join(',') || 'ip-photo-qa',
+    rubricSource: rubricIds.join(',') || 'ip-photo-qa',
   };
 }
 
@@ -910,6 +948,7 @@ export async function runPhotoShootVisionQa(params: {
   sceneName: string;
   aspectRatio: AspectRatio;
   visualStyle?: PersonaVisualStyle;
+  realismSkillId?: string;
   settings: ProviderSettings;
 }): Promise<VisionQaReview> {
   const checkedAt = new Date().toISOString();
@@ -919,6 +958,7 @@ export async function runPhotoShootVisionQa(params: {
     hasFaceRef: Boolean(params.faceLockImageUrl),
     hasProductRef: Boolean(params.productImageUrl),
     visualStyle: params.visualStyle,
+    realismSkillId: params.realismSkillId,
   });
 
   let clientPack;

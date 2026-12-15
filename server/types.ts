@@ -127,6 +127,8 @@ export interface PhotoSceneTemplateMetadata {
   directorNotes: string;
 }
 
+export type PhotoDegradePreset = 'off' | 'phone' | 'portrait' | 'daylight' | 'event' | 'film';
+
 /** 去 AI 感摄影 Skill 脱敏公开目录（零路径/哈希/正文泄露） */
 export interface PhotoRealismSkillPublic {
   id: string;
@@ -138,12 +140,23 @@ export interface PhotoRealismSkillPublic {
   recommendedFor: string[];
   order: number;
   isDefault?: boolean;
+  packageFormat?: 'directory' | 'single-file';
+  subfileCount?: number;
+  degradePreset?: PhotoDegradePreset;
+  degradeStrength?: number;
 }
 
 export interface PhotoRealismSkillMetadata extends PhotoRealismSkillPublic {
+  packageFormat: 'directory' | 'single-file';
+  packageDir: string | null;
+  availableSubfiles: string[];
+  degradePreset: PhotoDegradePreset;
+  degradeStrength: number;
   filePath: string;
   contentHash: string;
   content: string;
+  overlayIds: string[];
+  overlayContent: string;
 }
 
 /** 场景写真模板脱敏公开目录（零路径/哈希/正文泄露） */
@@ -645,25 +658,6 @@ export interface StageActionTemplateMetadata extends StageActionTemplatePublic {
   filePath: string;
   contentHash: string;
   directorNotes: string;
-}
-
-/** 去 AI 感摄影 Skill 脱敏公开目录（零路径/哈希/正文泄露） */
-export interface PhotoRealismSkillPublic {
-  id: string;
-  name: string;
-  shortLabel: string;
-  tagline: string;
-  sourceLabel: string;
-  sourceUrl?: string;
-  recommendedFor: string[];
-  order: number;
-  isDefault?: boolean;
-}
-
-export interface PhotoRealismSkillMetadata extends PhotoRealismSkillPublic {
-  filePath: string;
-  contentHash: string;
-  content: string;
 }
 
 export interface AvatarStageSeamReport {

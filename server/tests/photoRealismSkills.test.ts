@@ -3,12 +3,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import sharp from 'sharp';
 import {
+  collectPhotoRealismQaRubrics,
   computeIpPostContentSignature,
   computePhotoShootContentSignature,
   getDefaultPhotoRealismSkill,
   listPublicPhotoRealismSkills,
   PHOTO_REALISM_NONE_ID,
+  readPhotoRealismReferenceFile,
   resolvePhotoRealismSkill,
   scanAllSkills,
   scanPhotoRealismSkills,
@@ -16,7 +19,10 @@ import {
 import {
   buildMultiShotPhotoDirectorContext,
   buildPhotoShootDirectorContext,
+  buildPhotoShootQaContext,
 } from '../agents/photoShootAgent.js';
+import { createPhotoRealismShelfTools } from '../agents/skillShelfTools.js';
+import { applyRealCaptureDegrade } from '../services/photoDegrade.js';
 import { buildIpPostPlannerContext } from '../agents/ipPostAgent.js';
 import { createAndGeneratePhotoShoot } from '../ip/photoShootService.js';
 import { createPlannedIpPost, generateIpPostSlideImages } from '../ip/ipPostService.js';
@@ -82,16 +88,33 @@ const FAKE_SETTINGS: ProviderSettings = {
   theme: 'atelier-light',
 };
 
-test('去 AI 感摄影 Skill 目录：内置 4 套高星开源 Skill 可自动扫描且不被误识别为主 Skill', () => {
+test('去 AI 感摄影 Skill 目录：内置 4 套顶级开源目录包 + 4 套经典单文件 Skill 自动扫描且不泄露正文', () => {
   const skills = scanPhotoRealismSkills();
   const ids = skills.map((s) => s.id);
-  assert.ok(ids.includes('de-slop-candid'), '缺少默认 De-Slop 实拍 Skill');
+  // 4 套新引入的顶级开源多文件目录包（旗舰去AI化 + 崩す破完美 + 手机自拍 + 原生真实测光）
+  assert.ok(ids.includes('photorealistic-prompt'), '缺少旗舰 photorealistic-prompt 目录包');
+  assert.ok(ids.includes('photoreal-realness'), '缺少 photoreal-realness 目录包');
+  assert.ok(ids.includes('ugc-photo-prompts'), '缺少 ugc-photo-prompts 手机自拍目录包');
+  assert.ok(ids.includes('real-light-image-prompts'), '缺少 real-light-image-prompts 真实测光目录包');
+  // 保留原有 4 套经典单文件 Skill 向后兼容
+  assert.ok(ids.includes('de-slop-candid'), '缺少经典 De-Slop 实拍 Skill');
   assert.ok(ids.includes('iphone-friend-snap'), '缺少 iPhone 朋友随手抓拍 Skill');
   assert.ok(ids.includes('pinterest-ootd-influencer'), '缺少高质感博主 OOTD Skill');
   assert.ok(ids.includes('single-moment-director'), '缺少单一瞬间摄影导演 Skill');
 
   const def = getDefaultPhotoRealismSkill();
-  assert.equal(def?.id, 'de-slop-candid', '默认去 AI 感 Skill 应为 de-slop-candid');
+  assert.equal(def?.id, 'photorealistic-prompt', '默认去 AI 感 Skill 应为旗舰 photorealistic-prompt');
+  assert.equal(def?.packageFormat, 'directory');
+  assert.ok((def?.availableSubfiles.length || 0) >= 4, '旗舰目录包应自动发现多份 references 子文档');
+  assert.equal(def?.degradePreset, 'phone');
+
+  const selfieSkill = resolvePhotoRealismSkill('ugc-photo-prompts');
+  assert.equal(selfieSkill?.packageFormat, 'directory');
+  assert.equal(selfieSkill?.shortLabel, '手机自拍');
+  assert.ok(
+    selfieSkill?.availableSubfiles.some((f) => f.includes('ugc-selfie-signals.md')),
+    '手机自拍目录包应包含 ugc-selfie-signals.md 参考页'
+  );
 
   // 不应被主 Skill 扫描器误当作角色/视频 Skill
   assert.equal(scanAllSkills().some((s) => s.id === 'photo-realism'), false);
@@ -101,7 +124,9 @@ test('去 AI 感摄影 Skill 目录：内置 4 套高星开源 Skill 可自动�
   assert.equal(publicList.length, skills.length);
   const serialized = JSON.stringify(publicList);
   assert.equal(serialized.includes('de-slop-candid.md'), false, '严禁泄露磁盘文件名');
+  assert.equal(serialized.includes('SKILL.md'), false, '严禁泄露目录包文件路径');
   assert.equal(serialized.includes('禁用催生 AI 感的'), false, '严禁泄露提示词规则正文');
+  assert.equal(serialized.includes('Standing negative prompt'), false, '严禁泄露开源目录包正文');
 });
 
 test('去 AI 感摄影 Skill：零文件名白名单热插拔 + 内容哈希联动变更', () => {
@@ -197,7 +222,7 @@ test('场景写真与图文工坊上下文构建：默认启用、切换 Skill�
   const realPersona = makeTestPersona('realistic-film');
   const cgPersona = makeTestPersona('cg-guoman-3d');
 
-  // 1. 单镜写真默认自动加载 de-slop-candid
+  // 1. 单镜写真默认自动加载旗舰目录包 photorealistic-prompt（渐进式披露：不把 references/* 全文塞进首轮 instructions）
   const defaultPhotoCtx = buildPhotoShootDirectorContext({
     persona: realPersona,
     sceneId: 'cafe-work',
@@ -205,11 +230,38 @@ test('场景写真与图文工坊上下文构建：默认启用、切换 Skill�
     aspectRatio: '3:4',
     slots: [{ index: 1, kind: 'face_lock', label: '锁脸母版', imageUrl: '/media/face.png' }],
   });
-  assert.equal(defaultPhotoCtx.realismSkillId, 'de-slop-candid');
-  assert.ok(defaultPhotoCtx.loadedOverlays.includes('realism:de-slop-candid'));
-  assert.ok(defaultPhotoCtx.instructions.includes('De-Slop 去 AI 塑料感实拍规范'));
+  assert.equal(defaultPhotoCtx.realismSkillId, 'photorealistic-prompt');
+  assert.ok(defaultPhotoCtx.loadedOverlays.includes('realism:photorealistic-prompt'));
+  assert.ok(defaultPhotoCtx.instructions.includes('Photorealistic Prompt'));
+  assert.ok(defaultPhotoCtx.instructions.includes('read_realism_reference'));
+  assert.ok(defaultPhotoCtx.instructions.includes('references/genres.md'));
+  assert.equal(
+    defaultPhotoCtx.instructions.includes('A casual phone photo a friend took'),
+    false,
+    '渐进式披露门禁：references/genres.md 正文严禁在首轮整篇硬塞进 instructions'
+  );
 
-  // 2. 多镜头写真切换到 iphone-friend-snap
+  // 2. 切换到手机自拍目录包 ugc-photo-prompts
+  const selfieCtx = buildPhotoShootDirectorContext({
+    persona: realPersona,
+    sceneId: 'cafe-work',
+    platformId: 'xiaohongshu',
+    aspectRatio: '9:16',
+    realismSkillId: 'ugc-photo-prompts',
+    slots: [{ index: 1, kind: 'face_lock', label: '锁脸母版', imageUrl: '/media/face.png' }],
+  });
+  assert.equal(selfieCtx.realismSkillId, 'ugc-photo-prompts');
+  assert.equal(selfieCtx.realismSkillName, '手机自拍');
+  assert.ok(selfieCtx.instructions.includes('UGC-Style Photo Prompts'));
+  assert.ok(selfieCtx.instructions.includes('四大自拍子模式自动分流'));
+  assert.ok(selfieCtx.instructions.includes('references/ugc-selfie-signals.md'));
+  assert.equal(
+    selfieCtx.instructions.includes('The tells of a phone photo'),
+    false,
+    '自拍目录包子文档必须按需翻阅，不得整包塞入首轮 instructions'
+  );
+
+  // 3. 多镜头写真切换到经典单文件 iphone-friend-snap
   const iphoneMultiCtx = buildMultiShotPhotoDirectorContext({
     persona: realPersona,
     ideaBrief: '周末去咖啡馆和旧书店闲逛',
@@ -247,7 +299,7 @@ test('场景写真与图文工坊上下文构建：默认启用、切换 Skill�
   assert.equal(cgPhotoCtx.realismSkillId, undefined);
   assert.equal(cgPhotoCtx.loadedOverlays.some((x) => x.startsWith('realism:')), false);
 
-  // 5. 图文工坊默认加载去 AI 感 Skill，且支持切换 pinterest-ootd-influencer
+  // 5. 图文工坊默认加载旗舰去 AI 感 Skill，且支持切换 pinterest-ootd-influencer
   const defaultPostCtx = buildIpPostPlannerContext({
     persona: realPersona,
     platformId: 'xiaohongshu',
@@ -255,8 +307,8 @@ test('场景写真与图文工坊上下文构建：默认启用、切换 Skill�
     slideCount: 3,
     aspectRatio: '3:4',
   });
-  assert.equal(defaultPostCtx.realismSkillId, 'de-slop-candid');
-  assert.ok(defaultPostCtx.instructions.includes('De-Slop 去 AI 塑料感实拍规范'));
+  assert.equal(defaultPostCtx.realismSkillId, 'photorealistic-prompt');
+  assert.ok(defaultPostCtx.instructions.includes('Photorealistic Prompt'));
 
   const ootdPostCtx = buildIpPostPlannerContext({
     persona: realPersona,
@@ -360,9 +412,9 @@ test('服务层端到端：场景写真持久化所选去 AI 感 Skill，图文�
       }
     );
 
-    assert.equal(capturedPostPlanRealismId, 'de-slop-candid');
-    assert.equal(plannedPost.realismSkillId, 'de-slop-candid');
-    assert.equal(plannedPost.realismSkillName, 'De-Slop 实拍');
+    assert.equal(capturedPostPlanRealismId, 'photorealistic-prompt');
+    assert.equal(plannedPost.realismSkillId, 'photorealistic-prompt');
+    assert.equal(plannedPost.realismSkillName, '全流程去AI');
 
     let replannedWithRealismId: string | undefined;
     let promptSentToImageModel = '';
@@ -413,4 +465,151 @@ test('服务层端到端：场景写真持久化所选去 AI 感 Skill，图文�
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+
+test('目录包热插拔 + 子文档/外带 Overlay 内容哈希联动 + 渐进式翻阅工具与 QA 缺陷清单自动接入', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-realism-pkg-'));
+  try {
+    const realismDir = path.join(tmpRoot, 'photo-realism');
+    const pkgDir = path.join(realismDir, 'custom-street-pkg');
+    const refsDir = path.join(pkgDir, 'references');
+    const overlayDir = path.join(tmpRoot, 'overlays');
+    fs.mkdirSync(refsDir, { recursive: true });
+    fs.mkdirSync(overlayDir, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(pkgDir, 'SKILL.md'),
+      '---\nname: custom-street-pkg\ndescription: Custom raw street photo package\n---\n# Custom Street Pkg\nMain guidance.',
+      'utf8'
+    );
+    const genresPath = path.join(refsDir, 'genres.md');
+    fs.writeFileSync(genresPath, '# Street Genres v1\n28mm waist-level snap', 'utf8');
+    const defectsPath = path.join(refsDir, 'defects.md');
+    fs.writeFileSync(defectsPath, '# Street Defects\nCheck waxy skin and crooked text', 'utf8');
+
+    const ovPath = path.join(overlayDir, 'photo-realism-custom-street.md');
+    fs.writeFileSync(
+      ovPath,
+      [
+        '---',
+        'id: photo-realism-custom-street',
+        'name: 自定义街头适配',
+        'displayName: 街头纪实目录包',
+        'shortLabel: 街头目录包',
+        'tagline: 零白名单拖入自动生效',
+        'order: 1',
+        'isDefault: true',
+        'degradePreset: film',
+        'degradeStrength: 0.55',
+        'stage: photo-realism',
+        'scope: generation',
+        'appliesTo: ["custom-street-pkg"]',
+        'enabled: true',
+        '---',
+        '# 适配规则 v1',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const skill = resolvePhotoRealismSkill('custom-street-pkg', realismDir, overlayDir);
+    assert.ok(skill, '目录包必须零白名单自动识别');
+    assert.equal(skill.packageFormat, 'directory');
+    assert.equal(skill.shortLabel, '街头目录包');
+    assert.equal(skill.degradePreset, 'film');
+    assert.deepEqual(skill.availableSubfiles, ['references/defects.md', 'references/genres.md']);
+
+    // 渐进式翻阅工具验证（仅暴露给目录包）
+    const shelf = createPhotoRealismShelfTools(skill);
+    assert.equal(shelf.tools.length, 1);
+    const refContent = readPhotoRealismReferenceFile(skill, 'references/genres.md');
+    assert.ok(refContent?.includes('28mm waist-level snap'));
+    assert.equal(readPhotoRealismReferenceFile(skill, '../SKILL.md'), null, '必须拦截路径穿越');
+
+    // Vision QA 自动发现 defects.md 并注入 rubricSource
+    const qaRubrics = collectPhotoRealismQaRubrics(skill);
+    assert.equal(qaRubrics.length, 1);
+    assert.equal(qaRubrics[0]?.relPath, 'references/defects.md');
+    const qaCtx = buildPhotoShootQaContext({
+      sceneName: '夜街抓拍',
+      aspectRatio: '9:16',
+      hasFaceRef: true,
+      hasProductRef: false,
+      realismSkillId: 'custom-street-pkg',
+      realismSkillDir: realismDir,
+      overlayDir,
+    });
+    assert.ok(qaCtx.promptText.includes('Check waxy skin and crooked text'));
+    assert.ok(qaCtx.rubricSource.includes('custom-street-pkg:references/defects.md'));
+
+    // 修改子文档和外带 Overlay 均必须立即改变内容签名
+    const sig1 = computePhotoShootContentSignature({
+      sceneId: 'cafe-work',
+      platformId: 'xiaohongshu',
+      realismSkillId: 'custom-street-pkg',
+      realismSkillDir: realismDir,
+      overlayDir,
+    });
+    fs.writeFileSync(genresPath, '# Street Genres v2\n35mm candid snapshot', 'utf8');
+    const sig2 = computePhotoShootContentSignature({
+      sceneId: 'cafe-work',
+      platformId: 'xiaohongshu',
+      realismSkillId: 'custom-street-pkg',
+      realismSkillDir: realismDir,
+      overlayDir,
+    });
+    assert.notEqual(sig1, sig2, '修改目录包内 references/*.md 必须改变内容签名');
+
+    fs.writeFileSync(
+      ovPath,
+      fs.readFileSync(ovPath, 'utf8').replace('适配规则 v1', '适配规则 v2'),
+      'utf8'
+    );
+    const sig3 = computePhotoShootContentSignature({
+      sceneId: 'cafe-work',
+      platformId: 'xiaohongshu',
+      realismSkillId: 'custom-street-pkg',
+      realismSkillDir: realismDir,
+      overlayDir,
+    });
+    assert.notEqual(sig2, sig3, '修改外带 photo-realism Overlay 必须改变内容签名');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('纯 Node sharp 物理真实相机微降质管线：尺寸保真、像素去光滑化生效且 off 模式零修改', async () => {
+  const synthPng = await sharp({
+    create: {
+      width: 160,
+      height: 240,
+      channels: 3,
+      background: { r: 210, g: 165, b: 145 },
+    },
+  })
+    .png()
+    .toBuffer();
+
+  const offRes = await applyRealCaptureDegrade(synthPng, { preset: 'off', strength: 0.7 });
+  assert.equal(offRes.applied, false);
+  assert.equal(offRes.buffer.equals(synthPng), true);
+
+  const phoneRes = await applyRealCaptureDegrade(synthPng, {
+    preset: 'phone',
+    strength: 0.65,
+    seed: 42,
+  });
+  assert.equal(phoneRes.applied, true);
+  assert.equal(phoneRes.buffer.equals(synthPng), false, '物理降质后像素缓冲区应有真实成像变化');
+  const meta = await sharp(phoneRes.buffer).metadata();
+  assert.equal(meta.width, 160);
+  assert.equal(meta.height, 240);
+
+  // 同种子可复现
+  const phoneRes2 = await applyRealCaptureDegrade(synthPng, {
+    preset: 'phone',
+    strength: 0.65,
+    seed: 42,
+  });
+  assert.equal(phoneRes.buffer.equals(phoneRes2.buffer), true, '同输入同种子降质结果应稳定可复现');
 });

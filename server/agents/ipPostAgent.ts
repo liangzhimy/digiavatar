@@ -4,6 +4,7 @@ import type {
   AspectRatio,
   IpPostSlide,
   PersonaEntity,
+  PhotoRealismSkillMetadata,
   PostOverlayTemplateId,
   PostOverlayThemeId,
   PostSlideRole,
@@ -20,6 +21,10 @@ import {
   scanDiskOverlays,
   scanPhotoSceneTemplates,
 } from '../skills/skillRegistry.js';
+import {
+  buildPhotoRealismPromptSection,
+  createPhotoRealismShelfTools,
+} from './skillShelfTools.js';
 import { resolvePersonaIpStrategy } from '../ip/ipStrategy.js';
 
 const VALID_TEMPLATES = new Set<PostOverlayTemplateId>([
@@ -82,6 +87,7 @@ export function buildIpPostPlannerContext(params: {
   platformName: string;
   realismSkillId?: string;
   realismSkillName?: string;
+  realismSkill: PhotoRealismSkillMetadata | null;
 } {
   const overlays = scanDiskOverlays({
     stage: 'ip-post',
@@ -95,7 +101,7 @@ export function buildIpPostPlannerContext(params: {
   );
   const isRealisticStyle = !style || style.category === 'realistic';
   const realismSkill = isRealisticStyle
-    ? resolvePhotoRealismSkill(params.realismSkillId, params.realismSkillDir)
+    ? resolvePhotoRealismSkill(params.realismSkillId, params.realismSkillDir, params.overlayDir)
     : null;
   const scenes = scanPhotoSceneTemplates(params.sceneDir);
   const sceneSummary = scenes
@@ -107,9 +113,7 @@ export function buildIpPostPlannerContext(params: {
     sections.push(`## ${ov.name}\n${ov.content}`);
   }
   if (realismSkill) {
-    sections.push(
-      `## 当前去 AI 感摄影 Skill：${realismSkill.name}（${realismSkill.id}）\n${realismSkill.content}`
-    );
+    sections.push(buildPhotoRealismPromptSection(realismSkill));
   }
   if (platform) {
     sections.push(
@@ -165,6 +169,7 @@ export function buildIpPostPlannerContext(params: {
     platformName: platform?.name || params.platformId,
     realismSkillId: realismSkill?.id,
     realismSkillName: realismSkill?.shortLabel,
+    realismSkill,
   };
 }
 
@@ -299,10 +304,12 @@ export async function planIpPost(params: {
     realismSkillId: params.realismSkillId,
   });
 
+  const realismShelf = createPhotoRealismShelfTools(ctx.realismSkill);
   const { modelProvider, channel } = createAgentsModelProvider(params.settings, params.signal);
   const agent = new Agent({
     name: 'IpPostPlannerAgent',
     instructions: ctx.instructions,
+    tools: realismShelf.tools,
   });
   const runner = new Runner({
     model: channel.modelName,
@@ -310,7 +317,8 @@ export async function planIpPost(params: {
     workflowName: 'AvatorPlat-IpPostPlanner',
   });
 
-  const result = await runner.run(agent, ctx.input, { maxTurns: 3 });
+  const maxTurns = realismShelf.tools.length > 0 ? 6 : 3;
+  const result = await runner.run(agent, ctx.input, { maxTurns });
   const raw =
     typeof result.finalOutput === 'string'
       ? result.finalOutput

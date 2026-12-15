@@ -1,13 +1,15 @@
 ---
 id: de-slop-candid
-name: De-Slop 去塑料感实拍（默认推荐）
-shortLabel: De-Slop 实拍
+name: De-Slop 去塑料感实拍（轻量经典）
+shortLabel: De-Slop 经典
 tagline: 对抗磨皮发光与糖水先验，强制成像管线 + 定点真实瑕疵，适合通用人像与自媒体写真
 sourceLabel: smixs/visual-skills (de-slop)
 sourceUrl: https://github.com/smixs/visual-skills
 recommendedFor: ["通用人像", "生活写真", "小红书", "公众号", "种草"]
-order: 1
-isDefault: true
+order: 10
+isDefault: false
+degradePreset: phone
+degradeStrength: 0.55
 enabled: true
 ---
 

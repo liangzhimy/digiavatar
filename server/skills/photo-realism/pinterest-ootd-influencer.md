@@ -6,7 +6,9 @@ tagline: 斜角对角线机位 + 穿搭/商品主体锁定 + 干净微暖博主�
 sourceLabel: nestyme/awesome-prompts (pinterest-outfit-photo)
 sourceUrl: https://github.com/nestyme/awesome-prompts
 recommendedFor: ["穿搭种草", "街拍大片", "商品同框", "小红书封面", "Instagram"]
-order: 3
+order: 12
+degradePreset: portrait
+degradeStrength: 0.45
 enabled: true
 ---
 

@@ -1,8 +1,9 @@
 import { tool, type FunctionTool } from '@openai/agents';
 import { z } from 'zod';
-import type { SkillStage } from '../types.js';
+import type { PhotoRealismSkillMetadata, SkillStage } from '../types.js';
 import {
   getSkillById,
+  readPhotoRealismReferenceFile,
   readSkillMainMarkdown,
   readSkillReferenceFile,
   scanAllSkills,
@@ -138,6 +139,75 @@ export function createSkillShelfTools(opts?: {
   return {
     tools: [activateSkillTool, readSkillRefTool],
     catalogSummary: buildSkillCatalogSummary(opts?.stages),
+    trace,
+  };
+}
+
+/**
+ * 构建去 AI 感目录包 Skill 的渐进式披露段落：
+ * 仅放入 SKILL.md 主干 + 匹配的外带适配 Overlay + 子文档索引清单，
+ * 严禁一次性把整包 references/* 万字文档硬塞入首轮系统提示词。
+ */
+export function buildPhotoRealismPromptSection(skill: PhotoRealismSkillMetadata): string {
+  const parts: string[] = [
+    `## 当前去 AI 感摄影 Skill：${skill.name}（${skill.id} · ${skill.packageFormat === 'directory' ? '多文件开源目录包' : '单文件规范'}）`,
+    skill.content,
+  ];
+  if (skill.overlayContent) {
+    parts.push(skill.overlayContent);
+  }
+  if (skill.packageFormat === 'directory' && skill.availableSubfiles.length > 0) {
+    parts.push(
+      [
+        '### 可按需翻阅的子参考页（渐进式披露 · 必须按当前场景调用 `read_realism_reference` 翻阅 1~2 份最相关页面后再动笔写词）',
+        ...skill.availableSubfiles.map((sf) => `- \`${sf}\``),
+      ].join('\n')
+    );
+  }
+  return parts.join('\n\n');
+}
+
+/**
+ * 为去 AI 感目录包 Skill 创建按需翻阅工具（单文件 Skill 返回空工具数组，零额外轮次开销）。
+ */
+export function createPhotoRealismShelfTools(skill: PhotoRealismSkillMetadata | null): {
+  tools: FunctionTool<any, any, any>[];
+  trace: SkillShelfTrace;
+} {
+  const trace: SkillShelfTrace = {
+    activatedSkills: skill ? [skill.id] : [],
+    readReferences: [],
+    loadedOverlays: skill ? [...skill.overlayIds] : [],
+  };
+
+  if (!skill || skill.packageFormat !== 'directory' || skill.availableSubfiles.length === 0) {
+    return { tools: [], trace };
+  }
+
+  const readRealismRefTool = tool({
+    name: 'read_realism_reference',
+    description:
+      '按需翻阅当前去 AI 感摄影 Skill 目录包内的单页子参考文档（例如情境机位表、破完美模块、自拍信号表、测光模板等），只读当前任务最需要的 1~2 页。',
+    parameters: z.object({
+      referencePath: z
+        .string()
+        .describe('子文档相对路径，必须来自上方可翻阅清单（例如 references/genres.md）'),
+    }),
+    execute: async ({ referencePath }) => {
+      const content = readPhotoRealismReferenceFile(skill, referencePath);
+      if (!content) {
+        return `未找到子文档 "${referencePath}"。可用子文档：${skill.availableSubfiles.join(', ')}`;
+      }
+      const key = `${skill.id}:${referencePath}`;
+      if (!trace.readReferences.includes(key)) {
+        trace.readReferences.push(key);
+      }
+      return `# ${skill.id} / ${referencePath}\n\n${content}`;
+    },
+  });
+
+  return {
+    tools: [readRealismRefTool],
     trace,
   };
 }

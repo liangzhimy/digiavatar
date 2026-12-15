@@ -396,6 +396,8 @@ export interface PhotoSceneTemplatePublic {
   tags: string[];
 }
 
+export type PhotoDegradePreset = 'off' | 'phone' | 'portrait' | 'daylight' | 'event' | 'film';
+
 export interface PhotoRealismSkillPublic {
   id: string;
   name: string;
@@ -406,6 +408,10 @@ export interface PhotoRealismSkillPublic {
   recommendedFor: string[];
   order: number;
   isDefault?: boolean;
+  packageFormat?: 'directory' | 'single-file';
+  subfileCount?: number;
+  degradePreset?: PhotoDegradePreset;
+  degradeStrength?: number;
 }
 
 export interface PhotoCampaignShotDraft {
