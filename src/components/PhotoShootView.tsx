@@ -9,6 +9,7 @@ import type {
   PersonaEntity,
   PhotoCampaignIdea,
   PhotoCampaignShotDraft,
+  PhotoRealismSkillPublic,
   PhotoSceneCategory,
   PhotoSceneTemplatePublic,
 } from '../types.js';
@@ -28,6 +29,10 @@ import {
 } from './Icons.js';
 import { LanguageSwitcher } from './LanguageSwitcher.js';
 import { PersonaSwitcher } from './PersonaSwitcher.js';
+import {
+  RealismSkillPicker,
+  resolveDefaultRealismSkillId,
+} from './RealismSkillPicker.js';
 
 const CATEGORY_TABS: Array<{ id: 'all' | PhotoSceneCategory; label: string }> = [
   { id: 'all', label: '全部' },
@@ -71,6 +76,7 @@ interface PhotoShootViewProps {
   personas: PersonaEntity[];
   platforms: IpPlatformCardPublic[];
   scenes: PhotoSceneTemplatePublic[];
+  realismSkills: PhotoRealismSkillPublic[];
   shoots: IpPhotoShootEntity[];
   theme: 'atelier-light' | 'darkroom';
   onToggleTheme: () => void;
@@ -92,6 +98,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   personas,
   platforms,
   scenes,
+  realismSkills,
   shoots,
   theme,
   onToggleTheme,
@@ -117,6 +124,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
 
   // 共用参数
   const [selectedPlatformId, setSelectedPlatformId] = useState<string>('');
+  const [selectedRealismSkillId, setSelectedRealismSkillId] = useState<string>('');
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>('3:4');
   const [outfitVariantId, setOutfitVariantId] = useState<string>('');
   const [outfitNote, setOutfitNote] = useState<string>('');
@@ -153,6 +161,12 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [sendingToPost, setSendingToPost] = useState(false);
   const [qaPopoverOpen, setQaPopoverOpen] = useState(false);
+
+  // 自动初始化默认去 AI 感摄影 Skill（用户可随时切换或关闭对比）
+  useEffect(() => {
+    if (realismSkills.length === 0) return;
+    setSelectedRealismSkillId((prev) => prev || resolveDefaultRealismSkillId(realismSkills));
+  }, [realismSkills]);
 
   // 切换人物时，自动选中该 IP 主攻平台并加载已缓存的 Agent 企划（不自动消耗 LLM）
   useEffect(() => {
@@ -431,6 +445,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         plannedShots: shots,
         productImageUrl,
         productName: productName.trim() || undefined,
+        realismSkillId: selectedRealismSkillId || undefined,
         batchCount: count,
         async: true,
       });
@@ -471,6 +486,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         outfitVariantId: outfitVariantId || undefined,
         productImageUrl,
         productName: productName.trim() || undefined,
+        realismSkillId: selectedRealismSkillId || undefined,
         items: picked.map((c) => {
           const shots = getCampaignShots(c).slice(0, batchShotsPerCampaign);
           return {
@@ -556,6 +572,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         aspectRatio,
         outfitNote: outfitNote.trim() || undefined,
         shotCount: ideaShotCount,
+        realismSkillId: selectedRealismSkillId || undefined,
       });
       setPreviewSeriesTitle(res.preview.seriesTitle);
       setPreviewSummary(res.preview.directorSummary);
@@ -588,6 +605,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         plannedShots: previewShots.length > 0 ? previewShots : undefined,
         productImageUrl,
         productName: productName.trim() || undefined,
+        realismSkillId: selectedRealismSkillId || undefined,
         batchCount: effectiveCount,
         async: true,
       });
@@ -625,6 +643,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         customPromptNote: `${shoot.customPromptNote || shoot.title}（请切换全新子场景机位、景别与自然姿态，不要与已有画面雷同）`,
         productImageUrl: shoot.productImageUrl,
         productName: shoot.productName,
+        realismSkillId: selectedRealismSkillId || shoot.realismSkillId || undefined,
         batchCount: 4,
         async: true,
       });
@@ -823,6 +842,14 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                 </div>
               )}
             </div>
+
+            {/* 共用精简栏：去 AI 感摄影 Skill（默认推荐，支持切换或关闭对比） */}
+            <RealismSkillPicker
+              skills={realismSkills}
+              value={selectedRealismSkillId}
+              onChange={setSelectedRealismSkillId}
+              disabled={Boolean(busyLabel)}
+            />
 
             {railTab === 'campaigns' ? (
               <>
@@ -1537,6 +1564,11 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                   {activeCandidate && (
                     <span className="micro-pill">
                       {activeCandidate.shotTitle || activeShoot.sceneName} · {activeCandidate.aspectRatio}
+                    </span>
+                  )}
+                  {activeShoot.realismSkillName && (
+                    <span className="micro-pill realism-badge-pill">
+                      去 AI 感 · {activeShoot.realismSkillName}
                     </span>
                   )}
                   {qa?.status === 'pending' && <span className="micro-pill">视觉质检中…</span>}

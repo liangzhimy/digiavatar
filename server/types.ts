@@ -127,6 +127,25 @@ export interface PhotoSceneTemplateMetadata {
   directorNotes: string;
 }
 
+/** 去 AI 感摄影 Skill 脱敏公开目录（零路径/哈希/正文泄露） */
+export interface PhotoRealismSkillPublic {
+  id: string;
+  name: string;
+  shortLabel: string;
+  tagline: string;
+  sourceLabel: string;
+  sourceUrl?: string;
+  recommendedFor: string[];
+  order: number;
+  isDefault?: boolean;
+}
+
+export interface PhotoRealismSkillMetadata extends PhotoRealismSkillPublic {
+  filePath: string;
+  contentHash: string;
+  content: string;
+}
+
 /** 场景写真模板脱敏公开目录（零路径/哈希/正文泄露） */
 export interface PhotoSceneTemplatePublic {
   id: string;
@@ -186,6 +205,9 @@ export interface IpPhotoShootEntity {
   productImageUrl?: string;
   productName?: string;
   visualStyle?: PersonaVisualStyle;
+  /** 所选去 AI 感摄影 Skill（默认自动启用 isDefault；传 'none' 表示关闭） */
+  realismSkillId?: string;
+  realismSkillName?: string;
   /** 仅服务端保存的摄影导演提示词，严禁透传前端 */
   directorPrompt?: string;
   /** 场景 + 平台 + 画风 + Overlay 内容哈希签名 */
@@ -257,6 +279,9 @@ export interface IpPostEntity {
   /** 一鱼多吃：由本篇图文提炼的 15~30 秒配套口播短视频脚本 */
   spokenScript: string;
   visualStyle?: PersonaVisualStyle;
+  /** 所选去 AI 感摄影 Skill（默认自动启用 isDefault；传 'none' 表示关闭） */
+  realismSkillId?: string;
+  realismSkillName?: string;
   /** 平台卡 + 图文策划 Overlay + 画风内容哈希签名，仅服务端留存 */
   contentSignature?: string;
   slides: IpPostSlide[];
@@ -620,6 +645,25 @@ export interface StageActionTemplateMetadata extends StageActionTemplatePublic {
   filePath: string;
   contentHash: string;
   directorNotes: string;
+}
+
+/** 去 AI 感摄影 Skill 脱敏公开目录（零路径/哈希/正文泄露） */
+export interface PhotoRealismSkillPublic {
+  id: string;
+  name: string;
+  shortLabel: string;
+  tagline: string;
+  sourceLabel: string;
+  sourceUrl?: string;
+  recommendedFor: string[];
+  order: number;
+  isDefault?: boolean;
+}
+
+export interface PhotoRealismSkillMetadata extends PhotoRealismSkillPublic {
+  filePath: string;
+  contentHash: string;
+  content: string;
 }
 
 export interface AvatarStageSeamReport {

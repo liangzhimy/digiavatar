@@ -6,6 +6,7 @@ import {
   IP_PLATFORMS_DIR,
   LIBRARY_SKILLS_DIR,
   OVERLAYS_DIR,
+  PHOTO_REALISM_DIR,
   PHOTO_SCENES_DIR,
   SKILLS_ROOT_DIR,
   STAGE_TEMPLATES_DIR,
@@ -18,6 +19,8 @@ import type {
   IpPlatformCardMetadata,
   IpPlatformCardPublic,
   OverlayMetadata,
+  PhotoRealismSkillMetadata,
+  PhotoRealismSkillPublic,
   PhotoSceneCategory,
   PhotoSceneTemplateMetadata,
   PhotoSceneTemplatePublic,
@@ -52,6 +55,7 @@ const IGNORED_DROPIN_DIRS = new Set([
   'stage-templates',
   'ip-platforms',
   'photo-scenes',
+  'photo-realism',
 ]);
 
 interface ParsedFrontmatter {
@@ -960,18 +964,136 @@ export function listPublicPhotoSceneTemplates(customDir?: string): PhotoSceneTem
   }));
 }
 
+// ==================== 去 AI 感摄影 Skill 库（server/skills/photo-realism/*.md 零白名单热插拔） ====================
+
+export const PHOTO_REALISM_NONE_ID = 'none';
+
 /**
- * 场景写真内容哈希签名：绑定当前场景 .md + 目标平台 .md + 画风 .md + photo-shoot 阶段 Overlays .md。
+ * 动态扫描去 AI 感摄影 Skill 目录：拖入任意 .md 文件即自动生效，零文件名白名单。
+ */
+export function scanPhotoRealismSkills(customDir?: string): PhotoRealismSkillMetadata[] {
+  const dir = customDir || PHOTO_REALISM_DIR;
+  if (!fs.existsSync(dir)) return [];
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const out: PhotoRealismSkillMetadata[] = [];
+  for (const ent of entries) {
+    if (!ent.isFile() || ent.name.startsWith('.') || !ent.name.endsWith('.md')) continue;
+    const fp = path.join(dir, ent.name);
+    let raw = '';
+    try {
+      raw = fs.readFileSync(fp, 'utf8');
+    } catch {
+      continue;
+    }
+    const { fields, body } = parseMarkdownFrontmatter(raw);
+    if (fields.enabled === false) continue;
+
+    const id =
+      typeof fields.id === 'string' && fields.id.trim()
+        ? fields.id.trim()
+        : ent.name.replace(/\.md$/i, '');
+    const name = typeof fields.name === 'string' && fields.name.trim() ? fields.name.trim() : id;
+    const shortLabel =
+      typeof fields.shortLabel === 'string' && fields.shortLabel.trim()
+        ? fields.shortLabel.trim()
+        : name;
+    const tagline =
+      typeof fields.tagline === 'string' && fields.tagline.trim() ? fields.tagline.trim() : '';
+    const sourceLabel =
+      typeof fields.sourceLabel === 'string' && fields.sourceLabel.trim()
+        ? fields.sourceLabel.trim()
+        : '自定义去 AI 感规范';
+    const sourceUrl =
+      typeof fields.sourceUrl === 'string' && fields.sourceUrl.trim()
+        ? fields.sourceUrl.trim()
+        : undefined;
+    const recommendedFor = toStringList(fields.recommendedFor);
+    const order = Number(fields.order) || 100;
+    const isDefault = fields.isDefault === true;
+
+    out.push({
+      id,
+      name,
+      shortLabel,
+      tagline,
+      sourceLabel,
+      sourceUrl,
+      recommendedFor,
+      order,
+      isDefault,
+      filePath: fp,
+      contentHash: hashFileList([fp]),
+      content: body,
+    });
+  }
+
+  return out.sort((a, b) => {
+    if (a.order !== b.order) return a.order - b.order;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+export function getDefaultPhotoRealismSkill(customDir?: string): PhotoRealismSkillMetadata | null {
+  const all = scanPhotoRealismSkills(customDir);
+  if (all.length === 0) return null;
+  return all.find((s) => s.isDefault) || all[0] || null;
+}
+
+/**
+ * 解析当前生效的去 AI 感摄影 Skill：
+ * - 显式传入 `'none'` 时返回 `null`（关闭去 AI 感，用于效果对比）；
+ * - 传入具体 id 时优先精确匹配，未命中则回落到默认 Skill；
+ * - 未传或空串时自动返回标记 `isDefault: true` 的默认 Skill。
+ */
+export function resolvePhotoRealismSkill(
+  realismSkillId?: string,
+  customDir?: string
+): PhotoRealismSkillMetadata | null {
+  const clean = (realismSkillId || '').trim();
+  if (clean.toLowerCase() === PHOTO_REALISM_NONE_ID) return null;
+  const all = scanPhotoRealismSkills(customDir);
+  if (all.length === 0) return null;
+  if (clean) {
+    const exact = all.find((s) => s.id === clean);
+    if (exact) return exact;
+  }
+  return all.find((s) => s.isDefault) || all[0] || null;
+}
+
+export function listPublicPhotoRealismSkills(customDir?: string): PhotoRealismSkillPublic[] {
+  return scanPhotoRealismSkills(customDir).map((s) => ({
+    id: s.id,
+    name: s.name,
+    shortLabel: s.shortLabel,
+    tagline: s.tagline,
+    sourceLabel: s.sourceLabel,
+    sourceUrl: s.sourceUrl,
+    recommendedFor: s.recommendedFor,
+    order: s.order,
+    isDefault: s.isDefault,
+  }));
+}
+
+/**
+ * 场景写真内容哈希签名：绑定当前场景 .md + 目标平台 .md + 画风 .md + 去 AI 感 Skill .md + photo-shoot 阶段 Overlays .md。
  * 任一 .md 文件修改即立即改变签名。
  */
 export function computePhotoShootContentSignature(opts: {
   sceneId?: string;
   platformId?: string;
   stylePresetId?: string;
+  realismSkillId?: string;
   sceneDir?: string;
   platformDir?: string;
   overlayDir?: string;
   styleOverlayDir?: string;
+  realismSkillDir?: string;
 }): string {
   const h = crypto.createHash('sha256');
   const scene = opts.sceneId ? getPhotoSceneTemplateById(opts.sceneId, opts.sceneDir) : null;
@@ -992,6 +1114,13 @@ export function computePhotoShootContentSignature(opts: {
     h.update(`style:${style.id}:${style.contentHash}\n`);
   }
 
+  const realism = resolvePhotoRealismSkill(opts.realismSkillId, opts.realismSkillDir);
+  if (realism) {
+    h.update(`realism:${realism.id}:${realism.contentHash}\n`);
+  } else {
+    h.update(`realism:${PHOTO_REALISM_NONE_ID}\n`);
+  }
+
   for (const ov of scanDiskOverlays({
     stage: 'photo-shoot',
     scopes: ['generation', 'qa', 'campaign-plan', 'multishot'],
@@ -1004,14 +1133,16 @@ export function computePhotoShootContentSignature(opts: {
 }
 
 /**
- * 爆款图文策划内容哈希签名：绑定目标平台卡 .md + 画风 .md + ip-post 阶段 Overlays .md。
+ * 爆款图文策划内容哈希签名：绑定目标平台卡 .md + 画风 .md + 去 AI 感 Skill .md + ip-post 阶段 Overlays .md。
  */
 export function computeIpPostContentSignature(opts: {
   platformId: string;
   stylePresetId?: string;
+  realismSkillId?: string;
   platformDir?: string;
   overlayDir?: string;
   styleOverlayDir?: string;
+  realismSkillDir?: string;
 }): string {
   const h = crypto.createHash('sha256');
   const platform = getIpPlatformCardById(opts.platformId, opts.platformDir);
@@ -1023,6 +1154,13 @@ export function computeIpPostContentSignature(opts: {
       : null;
   if (style) {
     h.update(`style:${style.id}:${style.contentHash}\n`);
+  }
+
+  const realism = resolvePhotoRealismSkill(opts.realismSkillId, opts.realismSkillDir);
+  if (realism) {
+    h.update(`realism:${realism.id}:${realism.contentHash}\n`);
+  } else {
+    h.update(`realism:${PHOTO_REALISM_NONE_ID}\n`);
   }
 
   for (const ov of scanDiskOverlays({

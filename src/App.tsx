@@ -10,6 +10,7 @@ import type {
   IpPostEntity,
   PersonaEntity,
   PersonaVariant,
+  PhotoRealismSkillPublic,
   PhotoSceneTemplatePublic,
   RefineReferenceAttachment,
   StagePrefillHandoff,
@@ -171,6 +172,7 @@ const StudioWorkspace: React.FC = () => {
   const [workspaceMode, setWorkspaceMode] = useState<IpWorkspaceMode>('ip-home');
   const [ipPlatforms, setIpPlatforms] = useState<IpPlatformCardPublic[]>([]);
   const [photoScenes, setPhotoScenes] = useState<PhotoSceneTemplatePublic[]>([]);
+  const [realismSkills, setRealismSkills] = useState<PhotoRealismSkillPublic[]>([]);
   const [photoShoots, setPhotoShoots] = useState<IpPhotoShootEntity[]>([]);
   const [ipPosts, setIpPosts] = useState<IpPostEntity[]>([]);
   const [stagePrefill, setStagePrefill] = useState<StagePrefillHandoff | null>(null);
@@ -247,22 +249,35 @@ const StudioWorkspace: React.FC = () => {
   }, []);
 
   const loadAll = useCallback(async () => {
-    const [pRes, vRes, accRes, styleRes, clipRes, stageRes, platformRes, sceneRes, shootRes, postRes] =
-      await Promise.all([
-        api.listPersonas(),
-        api.getVaultCatalog({ limit: 1 }),
-        api.getAccountMe().catch(() => null),
-        api.listVisualStyles().catch(() => ({ styles: [] })),
-        api.listVideoClips().catch(() => null),
-        api.listAvatarStages().catch(() => null),
-        api.listIpPlatforms().catch(() => ({ platforms: [] })),
-        api.listPhotoScenes().catch(() => ({ scenes: [] })),
-        api.listPhotoShoots().catch(() => ({ shoots: [] })),
-        api.listIpPosts().catch(() => ({ posts: [] })),
-      ]);
+    const [
+      pRes,
+      vRes,
+      accRes,
+      styleRes,
+      clipRes,
+      stageRes,
+      platformRes,
+      sceneRes,
+      realismRes,
+      shootRes,
+      postRes,
+    ] = await Promise.all([
+      api.listPersonas(),
+      api.getVaultCatalog({ limit: 1 }),
+      api.getAccountMe().catch(() => null),
+      api.listVisualStyles().catch(() => ({ styles: [] })),
+      api.listVideoClips().catch(() => null),
+      api.listAvatarStages().catch(() => null),
+      api.listIpPlatforms().catch(() => ({ platforms: [] })),
+      api.listPhotoScenes().catch(() => ({ scenes: [] })),
+      api.listRealismSkills().catch(() => ({ skills: [] })),
+      api.listPhotoShoots().catch(() => ({ shoots: [] })),
+      api.listIpPosts().catch(() => ({ posts: [] })),
+    ]);
     setPersonas(pRes.personas);
     setIpPlatforms(platformRes.platforms);
     setPhotoScenes(sceneRes.scenes);
+    setRealismSkills(realismRes.skills);
     setPhotoShoots(shootRes.shoots);
     setIpPosts(postRes.posts);
     setVaultCount(vRes.totalLibraryCount || vRes.counts.all);
@@ -1254,6 +1269,7 @@ const StudioWorkspace: React.FC = () => {
             personas={personas}
             platforms={ipPlatforms}
             scenes={photoScenes}
+            realismSkills={realismSkills}
             shoots={photoShoots}
             theme={theme}
             onToggleTheme={() =>
@@ -1276,6 +1292,7 @@ const StudioWorkspace: React.FC = () => {
             persona={activePersona}
             personas={personas}
             platforms={ipPlatforms}
+            realismSkills={realismSkills}
             posts={ipPosts}
             shoots={photoShoots}
             theme={theme}

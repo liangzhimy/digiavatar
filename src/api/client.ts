@@ -23,6 +23,7 @@ import type {
   PhotoCampaignIdea,
   PhotoCampaignShotDraft,
   PhotoIdeaPreview,
+  PhotoRealismSkillPublic,
   PhotoSceneTemplatePublic,
   PromoConfig,
   RefineReferenceAttachment,
@@ -89,6 +90,9 @@ export const api = {
   listPhotoScenes: () =>
     requestJson<{ scenes: PhotoSceneTemplatePublic[] }>('/api/photo-scenes'),
 
+  listRealismSkills: () =>
+    requestJson<{ skills: PhotoRealismSkillPublic[] }>('/api/realism-skills'),
+
   listPhotoCampaigns: (personaId?: string) =>
     requestJson<{ campaigns: PhotoCampaignIdea[] }>(
       personaId
@@ -122,6 +126,7 @@ export const api = {
     aspectRatio?: AspectRatio;
     outfitNote?: string;
     shotCount?: number;
+    realismSkillId?: string;
   }) =>
     requestJson<{ preview: PhotoIdeaPreview }>('/api/photo-shoots/preview-idea', {
       method: 'POST',
@@ -134,6 +139,7 @@ export const api = {
     outfitVariantId?: string;
     productImageUrl?: string;
     productName?: string;
+    realismSkillId?: string;
     items: Array<{
       campaignId?: string;
       campaignTitle?: string;
@@ -181,6 +187,7 @@ export const api = {
     plannedShots?: PhotoCampaignShotDraft[];
     productImageUrl?: string;
     productName?: string;
+    realismSkillId?: string;
     batchCount?: number;
     async?: boolean;
   }) =>
@@ -247,6 +254,7 @@ export const api = {
     topic: string;
     slideCount?: number;
     aspectRatio?: AspectRatio;
+    realismSkillId?: string;
   }) =>
     requestJson<{ post: IpPostEntity }>('/api/ip-posts/plan', {
       method: 'POST',
@@ -271,6 +279,7 @@ export const api = {
       hashtags?: string[];
       spokenScript?: string;
       starred?: boolean;
+      realismSkillId?: string;
       slides?: Array<Partial<IpPostSlide> & { id: string }>;
     }
   ) =>
@@ -279,14 +288,19 @@ export const api = {
       body: JSON.stringify(patch),
     }),
 
-  generateIpPostImages: (postId: string, slideIds?: string[], asyncMode = false) =>
+  generateIpPostImages: (
+    postId: string,
+    slideIds?: string[],
+    asyncMode = false,
+    realismSkillId?: string
+  ) =>
     requestJson<{
       post: IpPostEntity;
       generatedSlideIds: string[];
       user?: AccountProfile;
     }>(`/api/ip-posts/${encodeURIComponent(postId)}/generate-images`, {
       method: 'POST',
-      body: JSON.stringify({ slideIds, async: asyncMode }),
+      body: JSON.stringify({ slideIds, async: asyncMode, realismSkillId }),
     }),
 
   deleteIpPost: (postId: string) =>

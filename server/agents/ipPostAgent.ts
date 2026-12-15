@@ -16,6 +16,7 @@ import {
 import {
   getIpPlatformCardById,
   getVisualStyleOverlayById,
+  resolvePhotoRealismSkill,
   scanDiskOverlays,
   scanPhotoSceneTemplates,
 } from '../skills/skillRegistry.js';
@@ -68,15 +69,19 @@ export function buildIpPostPlannerContext(params: {
   topic: string;
   slideCount: number;
   aspectRatio: AspectRatio;
+  realismSkillId?: string;
   platformDir?: string;
   sceneDir?: string;
   overlayDir?: string;
   styleOverlayDir?: string;
+  realismSkillDir?: string;
 }): {
   instructions: string;
   input: string;
   loadedOverlays: string[];
   platformName: string;
+  realismSkillId?: string;
+  realismSkillName?: string;
 } {
   const overlays = scanDiskOverlays({
     stage: 'ip-post',
@@ -88,6 +93,10 @@ export function buildIpPostPlannerContext(params: {
     params.persona.profile.visualStyle?.presetId,
     params.styleOverlayDir
   );
+  const isRealisticStyle = !style || style.category === 'realistic';
+  const realismSkill = isRealisticStyle
+    ? resolvePhotoRealismSkill(params.realismSkillId, params.realismSkillDir)
+    : null;
   const scenes = scanPhotoSceneTemplates(params.sceneDir);
   const sceneSummary = scenes
     .map((s) => `- \`${s.id}\`: ${s.name}（${s.tagline}）`)
@@ -96,6 +105,11 @@ export function buildIpPostPlannerContext(params: {
   const sections: string[] = [];
   for (const ov of overlays) {
     sections.push(`## ${ov.name}\n${ov.content}`);
+  }
+  if (realismSkill) {
+    sections.push(
+      `## 当前去 AI 感摄影 Skill：${realismSkill.name}（${realismSkill.id}）\n${realismSkill.content}`
+    );
   }
   if (platform) {
     sections.push(
@@ -144,8 +158,13 @@ export function buildIpPostPlannerContext(params: {
   return {
     instructions: sections.join('\n\n'),
     input: JSON.stringify(inputPayload, null, 2),
-    loadedOverlays: overlays.map((o) => o.id),
+    loadedOverlays: [
+      ...overlays.map((o) => o.id),
+      ...(realismSkill ? [`realism:${realismSkill.id}`] : []),
+    ],
     platformName: platform?.name || params.platformId,
+    realismSkillId: realismSkill?.id,
+    realismSkillName: realismSkill?.shortLabel,
   };
 }
 
@@ -267,6 +286,7 @@ export async function planIpPost(params: {
   topic: string;
   slideCount: number;
   aspectRatio: AspectRatio;
+  realismSkillId?: string;
   settings: ProviderSettings;
   signal?: AbortSignal;
 }): Promise<PlannedIpPostDraft> {
@@ -276,6 +296,7 @@ export async function planIpPost(params: {
     topic: params.topic,
     slideCount: params.slideCount,
     aspectRatio: params.aspectRatio,
+    realismSkillId: params.realismSkillId,
   });
 
   const { modelProvider, channel } = createAgentsModelProvider(params.settings, params.signal);

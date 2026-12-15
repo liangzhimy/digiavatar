@@ -13,6 +13,8 @@ import { getEffectiveSettings, loadStore, mutateStore } from '../store.js';
 import {
   computeIpPostContentSignature,
   getIpPlatformCardById,
+  PHOTO_REALISM_NONE_ID,
+  resolvePhotoRealismSkill,
 } from '../skills/skillRegistry.js';
 import { planIpPost, type PlannedIpPostDraft } from '../agents/ipPostAgent.js';
 import {
@@ -67,6 +69,7 @@ export interface CreatePlannedIpPostInput {
   topic: string;
   slideCount?: number;
   aspectRatio?: AspectRatio;
+  realismSkillId?: string;
 }
 
 export async function createPlannedIpPost(
@@ -96,9 +99,17 @@ export async function createPlannedIpPost(
   const settings = deps.settingsOverride || getEffectiveSettings();
   const planFn = deps.planPostFn || planIpPost;
 
+  const resolvedRealism = resolvePhotoRealismSkill(input.realismSkillId);
+  const effectiveRealismId =
+    (input.realismSkillId || '').trim().toLowerCase() === PHOTO_REALISM_NONE_ID
+      ? PHOTO_REALISM_NONE_ID
+      : resolvedRealism?.id;
+  const effectiveRealismName = resolvedRealism?.shortLabel;
+
   const contentSignature = computeIpPostContentSignature({
     platformId,
     stylePresetId: persona.profile.visualStyle?.presetId,
+    realismSkillId: effectiveRealismId,
   });
 
   const planned: PlannedIpPostDraft = await planFn({
@@ -107,6 +118,7 @@ export async function createPlannedIpPost(
     topic,
     slideCount,
     aspectRatio,
+    realismSkillId: effectiveRealismId,
     settings,
   });
 
@@ -125,6 +137,8 @@ export async function createPlannedIpPost(
     hashtags: planned.hashtags,
     spokenScript: planned.spokenScript,
     visualStyle: persona.profile.visualStyle,
+    realismSkillId: effectiveRealismId,
+    realismSkillName: effectiveRealismName,
     contentSignature,
     slides: planned.slides,
     createdAt: now,
@@ -185,6 +199,7 @@ export async function createIpPostFromPhotoShoot(
   const contentSignature = computeIpPostContentSignature({
     platformId,
     stylePresetId: persona.profile.visualStyle?.presetId,
+    realismSkillId: shoot.realismSkillId,
   });
 
   const planned: PlannedIpPostDraft = await planFn({
@@ -193,6 +208,7 @@ export async function createIpPostFromPhotoShoot(
     topic,
     slideCount: readyPhotos.length,
     aspectRatio: shoot.aspectRatio,
+    realismSkillId: shoot.realismSkillId,
     settings,
   });
 
@@ -228,6 +244,8 @@ export async function createIpPostFromPhotoShoot(
     hashtags: planned.hashtags,
     spokenScript: planned.spokenScript,
     visualStyle: persona.profile.visualStyle,
+    realismSkillId: shoot.realismSkillId,
+    realismSkillName: shoot.realismSkillName,
     contentSignature,
     slides,
     createdAt: now,
@@ -334,6 +352,7 @@ export async function generateIpPostSlideImages(
   params: {
     postId: string;
     slideIds?: string[];
+    realismSkillId?: string;
   },
   deps: IpPostDeps = {}
 ): Promise<{
@@ -355,6 +374,17 @@ export async function generateIpPostSlideImages(
     throw new Error('没有需要生成配图的页面');
   }
 
+  const hasExplicitOverride = typeof params.realismSkillId === 'string' && params.realismSkillId.trim().length > 0;
+  const requestedRealismId = hasExplicitOverride ? params.realismSkillId!.trim() : post.realismSkillId;
+  const resolvedRealism = resolvePhotoRealismSkill(requestedRealismId);
+  const effectiveRealismId =
+    (requestedRealismId || '').trim().toLowerCase() === PHOTO_REALISM_NONE_ID
+      ? PHOTO_REALISM_NONE_ID
+      : resolvedRealism?.id;
+  const effectiveRealismName = resolvedRealism?.shortLabel;
+  const realismChanged =
+    hasExplicitOverride && effectiveRealismId !== (post.realismSkillId || undefined);
+
   const settings = deps.settingsOverride || getEffectiveSettings();
   const genFn = deps.generateImageFn || generateImageWithProvider;
   const planSlideFn = deps.planSlidePromptFn || planPhotoShootPrompt;
@@ -366,10 +396,14 @@ export async function generateIpPostSlideImages(
     slots.filter((s) => s.cropRightFace).map((s) => s.imageUrl)
   );
 
-  // 标记生成中
+  // 标记生成中（若切换了去 AI 感 Skill，同步更新记录）
   mutateStore((s) => {
     const p = (s.ipPosts || []).find((x) => x.id === params.postId);
     if (!p) return;
+    if (effectiveRealismId) {
+      p.realismSkillId = effectiveRealismId;
+      p.realismSkillName = effectiveRealismName;
+    }
     const idSet = new Set(targets.map((t) => t.id));
     for (const sl of p.slides) {
       if (idSet.has(sl.id)) {
@@ -382,7 +416,7 @@ export async function generateIpPostSlideImages(
 
   const results = await Promise.allSettled<{ slideId: string; image: GeneratedImageResult; prompt: string }>(
     targets.map(async (slide) => {
-      let prompt = (slide.imagePrompt || '').trim();
+      let prompt = realismChanged ? '' : (slide.imagePrompt || '').trim();
       if (!prompt) {
         const planned = await planSlideFn({
           persona,
@@ -390,6 +424,7 @@ export async function generateIpPostSlideImages(
           platformId: post.platformId,
           aspectRatio: post.aspectRatio,
           customPromptNote: slide.visualBrief,
+          realismSkillId: effectiveRealismId,
           slots,
           settings,
         });
@@ -498,6 +533,7 @@ export function updateIpPost(
     hashtags?: string[];
     spokenScript?: string;
     starred?: boolean;
+    realismSkillId?: string;
     slides?: UpdateIpPostSlidePatch[];
   },
   customStorePath?: string
@@ -519,6 +555,19 @@ export function updateIpPost(
       p.spokenScript = patch.spokenScript.slice(0, 1200);
     }
     if (typeof patch.starred === 'boolean') p.starred = patch.starred;
+    if (typeof patch.realismSkillId === 'string' && patch.realismSkillId.trim()) {
+      const clean = patch.realismSkillId.trim();
+      if (clean.toLowerCase() === PHOTO_REALISM_NONE_ID) {
+        p.realismSkillId = PHOTO_REALISM_NONE_ID;
+        p.realismSkillName = undefined;
+      } else {
+        const matched = resolvePhotoRealismSkill(clean);
+        if (matched) {
+          p.realismSkillId = matched.id;
+          p.realismSkillName = matched.shortLabel;
+        }
+      }
+    }
 
     if (Array.isArray(patch.slides)) {
       for (const sp of patch.slides) {

@@ -18,6 +18,7 @@ import {
 import {
   getVisualStyleOverlayById,
   listPublicIpPlatformCards,
+  listPublicPhotoRealismSkills,
   listPublicPhotoSceneTemplates,
   listPublicStageActionTemplates,
   listPublicVisualStylePresets,
@@ -323,6 +324,8 @@ export function sanitizePhotoShootForClient(shoot: IpPhotoShootEntity) {
     productImageUrl: shoot.productImageUrl,
     productName: shoot.productName,
     visualStyle: shoot.visualStyle,
+    realismSkillId: shoot.realismSkillId,
+    realismSkillName: shoot.realismSkillName,
     directorSummary: shoot.directorSummary,
     plannedShotCount: shoot.plannedShotCount,
     completedShotCount: shoot.completedShotCount,
@@ -366,6 +369,8 @@ export function sanitizeIpPostForClient(post: IpPostEntity) {
     hashtags: post.hashtags,
     spokenScript: post.spokenScript,
     visualStyle: post.visualStyle,
+    realismSkillId: post.realismSkillId,
+    realismSkillName: post.realismSkillName,
     starred: post.starred,
     createdAt: post.createdAt,
     updatedAt: post.updatedAt,
@@ -544,6 +549,13 @@ app.get('/api/photo-scenes', (_req, res) => {
   });
 });
 
+// ==================== 去 AI 感摄影 Skill 目录（热插拔 .md · 仅返回脱敏元数据） ====================
+app.get('/api/realism-skills', (_req, res) => {
+  res.json({
+    skills: listPublicPhotoRealismSkills(),
+  });
+});
+
 app.get('/api/photo-campaigns', (req, res) => {
   const personaId = typeof req.query.personaId === 'string' ? req.query.personaId : undefined;
   const campaigns = listPhotoCampaigns(personaId);
@@ -587,6 +599,7 @@ app.post('/api/photo-shoots/preview-idea', async (req, res) => {
       aspectRatio: typeof body.aspectRatio === 'string' ? (body.aspectRatio as AspectRatio) : undefined,
       outfitNote: typeof body.outfitNote === 'string' ? body.outfitNote : undefined,
       shotCount: typeof body.shotCount === 'number' ? body.shotCount : 4,
+      realismSkillId: typeof body.realismSkillId === 'string' ? body.realismSkillId : undefined,
     });
     res.json({ preview });
   } catch (err) {
@@ -648,6 +661,7 @@ app.post('/api/photo-shoots/batch-campaigns', async (req, res) => {
         outfitVariantId: typeof body.outfitVariantId === 'string' ? body.outfitVariantId : undefined,
         productImageUrl: typeof body.productImageUrl === 'string' ? body.productImageUrl : undefined,
         productName: typeof body.productName === 'string' ? body.productName : undefined,
+        realismSkillId: typeof body.realismSkillId === 'string' ? body.realismSkillId : undefined,
         items: rawItems,
       },
       {
@@ -738,6 +752,7 @@ app.post('/api/photo-shoots', async (req, res) => {
       plannedShots,
       productImageUrl: typeof body.productImageUrl === 'string' ? body.productImageUrl : undefined,
       productName: typeof body.productName === 'string' ? body.productName : undefined,
+      realismSkillId: typeof body.realismSkillId === 'string' ? body.realismSkillId : undefined,
       batchCount,
     };
 
@@ -894,6 +909,7 @@ app.post('/api/ip-posts/plan', async (req, res) => {
       topic: String(body.topic || '').trim(),
       slideCount: typeof body.slideCount === 'number' ? body.slideCount : undefined,
       aspectRatio: typeof body.aspectRatio === 'string' ? (body.aspectRatio as AspectRatio) : undefined,
+      realismSkillId: typeof body.realismSkillId === 'string' ? body.realismSkillId : undefined,
     });
     res.status(201).json({ post: sanitizeIpPostForClient(post) });
   } catch (err) {
@@ -923,6 +939,7 @@ app.patch('/api/ip-posts/:id', (req, res) => {
     hashtags: Array.isArray(body.hashtags) ? body.hashtags : undefined,
     spokenScript: typeof body.spokenScript === 'string' ? body.spokenScript : undefined,
     starred: typeof body.starred === 'boolean' ? body.starred : undefined,
+    realismSkillId: typeof body.realismSkillId === 'string' ? body.realismSkillId : undefined,
     slides: Array.isArray(body.slides) ? body.slides : undefined,
   });
   if (!updated) {
@@ -942,6 +959,8 @@ app.post('/api/ip-posts/:id/generate-images', async (req, res) => {
   const slideIds = Array.isArray(req.body?.slideIds)
     ? (req.body.slideIds as unknown[]).filter((x): x is string => typeof x === 'string')
     : undefined;
+  const realismSkillId =
+    typeof req.body?.realismSkillId === 'string' ? req.body.realismSkillId : undefined;
   const targets = resolveTargetSlidesForGeneration(existing, slideIds);
   const cost = Math.max(1, targets.length);
 
@@ -961,6 +980,7 @@ app.post('/api/ip-posts/:id/generate-images', async (req, res) => {
       void generateIpPostSlideImages({
         postId: existing.id,
         slideIds: targetIds,
+        realismSkillId,
       })
         .then((result) => {
           if (result.failedCount > 0) {
@@ -986,6 +1006,7 @@ app.post('/api/ip-posts/:id/generate-images', async (req, res) => {
     const result = await generateIpPostSlideImages({
       postId: existing.id,
       slideIds,
+      realismSkillId,
     });
     if (result.failedCount > 0) {
       billingService.refundCredit(
