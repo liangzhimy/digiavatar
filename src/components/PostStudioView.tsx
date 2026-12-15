@@ -32,6 +32,7 @@ import {
   IconTrash,
 } from './Icons.js';
 import { LanguageSwitcher } from './LanguageSwitcher.js';
+import { PersonaSwitcher } from './PersonaSwitcher.js';
 
 const SLIDE_COUNTS = [1, 3, 4, 6] as const;
 
@@ -44,11 +45,13 @@ const ROLE_LABELS: Record<IpPostSlide['role'], string> = {
 
 interface PostStudioViewProps {
   persona: PersonaEntity | null;
+  personas: PersonaEntity[];
   platforms: IpPlatformCardPublic[];
   posts: IpPostEntity[];
   shoots: IpPhotoShootEntity[];
   theme: 'atelier-light' | 'darkroom';
   onToggleTheme: () => void;
+  onSelectPersona: (personaId: string) => void;
   onPostUpserted: (post: IpPostEntity) => void;
   onPostDeleted: (postId: string) => void;
   onAccountUpdated: (user: AccountProfile) => void;
@@ -60,11 +63,13 @@ interface PostStudioViewProps {
 
 export const PostStudioView: React.FC<PostStudioViewProps> = ({
   persona,
+  personas,
   platforms,
   posts,
   shoots,
   theme,
   onToggleTheme,
+  onSelectPersona,
   onPostUpserted,
   onPostDeleted,
   onAccountUpdated,
@@ -123,6 +128,7 @@ export const PostStudioView: React.FC<PostStudioViewProps> = ({
       setPlanAspectRatio(matched.defaultAspectRatio);
     }
     setCreatingNew(false);
+    setActivePostId('');
     setActiveSlideIdx(0);
     setPhotoPickerOpen(false);
   }, [persona?.id, platforms]);
@@ -229,10 +235,6 @@ export const PostStudioView: React.FC<PostStudioViewProps> = ({
     );
   }
 
-  const faceVariant = persona.variants.find(
-    (v) => v.id === persona.faceLockVariantId || v.isFaceLockMaster
-  );
-  const faceUrl = faceVariant?.committedImageUrl || persona.coverImageUrl;
   const pillars = persona.profile.ipStrategy?.contentPillars || [];
 
   const handlePlanPost = async () => {
@@ -385,10 +387,14 @@ export const PostStudioView: React.FC<PostStudioViewProps> = ({
       <header className="stage-topbar">
         <div className="stage-heading">
           <h1 className="stage-serif-title">爆款图文工坊</h1>
-          <span className="ps-ip-pill">
-            {faceUrl ? <img src={faceUrl} alt={persona.name} /> : <span>{persona.name.slice(0, 1)}</span>}
-            <span>{persona.name}</span>
-          </span>
+          <PersonaSwitcher
+            variant="pill"
+            personas={personas}
+            activePersona={persona}
+            onSelectPersona={onSelectPersona}
+            onCreatePersona={onCreateIp}
+            testId="post-studio-persona-switcher"
+          />
           {personaPosts.length > 0 && !showPlannerForm && (
             <select
               className="studio-input post-switcher-select"

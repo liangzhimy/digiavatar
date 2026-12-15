@@ -32,6 +32,14 @@ import {
 import { PhotoShootView } from './components/PhotoShootView.js';
 import { PostStudioView } from './components/PostStudioView.js';
 import { AssetHubView } from './components/AssetHubView.js';
+import { PersonaSwitcher } from './components/PersonaSwitcher.js';
+import {
+  countWorkspaceItemsForPersona,
+  doesVideoClipMatchPersona,
+  isPersonaFaceLocked,
+  resolvePersonaSwitchOutcome,
+  SIDEBAR_WORKSHOP_GROUPS,
+} from './utils/personaWorkspace.js';
 import { useI18n } from './i18n/index.js';
 import {
   IconAlert,
@@ -997,18 +1005,74 @@ const StudioWorkspace: React.FC = () => {
   };
 
   const qa = activeCandidate?.qaReview;
-  /** 视频工作台 / 数字主播台自带人物选择，不跟随左侧当前 IP 高亮 */
-  const isGlobalWorkspace = workspaceMode === 'video' || workspaceMode === 'avatar-stage';
+
+  const workspaceCounts = useMemo(
+    () =>
+      countWorkspaceItemsForPersona({
+        personaId: activePersona?.id,
+        photoShoots,
+        ipPosts,
+        videoClips,
+        avatarStages,
+      }),
+    [activePersona?.id, photoShoots, ipPosts, videoClips, avatarStages]
+  );
+
+  const activePersonaFaceLocked = useMemo(
+    () => isPersonaFaceLocked(activePersona),
+    [activePersona]
+  );
+
+  const workshopEntryMap = useMemo(
+    () => new Map(IP_WORKSHOP_ENTRIES.map((entry) => [entry.mode, entry])),
+    []
+  );
+
+  const handleSelectPersona = useCallback(
+    (personaId: string) => {
+      const outcome = resolvePersonaSwitchOutcome({
+        currentWorkspaceMode: workspaceMode,
+        targetPersonaId: personaId,
+        avatarStages,
+        videoClips,
+      });
+      setActivePersonaId(outcome.nextPersonaId);
+      if (outcome.matchedStageId) {
+        setActiveAvatarStageId(outcome.matchedStageId);
+      }
+      if (outcome.matchedClipId) {
+        setActiveVideoClipId(outcome.matchedClipId);
+      }
+      setDrawerMode(null);
+      setStyleJustChanged(false);
+    },
+    [workspaceMode, avatarStages, videoClips]
+  );
 
   const handleNavigateWorkspace = (mode: IpWorkspaceMode) => {
     setDrawerMode(null);
     if (mode === 'persona') setStyleJustChanged(false);
+    if (activePersona) {
+      if (mode === 'avatar-stage') {
+        const curStage = avatarStages.find((st) => st.id === activeAvatarStageId);
+        if (!curStage || curStage.personaId !== activePersona.id) {
+          const matched = avatarStages.find((st) => st.personaId === activePersona.id);
+          if (matched) setActiveAvatarStageId(matched.id);
+        }
+      } else if (mode === 'video') {
+        const curClip = videoClips.find((c) => c.id === activeVideoClipId);
+        if (!curClip || !doesVideoClipMatchPersona(curClip, activePersona.id)) {
+          const matched = videoClips.find((c) => doesVideoClipMatchPersona(c, activePersona.id));
+          if (matched) setActiveVideoClipId(matched.id);
+        }
+      }
+    }
     setWorkspaceMode(mode);
   };
 
   return (
     <div className="studio-root">
-      {/* 左侧暖沙磨砂边栏 */}
+      {/* 左侧暖沙磨砂边栏：顶部先定数字人，再按创作流水线进工坊 */}
       <aside className="sand-sidebar">
         <div className="brand-row">
           <div className="brand-emblem">
@@ -1020,146 +1084,103 @@ const StudioWorkspace: React.FC = () => {
           </span>
         </div>
 
-        {/* 当前 IP 的内容工坊：档案 → 定妆 → 写真 → 图文 → 视频 → 素材库 */}
-        <div className="sidebar-section">
-          <div className="sidebar-label">
-            内容工坊{activePersona ? ` · ${activePersona.name}` : ''}
-          </div>
-          <button
-            type="button"
-            className={`nav-item compact ${workspaceMode === 'ip-home' ? 'active' : ''}`}
-            onClick={() => handleNavigateWorkspace('ip-home')}
-          >
-            <span className="nav-item-left">
-              <span className="nav-icon-well">
-                <IconHead size={14} />
-              </span>
-              <span>IP 档案室</span>
-            </span>
-          </button>
-          {IP_WORKSHOP_ENTRIES.map((entry) => {
-            const isLive =
-              entry.mode === 'video'
-                ? videoClips.some((c) => c.generationStatus === 'generating')
-                : entry.mode === 'avatar-stage'
-                  ? avatarStages.some((st) => st.clips.some((c) => c.generationStatus === 'generating'))
-                  : false;
-            const count =
-              entry.mode === 'photo-shoot'
-                ? activePersona
-                  ? photoShoots.filter((s) => s.personaId === activePersona.id).length
-                  : photoShoots.length
-                : entry.mode === 'post-studio'
-                  ? activePersona
-                    ? ipPosts.filter((p) => p.personaId === activePersona.id).length
-                    : ipPosts.length
-                  : entry.mode === 'video'
-                    ? videoClips.length
-                    : entry.mode === 'avatar-stage'
-                      ? avatarStages.length
-                      : null;
-            return (
-              <button
-                key={entry.mode}
-                type="button"
-                className={`nav-item compact ${workspaceMode === entry.mode ? 'active' : ''}`}
-                onClick={() => handleNavigateWorkspace(entry.mode)}
-              >
-                <span className="nav-item-left">
-                  <span className="nav-icon-well">{entry.icon}</span>
-                  <span>{entry.title}</span>
-                </span>
-                {entry.status === 'soon' ? (
-                  <span className="ip-soon-tag">即将上线</span>
-                ) : isLive ? (
-                  <span className="vwb-live-dot" title="有内容正在渲染中" />
-                ) : count !== null ? (
-                  <span className="count-pill">{count}</span>
-                ) : null}
-              </button>
-            );
-          })}
+        {/* 顶部全局当前数字人切换器：任何工坊下切换都不乱跳页 */}
+        <div className="sidebar-section sidebar-persona-section">
+          <PersonaSwitcher
+            variant="sidebar"
+            personas={personas}
+            activePersona={activePersona}
+            onSelectPersona={handleSelectPersona}
+            onCreatePersona={() => setCreateOpen(true)}
+            testId="sidebar-persona-switcher"
+          />
         </div>
 
-        {/* 我的个人 IP 列表 */}
+        {/* 按创作流程分组的内容工坊导航（全部围绕上方当前数字人） */}
         <div className="sidebar-section grow">
-          <div className="sidebar-label sidebar-label-row">
-            <span>我的 IP</span>
-            <button
-              type="button"
-              className="sidebar-label-action"
-              title="新建个人 IP"
-              aria-label="新建个人 IP"
-              onClick={() => setCreateOpen(true)}
-            >
-              <IconPlus size={12} />
-            </button>
-          </div>
-          <div className="sidebar-scroll">
-            {personas.map((p) => {
-              const faceV = p.variants.find(
-                (v) => v.id === p.faceLockVariantId || v.isFaceLockMaster
-              );
-              const thumb =
-                faceV?.committedImageUrl ||
-                p.coverImageUrl ||
-                p.variants.find((v) => v.committedImageUrl)?.committedImageUrl;
-              const locked = Boolean(faceV?.committedImageUrl);
-              const active = !isGlobalWorkspace && p.id === activePersona?.id;
-              const isTwin = p.profile.ipStrategy?.identitySource === 'real_twin';
-              const niche = p.profile.ipStrategy?.niche;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={`nav-item ${active ? 'active' : ''}`}
-                  onClick={() => {
-                    if (isGlobalWorkspace) setWorkspaceMode('ip-home');
-                    setActivePersonaId(p.id);
-                    setDrawerMode(null);
-                    setStyleJustChanged(false);
-                  }}
-                >
-                  <span className="nav-item-left">
-                    <span className="nav-icon-well">
-                      {thumb ? <img src={thumb} alt={p.name} /> : p.name.slice(0, 1)}
-                    </span>
-                    <span className="nav-text-stack">
-                      <span className="nav-primary-text">{p.name}</span>
-                      <span className="nav-sub-text">
-                        {isTwin
-                          ? `真人分身${niche ? ` · ${niche}` : ''}`
-                          : niche
-                            ? `虚拟 IP · ${niche}`
-                            : p.profile.visualStyle?.category === 'cg'
-                              ? `CG · ${p.roleBadge}`
-                              : p.profile.visualStyle?.category === 'comic'
-                                ? `${t('vstyle.shortComicBadge')} · ${p.roleBadge}`
-                                : p.roleBadge}
+          <div className="sidebar-scroll sidebar-nav-groups">
+            {SIDEBAR_WORKSHOP_GROUPS.map((group) => (
+              <div key={group.id} className="sidebar-nav-group">
+                <div className="sidebar-label">{group.label}</div>
+                {group.modes.map((mode) => {
+                  if (mode === 'ip-home') {
+                    return (
+                      <button
+                        key="ip-home"
+                        type="button"
+                        className={`nav-item compact ${workspaceMode === 'ip-home' ? 'active' : ''}`}
+                        onClick={() => handleNavigateWorkspace('ip-home')}
+                      >
+                        <span className="nav-item-left">
+                          <span className="nav-icon-well">
+                            <IconHead size={14} />
+                          </span>
+                          <span>IP 档案室</span>
+                        </span>
+                      </button>
+                    );
+                  }
+                  const entry = workshopEntryMap.get(mode);
+                  if (!entry) return null;
+                  const isLive =
+                    entry.mode === 'video'
+                      ? videoClips.some(
+                          (c) =>
+                            c.generationStatus === 'generating' &&
+                            (!activePersona || doesVideoClipMatchPersona(c, activePersona.id))
+                        )
+                      : entry.mode === 'avatar-stage'
+                        ? avatarStages.some(
+                            (st) =>
+                              (!activePersona || st.personaId === activePersona.id) &&
+                              st.clips.some((c) => c.generationStatus === 'generating')
+                          )
+                        : entry.mode === 'photo-shoot'
+                          ? photoShoots.some(
+                              (s) =>
+                                (!activePersona || s.personaId === activePersona.id) &&
+                                s.generationStatus === 'generating'
+                            )
+                          : false;
+                  const count =
+                    entry.mode === 'photo-shoot'
+                      ? workspaceCounts.photoShoot
+                      : entry.mode === 'post-studio'
+                        ? workspaceCounts.postStudio
+                        : entry.mode === 'video'
+                          ? workspaceCounts.video
+                          : entry.mode === 'avatar-stage'
+                            ? workspaceCounts.avatarStage
+                            : null;
+                  const showFaceAlert =
+                    entry.mode === 'persona' && Boolean(activePersona) && !activePersonaFaceLocked;
+                  return (
+                    <button
+                      key={entry.mode}
+                      type="button"
+                      className={`nav-item compact ${workspaceMode === entry.mode ? 'active' : ''}`}
+                      onClick={() => handleNavigateWorkspace(entry.mode)}
+                    >
+                      <span className="nav-item-left">
+                        <span className="nav-icon-well">{entry.icon}</span>
+                        <span>{entry.title}</span>
                       </span>
-                    </span>
-                  </span>
-                  {locked && (
-                    <span className="lime-check-box" title={t('nav.lockedFace')}>
-                      <IconCheck size={10} />
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-
-            <button
-              type="button"
-              className="nav-item"
-              onClick={() => setCreateOpen(true)}
-            >
-              <span className="nav-item-left">
-                <span className="nav-icon-well">
-                  <IconPlus size={14} />
-                </span>
-                <span>新建个人 IP</span>
-              </span>
-            </button>
+                      {entry.status === 'soon' ? (
+                        <span className="ip-soon-tag">即将上线</span>
+                      ) : isLive ? (
+                        <span className="vwb-live-dot" title="有内容正在渲染中" />
+                      ) : showFaceAlert ? (
+                        <span className="sidebar-amber-pill" title="建议先完成锁脸">
+                          待锁脸
+                        </span>
+                      ) : count !== null ? (
+                        <span className="count-pill">{count}</span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </div>
         </div>
 
@@ -1215,11 +1236,13 @@ const StudioWorkspace: React.FC = () => {
         {workspaceMode === 'ip-home' ? (
           <IpHomeView
             persona={activePersona}
+            personas={personas}
             platforms={ipPlatforms}
             theme={theme}
             onToggleTheme={() =>
               setTheme((th) => (th === 'atelier-light' ? 'darkroom' : 'atelier-light'))
             }
+            onSelectPersona={handleSelectPersona}
             onNavigate={handleNavigateWorkspace}
             onPersonaUpdated={upsertPersona}
             onCreateIp={() => setCreateOpen(true)}
@@ -1228,6 +1251,7 @@ const StudioWorkspace: React.FC = () => {
         ) : workspaceMode === 'photo-shoot' ? (
           <PhotoShootView
             persona={activePersona}
+            personas={personas}
             platforms={ipPlatforms}
             scenes={photoScenes}
             shoots={photoShoots}
@@ -1235,6 +1259,7 @@ const StudioWorkspace: React.FC = () => {
             onToggleTheme={() =>
               setTheme((th) => (th === 'atelier-light' ? 'darkroom' : 'atelier-light'))
             }
+            onSelectPersona={handleSelectPersona}
             onShootUpserted={upsertPhotoShoot}
             onShootsUpserted={upsertPhotoShootsBatch}
             onShootDeleted={removePhotoShoot}
@@ -1249,6 +1274,7 @@ const StudioWorkspace: React.FC = () => {
         ) : workspaceMode === 'post-studio' ? (
           <PostStudioView
             persona={activePersona}
+            personas={personas}
             platforms={ipPlatforms}
             posts={ipPosts}
             shoots={photoShoots}
@@ -1256,6 +1282,7 @@ const StudioWorkspace: React.FC = () => {
             onToggleTheme={() =>
               setTheme((th) => (th === 'atelier-light' ? 'darkroom' : 'atelier-light'))
             }
+            onSelectPersona={handleSelectPersona}
             onPostUpserted={upsertIpPost}
             onPostDeleted={removeIpPost}
             onAccountUpdated={updateAccountUser}
@@ -1267,6 +1294,7 @@ const StudioWorkspace: React.FC = () => {
         ) : workspaceMode === 'asset-hub' ? (
           <AssetHubView
             persona={activePersona}
+            personas={personas}
             platforms={ipPlatforms}
             shoots={photoShoots}
             posts={ipPosts}
@@ -1275,6 +1303,7 @@ const StudioWorkspace: React.FC = () => {
             onToggleTheme={() =>
               setTheme((th) => (th === 'atelier-light' ? 'darkroom' : 'atelier-light'))
             }
+            onSelectPersona={handleSelectPersona}
             onNavigate={handleNavigateWorkspace}
             onShootUpserted={upsertPhotoShoot}
             onPostUpserted={upsertIpPost}
@@ -1286,12 +1315,15 @@ const StudioWorkspace: React.FC = () => {
             stages={avatarStages}
             activeStageId={activeAvatarStageId}
             personas={personas}
+            activePersona={activePersona}
             visualStyles={visualStyles}
             creditCosts={videoCreditCosts}
             theme={theme}
             onToggleTheme={() =>
               setTheme((th) => (th === 'atelier-light' ? 'darkroom' : 'atelier-light'))
             }
+            onSelectPersona={handleSelectPersona}
+            onCreateIp={() => setCreateOpen(true)}
             onSelectStage={setActiveAvatarStageId}
             onStageUpserted={upsertAvatarStage}
             onStageDeleted={removeAvatarStage}
@@ -1306,12 +1338,15 @@ const StudioWorkspace: React.FC = () => {
             clips={videoClips}
             activeClipId={activeVideoClipId}
             personas={personas}
+            activePersona={activePersona}
             visualStyles={visualStyles}
             creditCosts={videoCreditCosts}
             theme={theme}
             onToggleTheme={() =>
               setTheme((th) => (th === 'atelier-light' ? 'darkroom' : 'atelier-light'))
             }
+            onSelectPersona={handleSelectPersona}
+            onCreateIp={() => setCreateOpen(true)}
             onSelectClip={setActiveVideoClipId}
             onClipUpserted={upsertVideoClip}
             onClipDeleted={removeVideoClip}
@@ -1325,7 +1360,15 @@ const StudioWorkspace: React.FC = () => {
         <main className="studio-stage">
           <header className="stage-topbar">
             <div className="stage-heading">
-              <h1 className="stage-serif-title">{activePersona?.name || 'Musea'}</h1>
+              <h1 className="stage-serif-title">定妆锚点</h1>
+              <PersonaSwitcher
+                variant="pill"
+                personas={personas}
+                activePersona={activePersona}
+                onSelectPersona={handleSelectPersona}
+                onCreatePersona={() => setCreateOpen(true)}
+                testId="persona-stage-switcher"
+              />
               <div className="workspace-mode-tabs" role="tablist">
                 <button
                   type="button"

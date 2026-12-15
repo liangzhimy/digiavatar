@@ -28,6 +28,7 @@ import {
   IconSunMoon,
 } from './Icons.js';
 import { LanguageSwitcher } from './LanguageSwitcher.js';
+import { PersonaSwitcher } from './PersonaSwitcher.js';
 
 const KIND_LABELS: Record<IpAssetKind, string> = {
   photo: '场景写真',
@@ -38,12 +39,14 @@ const KIND_LABELS: Record<IpAssetKind, string> = {
 
 interface AssetHubViewProps {
   persona: PersonaEntity | null;
+  personas: PersonaEntity[];
   platforms: IpPlatformCardPublic[];
   shoots: IpPhotoShootEntity[];
   posts: IpPostEntity[];
   refreshKey: string;
   theme: 'atelier-light' | 'darkroom';
   onToggleTheme: () => void;
+  onSelectPersona: (personaId: string) => void;
   onNavigate: (mode: IpWorkspaceMode) => void;
   onShootUpserted: (shoot: IpPhotoShootEntity) => void;
   onPostUpserted: (post: IpPostEntity) => void;
@@ -53,12 +56,14 @@ interface AssetHubViewProps {
 
 export const AssetHubView: React.FC<AssetHubViewProps> = ({
   persona,
+  personas,
   platforms,
   shoots,
   posts,
   refreshKey,
   theme,
   onToggleTheme,
+  onSelectPersona,
   onNavigate,
   onShootUpserted,
   onPostUpserted,
@@ -73,6 +78,10 @@ export const AssetHubView: React.FC<AssetHubViewProps> = ({
   const [query, setQuery] = useState('');
   const [packingId, setPackingId] = useState<string | null>(null);
   const [previewItem, setPreviewItem] = useState<IpAssetHubItem | null>(null);
+
+  useEffect(() => {
+    setPreviewItem(null);
+  }, [persona?.id]);
 
   const loadHub = useCallback(async () => {
     if (!persona) {
@@ -129,10 +138,6 @@ export const AssetHubView: React.FC<AssetHubViewProps> = ({
     );
   }
 
-  const faceVariant = persona.variants.find(
-    (v) => v.id === persona.faceLockVariantId || v.isFaceLockMaster
-  );
-  const faceUrl = faceVariant?.committedImageUrl || persona.coverImageUrl;
   const counts = hub?.counts || {
     total: 0,
     anchor: 0,
@@ -223,10 +228,14 @@ export const AssetHubView: React.FC<AssetHubViewProps> = ({
       <header className="stage-topbar">
         <div className="stage-heading">
           <h1 className="stage-serif-title">IP 素材库</h1>
-          <span className="ps-ip-pill">
-            {faceUrl ? <img src={faceUrl} alt={persona.name} /> : <span>{persona.name.slice(0, 1)}</span>}
-            <span>{persona.name}</span>
-          </span>
+          <PersonaSwitcher
+            variant="pill"
+            personas={personas}
+            activePersona={persona}
+            onSelectPersona={onSelectPersona}
+            onCreatePersona={onCreateIp}
+            testId="asset-hub-persona-switcher"
+          />
           <span className="ip-completeness-pill">共沉淀 {counts.total} 份跨工坊资产</span>
         </div>
         <div className="topbar-tools">

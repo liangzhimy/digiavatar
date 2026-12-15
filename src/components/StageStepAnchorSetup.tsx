@@ -192,7 +192,7 @@ export const StageStepAnchorSetup: React.FC<StageStepAnchorSetupProps> = ({
               })}
             </div>
           ) : (
-            <p className="avs-muted-tip">请先在左侧「人物资产」工作台创建至少一位人物形象。</p>
+            <p className="avs-muted-tip">还没有数字人，请先点击左侧顶部切换卡新建至少一位数字人。</p>
           )}
         </div>
       </section>

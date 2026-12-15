@@ -13,6 +13,7 @@ import type {
   VisualStylePresetPublic,
 } from '../types.js';
 import { LanguageSwitcher } from './LanguageSwitcher.js';
+import { PersonaSwitcher } from './PersonaSwitcher.js';
 import { getClientDurationCreditBreakdown } from './StageProductionTools.js';
 import { StageSimpleOptionsDrawer } from './StageSimpleOptionsDrawer.js';
 import {
@@ -49,11 +50,14 @@ export interface StageSimpleGeneratorProps {
   stages: AvatarStageEntity[];
   activeStage: AvatarStageEntity | null;
   personas: PersonaEntity[];
+  activePersona?: PersonaEntity | null;
   templates: StageActionTemplatePublic[];
   visualStyles: VisualStylePresetPublic[];
   creditCosts: VideoCreditCosts;
   theme: 'atelier-light' | 'darkroom';
   onToggleTheme: () => void;
+  onSelectPersona?: (personaId: string) => void;
+  onCreateIp?: () => void;
   onSelectStage: (stageId: string) => void;
   onStageUpserted: (stage: AvatarStageEntity, select?: boolean) => void;
   onAccountUpdated: (user: AccountProfile) => void;
@@ -83,11 +87,14 @@ export const StageSimpleGenerator: React.FC<StageSimpleGeneratorProps> = ({
   stages,
   activeStage,
   personas,
+  activePersona,
   templates,
   visualStyles,
   creditCosts,
   theme,
   onToggleTheme,
+  onSelectPersona,
+  onCreateIp,
   onSelectStage,
   onStageUpserted,
   onAccountUpdated,
@@ -99,17 +106,25 @@ export const StageSimpleGenerator: React.FC<StageSimpleGeneratorProps> = ({
 }) => {
   const sortedTemplates = useMemo(() => sortTemplatesForSimpleMode(templates), [templates]);
 
-  // 1. 选中的人物
+  // 1. 选中的人物（与全局当前数字人双向同步）
   const [selectedPersonaId, setSelectedPersonaId] = useState<string>(
-    () => activeStage?.personaId || personas[0]?.id || ''
+    () => activePersona?.id || activeStage?.personaId || personas[0]?.id || ''
   );
+
+  // 当用户在侧边栏切换卡或顶栏胶囊切换全局数字人时，自动同步主播台人物
+  useEffect(() => {
+    if (activePersona?.id && activePersona.id !== selectedPersonaId) {
+      setSelectedPersonaId(activePersona.id);
+      setPreviewClipId(null);
+    }
+  }, [activePersona?.id]);
 
   useEffect(() => {
     if (!personas.length) return;
     if (!selectedPersonaId || !personas.some((p) => p.id === selectedPersonaId)) {
-      setSelectedPersonaId(activeStage?.personaId || personas[0]!.id);
+      setSelectedPersonaId(activePersona?.id || activeStage?.personaId || personas[0]!.id);
     }
-  }, [personas, activeStage?.personaId, selectedPersonaId]);
+  }, [personas, activePersona?.id, activeStage?.personaId, selectedPersonaId]);
 
   const selectedPersona = useMemo(
     () => personas.find((p) => p.id === selectedPersonaId) || personas[0] || null,
@@ -318,10 +333,11 @@ export const StageSimpleGenerator: React.FC<StageSimpleGeneratorProps> = ({
   const queueProgressPct =
     batchJob && batchJob.total > 0 ? Math.round((queueDoneCount / batchJob.total) * 100) : 0;
 
-  // 切换人物时同步关联主播台和默认预览片
+  // 切换人物时同步关联主播台、默认预览片与全局当前数字人
   const handleSelectPersona = (personaId: string) => {
     setSelectedPersonaId(personaId);
     setPreviewClipId(null);
+    onSelectPersona?.(personaId);
     const st = findMatchingStageForPersona(stages, personaId);
     if (st) {
       onSelectStage(st.id);
@@ -746,10 +762,18 @@ export const StageSimpleGenerator: React.FC<StageSimpleGeneratorProps> = ({
 
   return (
     <div className="avs-simple-shell" data-testid="stage-simple-generator">
-      {/* 极简顶部栏：标题 + 唯一的「⚙ 高级选项」按钮 */}
+      {/* 极简顶部栏：标题 + 数字人切换胶囊 + 「⚙ 高级选项」按钮 */}
       <header className="stage-topbar vwb-topbar avs-simple-topbar">
         <div className="avs-simple-heading">
-          <h1 className="stage-serif-title">数字人视频</h1>
+          <h1 className="stage-serif-title">数字主播台</h1>
+          <PersonaSwitcher
+            variant="pill"
+            personas={personas}
+            activePersona={selectedPersona}
+            onSelectPersona={handleSelectPersona}
+            onCreatePersona={onCreateIp}
+            testId="avatar-stage-persona-switcher"
+          />
           <span className="avs-simple-sub">选人物 · 选模板 · 写文案，一键出片</span>
         </div>
 
@@ -829,8 +853,13 @@ export const StageSimpleGenerator: React.FC<StageSimpleGeneratorProps> = ({
                 })}
               </div>
             ) : (
-              <div className="avs-log-empty">
-                还没有人物形象，请先在左侧「人物资产」创建一位人物。
+              <div className="avs-log-empty" style={{ display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'flex-start' }}>
+                <span>还没有数字人形象，先新建一位吧。</span>
+                {onCreateIp && (
+                  <button type="button" className="btn-flat primary" onClick={onCreateIp}>
+                    + 新建数字人
+                  </button>
+                )}
               </div>
             )}
           </div>

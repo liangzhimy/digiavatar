@@ -10,7 +10,7 @@
     "start": "tsx server/index.ts",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "AVATOR_DISABLE_LISTEN=1 tsx --test server/tests/skillFirstAst.test.ts server/tests/refinePlan.test.ts server/tests/yoliokuAndStore.test.ts server/tests/ipProtection.test.ts server/tests/billingAndCompliance.test.ts server/tests/videoWorkbench.test.ts server/tests/avatarStage.test.ts server/tests/avatarStageQuality.test.ts server/tests/avatarStageLive.test.ts server/tests/avatarStageProduction.test.ts server/tests/avatarStageReusable.test.ts server/tests/avatarStageWizard.test.ts server/tests/ipStudioFoundation.test.ts server/tests/photoShoot.test.ts server/tests/ipPostStudio.test.ts server/tests/ipAssetHub.test.ts",
+    "test": "AVATOR_DISABLE_LISTEN=1 tsx --test server/tests/skillFirstAst.test.ts server/tests/refinePlan.test.ts server/tests/yoliokuAndStore.test.ts server/tests/ipProtection.test.ts server/tests/billingAndCompliance.test.ts server/tests/videoWorkbench.test.ts server/tests/avatarStage.test.ts server/tests/avatarStageQuality.test.ts server/tests/avatarStageLive.test.ts server/tests/avatarStageProduction.test.ts server/tests/avatarStageReusable.test.ts server/tests/avatarStageWizard.test.ts server/tests/ipStudioFoundation.test.ts server/tests/photoShoot.test.ts server/tests/ipPostStudio.test.ts server/tests/ipAssetHub.test.ts server/tests/personaWorkspaceUx.test.ts",
     "yolioku:sync": "tsx scripts/sync-yolioku.ts"
   },
   "dependencies": {

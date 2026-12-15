@@ -13,6 +13,8 @@ import type {
 } from '../types.js';
 import { VisualStyleTopbarSwitcher } from './VisualStylePicker.js';
 import { LanguageSwitcher } from './LanguageSwitcher.js';
+import { PersonaSwitcher } from './PersonaSwitcher.js';
+import { doesVideoClipMatchPersona } from '../utils/personaWorkspace.js';
 import {
   IconAlert,
   IconCheck,
@@ -36,10 +38,13 @@ export interface VideoWorkbenchViewProps {
   clips: VideoClipEntity[];
   activeClipId: string;
   personas: PersonaEntity[];
+  activePersona?: PersonaEntity | null;
   visualStyles: VisualStylePresetPublic[];
   creditCosts: VideoCreditCosts;
   theme: 'atelier-light' | 'darkroom';
   onToggleTheme: () => void;
+  onSelectPersona?: (personaId: string) => void;
+  onCreateIp?: () => void;
   onSelectClip: (clipId: string) => void;
   onClipUpserted: (clip: VideoClipEntity, select?: boolean) => void;
   onClipDeleted: (clipId: string) => void;
@@ -123,10 +128,13 @@ export const VideoWorkbenchView: React.FC<VideoWorkbenchViewProps> = ({
   clips,
   activeClipId,
   personas,
+  activePersona,
   visualStyles,
   creditCosts,
   theme,
   onToggleTheme,
+  onSelectPersona,
+  onCreateIp,
   onSelectClip,
   onClipUpserted,
   onClipDeleted,
@@ -148,11 +156,25 @@ export const VideoWorkbenchView: React.FC<VideoWorkbenchViewProps> = ({
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
   const [replaceTargetIdx, setReplaceTargetIdx] = useState<number | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [filterByActivePersona, setFilterByActivePersona] = useState(false);
   const replaceFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const visibleClips = useMemo(() => {
+    if (!filterByActivePersona || !activePersona) return clips;
+    return clips.filter((c) => doesVideoClipMatchPersona(c, activePersona.id));
+  }, [clips, filterByActivePersona, activePersona]);
+
+  const activePersonaClipsCount = useMemo(
+    () =>
+      activePersona
+        ? clips.filter((c) => doesVideoClipMatchPersona(c, activePersona.id)).length
+        : clips.length,
+    [clips, activePersona]
+  );
+
   const activeClip = useMemo(
-    () => clips.find((c) => c.id === activeClipId) || clips[0] || null,
-    [clips, activeClipId]
+    () => visibleClips.find((c) => c.id === activeClipId) || visibleClips[0] || null,
+    [visibleClips, activeClipId]
   );
 
   useEffect(() => {
@@ -235,6 +257,9 @@ export const VideoWorkbenchView: React.FC<VideoWorkbenchViewProps> = ({
   const handleCreateNewClip = useCallback(
     async (personaIds: string[] = []) => {
       try {
+        if (personaIds.length === 1 && personaIds[0]) {
+          onSelectPersona?.(personaIds[0]);
+        }
         const res = await api.createVideoClip({
           personaIds,
           aspectRatio: '9:16',
@@ -248,7 +273,7 @@ export const VideoWorkbenchView: React.FC<VideoWorkbenchViewProps> = ({
         onNotify(err instanceof Error ? err.message : '新建视频片段失败');
       }
     },
-    [onClipUpserted, onNotify]
+    [onClipUpserted, onNotify, onSelectPersona]
   );
 
   const handlePatchClip = useCallback(
@@ -487,6 +512,17 @@ export const VideoWorkbenchView: React.FC<VideoWorkbenchViewProps> = ({
             <h1 className="stage-serif-title">视频工作台</h1>
           )}
 
+          {onSelectPersona && (
+            <PersonaSwitcher
+              variant="pill"
+              personas={personas}
+              activePersona={activePersona || null}
+              onSelectPersona={onSelectPersona}
+              onCreatePersona={onCreateIp}
+              testId="video-workbench-persona-switcher"
+            />
+          )}
+
           {activeClip && (
             <div className="workspace-mode-tabs" role="tablist">
               <button
@@ -595,9 +631,9 @@ export const VideoWorkbenchView: React.FC<VideoWorkbenchViewProps> = ({
             <button
               type="button"
               className="btn-flat vwb-topbar-new-btn"
-              onClick={() => void handleCreateNewClip([])}
+              onClick={() => void handleCreateNewClip(activePersona ? [activePersona.id] : [])}
             >
-              <IconPlus size={13} /> 新建片段
+              <IconPlus size={13} /> {activePersona ? `以「${activePersona.name}」新建片段` : '新建片段'}
             </button>
           )}
 
@@ -615,11 +651,27 @@ export const VideoWorkbenchView: React.FC<VideoWorkbenchViewProps> = ({
         </div>
       </header>
 
-      {/* 轻量横向片段序列带（仅在已有片段时出现，彻底消除双侧边栏割裂感） */}
+      {/* 轻量横向片段序列带（支持一键按当前数字人筛选，不丢弃旧自由片段） */}
       {clips.length > 0 && (
         <div className="vwb-clip-ribbon" aria-label="视频片段序列">
+          {activePersona && (
+            <button
+              type="button"
+              className={`vwb-ribbon-filter-btn ${filterByActivePersona ? 'active' : ''}`}
+              title={
+                filterByActivePersona
+                  ? '点击查看全部视频片段'
+                  : `点击仅看与「${activePersona.name}」相关的片段`
+              }
+              onClick={() => setFilterByActivePersona((v) => !v)}
+            >
+              {filterByActivePersona
+                ? `仅看 ${activePersona.name} (${activePersonaClipsCount})`
+                : `全部 (${clips.length})`}
+            </button>
+          )}
           <div className="vwb-clip-ribbon-scroll">
-            {clips.map((clip, idx) => {
+            {visibleClips.map((clip, idx) => {
               const isSelected = clip.id === activeClip?.id;
               const thumb =
                 clip.candidates[0]?.coverImageUrl || clip.referenceSlots[0]?.imageUrl;
@@ -654,7 +706,7 @@ export const VideoWorkbenchView: React.FC<VideoWorkbenchViewProps> = ({
                   </div>
                   <div className="vwb-ribbon-meta">
                     <div className="vwb-ribbon-name">
-                      <span className="vwb-ribbon-idx">#{clips.length - idx}</span>
+                      <span className="vwb-ribbon-idx">#{visibleClips.length - idx}</span>
                       <span>{clip.title}</span>
                     </div>
                     <div className="vwb-ribbon-sub">
@@ -683,8 +735,8 @@ export const VideoWorkbenchView: React.FC<VideoWorkbenchViewProps> = ({
           <button
             type="button"
             className="vwb-ribbon-new-btn"
-            onClick={() => void handleCreateNewClip([])}
-            title="新建空白视频片段"
+            onClick={() => void handleCreateNewClip(activePersona ? [activePersona.id] : [])}
+            title={activePersona ? `以「${activePersona.name}」为主角新建视频片段` : '新建空白视频片段'}
           >
             <IconPlus size={13} /> 新建片段
           </button>

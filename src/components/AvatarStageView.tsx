@@ -41,10 +41,13 @@ export interface AvatarStageViewProps {
   stages: AvatarStageEntity[];
   activeStageId: string;
   personas: PersonaEntity[];
+  activePersona?: PersonaEntity | null;
   visualStyles: VisualStylePresetPublic[];
   creditCosts: VideoCreditCosts;
   theme: 'atelier-light' | 'darkroom';
   onToggleTheme: () => void;
+  onSelectPersona?: (personaId: string) => void;
+  onCreateIp?: () => void;
   onSelectStage: (stageId: string) => void;
   onStageUpserted: (stage: AvatarStageEntity, select?: boolean) => void;
   onStageDeleted: (stageId: string) => void;
@@ -66,10 +69,13 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
   stages,
   activeStageId,
   personas,
+  activePersona,
   visualStyles,
   creditCosts,
   theme,
   onToggleTheme,
+  onSelectPersona,
+  onCreateIp,
   onSelectStage,
   onStageUpserted,
   onStageDeleted,
@@ -401,11 +407,14 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
           stages={stages}
           activeStage={activeStage}
           personas={personas}
+          activePersona={activePersona}
           templates={stageTemplates}
           visualStyles={visualStyles}
           creditCosts={creditCosts}
           theme={theme}
           onToggleTheme={onToggleTheme}
+          onSelectPersona={onSelectPersona}
+          onCreateIp={onCreateIp}
           onSelectStage={onSelectStage}
           onStageUpserted={onStageUpserted}
           onAccountUpdated={onAccountUpdated}
@@ -1045,7 +1054,7 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
                   })}
                 </div>
               ) : (
-                <p className="avs-muted-tip">请先在左侧「人物资产」创建至少一位人物形象。</p>
+                <p className="avs-muted-tip">还没有数字人，请先点击左侧顶部切换卡或「新建数字人」创建一位。</p>
               )}
             </div>
 
