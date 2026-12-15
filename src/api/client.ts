@@ -109,6 +109,7 @@ export const api = {
     productImageUrl?: string;
     productName?: string;
     batchCount?: 1 | 2 | 4;
+    async?: boolean;
   }) =>
     requestJson<{
       shoot: IpPhotoShootEntity;
@@ -195,14 +196,14 @@ export const api = {
       body: JSON.stringify(patch),
     }),
 
-  generateIpPostImages: (postId: string, slideIds?: string[]) =>
+  generateIpPostImages: (postId: string, slideIds?: string[], asyncMode = false) =>
     requestJson<{
       post: IpPostEntity;
       generatedSlideIds: string[];
       user?: AccountProfile;
     }>(`/api/ip-posts/${encodeURIComponent(postId)}/generate-images`, {
       method: 'POST',
-      body: JSON.stringify({ slideIds }),
+      body: JSON.stringify({ slideIds, async: asyncMode }),
     }),
 
   deleteIpPost: (postId: string) =>

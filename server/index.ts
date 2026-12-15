@@ -36,6 +36,7 @@ import {
   deletePhotoShootCandidate,
   getPhotoShootById,
   listPhotoShoots,
+  startPhotoShootBackgroundJob,
   updatePhotoShoot,
 } from './ip/photoShootService.js';
 import {
@@ -44,6 +45,7 @@ import {
   generateIpPostSlideImages,
   getIpPostById,
   listIpPosts,
+  markIpPostSlidesGenerating,
   resolveTargetSlidesForGeneration,
   updateIpPost,
 } from './ip/ipPostService.js';
@@ -557,7 +559,7 @@ app.post('/api/photo-shoots', async (req, res) => {
   }
 
   try {
-    const result = await createAndGeneratePhotoShoot({
+    const shootInput = {
       personaId: String(body.personaId || '').trim(),
       sceneId: typeof body.sceneId === 'string' ? body.sceneId : undefined,
       platformId: typeof body.platformId === 'string' ? body.platformId : undefined,
@@ -568,7 +570,33 @@ app.post('/api/photo-shoots', async (req, res) => {
       productImageUrl: typeof body.productImageUrl === 'string' ? body.productImageUrl : undefined,
       productName: typeof body.productName === 'string' ? body.productName : undefined,
       batchCount,
-    });
+    };
+
+    if (body.async === true) {
+      const { shoot, completionPromise } = await startPhotoShootBackgroundJob(shootInput, {
+        onFinished: ({ failedCount }) => {
+          if (failedCount > 0) {
+            billingService.refundCredit(
+              user.id,
+              failedCount,
+              `场景写真部分出图失败退回 ${failedCount} 次`
+            );
+          }
+        },
+        onError: () => {
+          billingService.refundCredit(user.id, batchCount, '场景写真后台拍摄失败自动退回');
+        },
+      });
+      void completionPromise;
+      res.status(202).json({
+        shoot: sanitizePhotoShootForClient(shoot),
+        executedCandidates: [],
+        user: sanitizeUserForClient(billingService.getOrDefaultUser(user.id)),
+      });
+      return;
+    }
+
+    const result = await createAndGeneratePhotoShoot(shootInput);
 
     if (result.failedCount > 0) {
       billingService.refundCredit(
@@ -744,6 +772,34 @@ app.post('/api/ip-posts/:id/generate-images', async (req, res) => {
   }
 
   try {
+    if (req.body?.async === true) {
+      const targetIds = targets.map((t) => t.id);
+      const marked = markIpPostSlidesGenerating(existing.id, targetIds) || existing;
+      void generateIpPostSlideImages({
+        postId: existing.id,
+        slideIds: targetIds,
+      })
+        .then((result) => {
+          if (result.failedCount > 0) {
+            billingService.refundCredit(
+              user.id,
+              result.failedCount,
+              `图文配图部分失败退回 ${result.failedCount} 次`
+            );
+          }
+          void result.qaPromise;
+        })
+        .catch(() => {
+          billingService.refundCredit(user.id, cost, '图文配图后台生成失败自动退回');
+        });
+      res.status(202).json({
+        post: sanitizeIpPostForClient(marked),
+        generatedSlideIds: [],
+        user: sanitizeUserForClient(billingService.getOrDefaultUser(user.id)),
+      });
+      return;
+    }
+
     const result = await generateIpPostSlideImages({
       postId: existing.id,
       slideIds,

@@ -132,23 +132,51 @@ export const PostStudioView: React.FC<PostStudioViewProps> = ({
     return personaPosts.find((p) => p.id === activePostId) || personaPosts[0] || null;
   }, [creatingNew, personaPosts, activePostId]);
 
+  const activePostIdRef = useRef<string>('');
   useEffect(() => {
     if (!activePost) {
+      activePostIdRef.current = '';
       setDraft(null);
       setHashtagText('');
       return;
     }
-    setDraft(activePost);
-    setHashtagText(activePost.hashtags.map((h) => `#${h}`).join(' '));
-    setActiveSlideIdx((idx) => Math.min(idx, Math.max(0, activePost.slides.length - 1)));
+    if (activePostIdRef.current !== activePost.id) {
+      activePostIdRef.current = activePost.id;
+      setDraft(activePost);
+      setHashtagText(activePost.hashtags.map((h) => `#${h}`).join(' '));
+      setActiveSlideIdx((idx) => Math.min(idx, Math.max(0, activePost.slides.length - 1)));
+      return;
+    }
+    // 同篇图文轮询刷新时，仅同步后台生成的底图/状态/质检结果，保留用户正在编辑的文案与叠字
+    setDraft((prev) => {
+      if (!prev || prev.id !== activePost.id) return activePost;
+      return {
+        ...prev,
+        updatedAt: activePost.updatedAt,
+        slides: prev.slides.map((sl) => {
+          const fresh = activePost.slides.find((f) => f.id === sl.id);
+          if (!fresh) return sl;
+          return {
+            ...sl,
+            imageUrl: fresh.imageUrl || sl.imageUrl,
+            generationStatus: fresh.generationStatus,
+            generationError: fresh.generationError,
+            qaReview: fresh.qaReview,
+          };
+        }),
+      };
+    });
   }, [activePost]);
 
-  // 后台 QA 轻量轮询
+  // 后台异步配图生成 & QA 轻量轮询
+  const hasGeneratingSlides = Boolean(
+    activePost?.slides.some((s) => s.generationStatus === 'generating')
+  );
   const hasPendingQa = Boolean(
     activePost?.slides.some((s) => s.qaReview?.status === 'pending')
   );
   useEffect(() => {
-    if (!activePost || !hasPendingQa) return;
+    if (!activePost || (!hasGeneratingSlides && !hasPendingQa)) return;
     let cancelled = false;
     const timer = window.setInterval(async () => {
       try {
@@ -162,7 +190,7 @@ export const PostStudioView: React.FC<PostStudioViewProps> = ({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [activePost?.id, hasPendingQa, onPostUpserted]);
+  }, [activePost?.id, hasGeneratingSlides, hasPendingQa, onPostUpserted]);
 
   const activeSlide: IpPostSlide | null =
     draft && draft.slides.length > 0 ? draft.slides[activeSlideIdx] || draft.slides[0] || null : null;
@@ -277,16 +305,16 @@ export const PostStudioView: React.FC<PostStudioViewProps> = ({
   };
 
   const handleGenerateSlides = async (slideIds?: string[]) => {
-    if (!draft || busyLabel) return;
+    if (!draft || busyLabel || hasGeneratingSlides) return;
     const count = slideIds
       ? slideIds.length
       : draft.slides.filter((s) => !s.imageUrl).length || draft.slides.length;
-    setBusyLabel(`正在并发生成 ${count} 张锁脸配图底图…`);
+    setBusyLabel(`正在启动 ${count} 张锁脸配图任务…`);
     try {
-      const res = await api.generateIpPostImages(draft.id, slideIds);
+      const res = await api.generateIpPostImages(draft.id, slideIds, true);
       onPostUpserted(res.post);
       if (res.user) onAccountUpdated(res.user);
-      onNotify(`已生成 ${res.generatedSlideIds.length} 张配图底图，文字排版已自动叠加`);
+      onNotify(`已启动 ${count} 张锁脸配图并发生成，完成后自动叠加排版`);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'QUOTA_EXCEEDED') {
         onOpenMemberCenter();
@@ -661,15 +689,17 @@ export const PostStudioView: React.FC<PostStudioViewProps> = ({
                 type="button"
                 className="btn-flat primary"
                 style={{ height: 32, fontSize: 12 }}
-                disabled={Boolean(busyLabel)}
+                disabled={Boolean(busyLabel) || hasGeneratingSlides}
                 onClick={() => void handleGenerateSlides()}
               >
                 <IconSparkles size={13} />
                 {busyLabel
                   ? busyLabel
-                  : missingImagesCount > 0
-                    ? `一键并发生成 ${missingImagesCount} 张配图`
-                    : '重新生成全部配图'}
+                  : hasGeneratingSlides
+                    ? '配图生成中…'
+                    : missingImagesCount > 0
+                      ? `一键并发生成 ${missingImagesCount} 张配图`
+                      : '重新生成全部配图'}
               </button>
             </div>
 
@@ -689,10 +719,10 @@ export const PostStudioView: React.FC<PostStudioViewProps> = ({
                         </span>
                       </div>
                     )}
-                    {busyLabel && (
+                    {(busyLabel || activeSlide.generationStatus === 'generating') && (
                       <div className="artwork-generating-veil">
                         <div className="spinner-ring" />
-                        <span>{busyLabel}</span>
+                        <span>{busyLabel || '正在生成本页锁脸配图底图（约 1~3 分钟）…'}</span>
                       </div>
                     )}
                   </div>

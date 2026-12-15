@@ -13,7 +13,7 @@ export interface GeneratedImageResult {
   aspectRatio: AspectRatio;
 }
 
-const IMAGE_HEADERS_TIMEOUT_MS = 180_000;
+const IMAGE_HEADERS_TIMEOUT_MS = 300_000;
 
 export function resolveImageApiSize(
   aspectRatio: AspectRatio,

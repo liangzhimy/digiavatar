@@ -137,12 +137,27 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     );
   }, [activeShoot, activeCandidateId]);
 
-  // 异步视觉 QA 轻量轮询（仅当当前写真有 pending 状态时每 2.5s 刷新一次，完成后自动停止）
+  // 异步拍摄进度 & 异步视觉 QA 轻量轮询（当正在生成或有 pending QA 时每 2.5s 刷新一次，完成后自动停止）
+  const isGeneratingShoot = activeShoot?.generationStatus === 'generating';
   const hasPendingQa = Boolean(
     activeShoot?.candidates.some((c) => c.qaReview?.status === 'pending')
   );
+  const prevGenStatusRef = React.useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!activeShoot || !hasPendingQa) return;
+    const cur = activeShoot?.generationStatus;
+    if (prevGenStatusRef.current === 'generating' && cur === 'ready') {
+      onNotify(`已拍出 ${activeShoot?.candidates.length || 1} 张「${activeShoot?.title || '场景写真'}」`);
+      if (activeShoot?.candidates[0]) {
+        setActiveCandidateId(activeShoot.candidates[0].id);
+      }
+    } else if (prevGenStatusRef.current === 'generating' && cur === 'error') {
+      onNotify(activeShoot?.generationError || '场景写真生成失败，次数已自动退回');
+    }
+    prevGenStatusRef.current = cur;
+  }, [activeShoot?.id, activeShoot?.generationStatus, activeShoot?.generationError, onNotify]);
+
+  useEffect(() => {
+    if (!activeShoot || (!isGeneratingShoot && !hasPendingQa)) return;
     let cancelled = false;
     const timer = window.setInterval(async () => {
       try {
@@ -156,7 +171,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [activeShoot?.id, hasPendingQa, onShootUpserted]);
+  }, [activeShoot?.id, isGeneratingShoot, hasPendingQa, onShootUpserted]);
 
   // 支持 ⌘V 直接粘贴商品同框图
   useEffect(() => {
@@ -207,7 +222,8 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
       ? scenes
       : scenes.filter((s) => s.category === categoryFilter);
   const selectedScene = scenes.find((s) => s.id === selectedSceneId) || null;
-  const canGenerate = Boolean((selectedSceneId || customPromptNote.trim()) && !busyLabel);
+  const effectiveBusy = busyLabel || (isGeneratingShoot ? '正在策划并并发拍摄场景写真（约 1~3 分钟）…' : null);
+  const canGenerate = Boolean((selectedSceneId || customPromptNote.trim()) && !effectiveBusy);
 
   const handleSelectPlatform = (plat: IpPlatformCardPublic) => {
     if (selectedPlatformId === plat.id) {
@@ -229,7 +245,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
 
   const handleGenerate = async () => {
     if (!canGenerate) return;
-    setBusyLabel(`正在并发拍摄 ${batchCount} 张场景写真…`);
+    setBusyLabel(`正在提交 ${batchCount} 张拍摄任务…`);
     setQaPopoverOpen(false);
     try {
       const res = await api.createPhotoShoot({
@@ -243,6 +259,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         productImageUrl,
         productName: productName.trim() || undefined,
         batchCount,
+        async: true,
       });
       onShootUpserted(res.shoot);
       setActiveShootId(res.shoot.id);
@@ -250,7 +267,11 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         setActiveCandidateId(res.executedCandidates[0].id);
       }
       if (res.user) onAccountUpdated(res.user);
-      onNotify(`已拍出 ${res.executedCandidates.length} 张「${res.shoot.title}」写真`);
+      if (res.shoot.generationStatus === 'generating') {
+        onNotify(`已启动 ${batchCount} 张场景写真拍摄，完成后将自动展示`);
+      } else {
+        onNotify(`已拍出 ${res.executedCandidates.length} 张「${res.shoot.title}」写真`);
+      }
     } catch (err) {
       if (err instanceof ApiError && err.code === 'QUOTA_EXCEEDED') {
         onOpenMemberCenter();
@@ -577,7 +598,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
               onClick={() => void handleGenerate()}
             >
               <IconSparkles size={14} />
-              {busyLabel ? busyLabel : `开始拍写真（${batchCount} 张 · ${aspectRatio}）`}
+              {effectiveBusy ? effectiveBusy : `开始拍写真（${batchCount} 张 · ${aspectRatio}）`}
             </button>
           </div>
         </section>
@@ -664,10 +685,10 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                 </div>
               )}
 
-              {busyLabel && (
+              {effectiveBusy && (
                 <div className="artwork-generating-veil">
                   <div className="spinner-ring" />
-                  <span>{busyLabel}</span>
+                  <span>{effectiveBusy}</span>
                 </div>
               )}
             </div>
