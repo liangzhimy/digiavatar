@@ -36,6 +36,14 @@ import { createIpPostFromPhotoShoot } from '../ip/ipPostService.js';
 import { createVideoClip } from '../video/videoWorkbenchService.js';
 import { createPersonaEntity, loadStore, mutateStore } from '../store.js';
 import { sanitizePhotoShootForClient } from '../index.js';
+import { resolveImageApiSize } from '../providers/imageProvider.js';
+import { PROJECT_ROOT } from '../paths.js';
+import {
+  DEFAULT_PHOTO_SHOOT_ASPECT_RATIO,
+  PHOTO_SHOOT_RATIO_OPTIONS,
+  resolveCampaignShootAspectRatio,
+  resolvePhotoShootPlatformDefaultRatio,
+} from '../../src/utils/photoShootRatio.js';
 import type { ProviderSettings } from '../types.js';
 
 const BUILTIN_SCENE_IDS = [
@@ -761,6 +769,170 @@ test('场景写真 9：Agent 运营企划持久保存 + 多企划一键批量并
     // 4) 删除企划
     assert.equal(deletePhotoCampaign('camp-test-3', tmpStore), true);
     assert.equal(listPhotoCampaigns(persona.id, tmpStore).length, 2);
+  } finally {
+    fs.rmSync(tmpStore, { force: true });
+  }
+});
+
+test('场景写真 10：默认统一 9:16 竖屏 + 切换抖音/视频号不被旧 3:4 企划卡覆盖 + 画幅栏双 Tab 常驻', async () => {
+  // 1) 前端画幅默认策略：竖屏/移动端平台统一默认 9:16，仅横屏原生平台（16:9 / 4:3）切横屏
+  assert.equal(DEFAULT_PHOTO_SHOOT_ASPECT_RATIO, '9:16');
+  assert.equal(PHOTO_SHOOT_RATIO_OPTIONS[0]?.id, '9:16');
+  assert.equal(resolvePhotoShootPlatformDefaultRatio({ defaultAspectRatio: '9:16' }), '9:16');
+  assert.equal(resolvePhotoShootPlatformDefaultRatio({ defaultAspectRatio: '3:4' }), '9:16');
+  assert.equal(resolvePhotoShootPlatformDefaultRatio({ defaultAspectRatio: '1:1' }), '9:16');
+  assert.equal(resolvePhotoShootPlatformDefaultRatio({ defaultAspectRatio: '16:9' }), '16:9');
+  assert.equal(resolvePhotoShootPlatformDefaultRatio({ defaultAspectRatio: '4:3' }), '4:3');
+
+  // 旧企划卡推荐 3:4 不得覆盖用户当前选中的 9:16（或任意手动选择）
+  assert.equal(resolveCampaignShootAspectRatio('9:16', '3:4'), '9:16');
+  assert.equal(resolveCampaignShootAspectRatio('1:1', '3:4'), '1:1');
+  assert.equal(resolveCampaignShootAspectRatio(undefined, '3:4'), '3:4');
+
+  // 原生 9:16 尺寸必须优先请求 1080x1920
+  assert.equal(
+    resolveImageApiSize('9:16', 'gpt-image-2.6', 'https://relay.example.com/v1').primarySize,
+    '1080x1920'
+  );
+
+  // 2) 前端组件回归门禁：不得将画幅栏隐藏在 idea tab，且不得再用旧企划卡比例优先覆盖当前画幅
+  const viewCode = fs.readFileSync(
+    path.join(PROJECT_ROOT, 'src', 'components', 'PhotoShootView.tsx'),
+    'utf8'
+  );
+  assert.equal(
+    /camp\.recommendedAspectRatio\s*\|\|\s*aspectRatio/.test(viewCode),
+    false,
+    '单套企划拍摄不得让旧企划 recommendedAspectRatio 优先于用户当前画幅'
+  );
+  assert.equal(
+    /c\.recommendedAspectRatio\s*\|\|\s*aspectRatio/.test(viewCode),
+    false,
+    '批量企划拍摄不得让旧企划 recommendedAspectRatio 优先于用户当前画幅'
+  );
+  assert.equal(
+    /railTab\s*===\s*'idea'\s*&&\s*\(\s*<div\s+className="ps-ratio-row"/.test(viewCode),
+    false,
+    '画幅切换栏必须在 Agent 运营企划与自由想法裂变两个 Tab 都可见'
+  );
+
+  // 3) 后端回归：旧小红书 3:4 企划切换到抖音/视频号拍摄时（无论是否显式传 aspectRatio），都按 9:16 出图
+  const tmpStore = path.join(os.tmpdir(), `avator-photo-ratio-9x16-${Date.now()}.json`);
+  try {
+    const persona = createPersonaEntity({ name: '林知夏', initialImageUrl: '/media/lin.png' });
+    mutateStore((s) => {
+      s.personas = [persona];
+      s.photoCampaigns = [
+        {
+          id: 'camp-legacy-xhs-34',
+          personaId: persona.id,
+          platformId: 'xiaohongshu',
+          platformName: '小红书',
+          title: '蓝调洗衣房的等待时间',
+          categoryLabel: '氛围大片',
+          hookReason: '旧小红书 3:4 企划',
+          sceneSetting: '深夜自助洗衣房霓虹微光',
+          outfitSuggestion: '宽松针织开衫',
+          lightingMood: '蓝调冷暖对比光',
+          recommendedAspectRatio: '3:4',
+          shots: [
+            {
+              id: 's1',
+              shotTitle: '洗衣机前等待',
+              shotType: '中景抓拍',
+              sceneDetail: '暖黄顶灯与蓝色滚筒窗对比',
+              poseAndMood: '低头看表自然侧颜',
+            },
+          ],
+          createdAt: new Date().toISOString(),
+        },
+      ];
+    }, tmpStore);
+
+    const seenRatios: string[] = [];
+    const dyShoot = await createAndGeneratePhotoShoot(
+      {
+        personaId: persona.id,
+        campaignId: 'camp-legacy-xhs-34',
+        platformId: 'douyin-channels',
+        batchCount: 1,
+      },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: { ...MOCK_SETTINGS, enableVisionQa: false },
+        planPromptFn: async (p) => {
+          seenRatios.push(`plan:${p.aspectRatio}`);
+          return {
+            directorSummary: '9:16 竖屏蓝调洗衣房抓拍',
+            imagePrompt: 'VERTICAL_9_16_PROMPT <Picture 1>',
+          };
+        },
+        generateImageFn: async (p) => {
+          seenRatios.push(`gen:${p.aspectRatio}`);
+          return {
+            imageUrl: '/media/dy-916.png',
+            modelLabel: 'test',
+            aspectRatio: p.aspectRatio,
+          };
+        },
+      }
+    );
+    assert.equal(dyShoot.shoot.platformId, 'douyin-channels');
+    assert.equal(dyShoot.shoot.aspectRatio, '9:16');
+    assert.deepEqual(seenRatios, ['plan:9:16', 'gen:9:16']);
+
+    // 自由想法预览在小红书/抖音默认均走 9:16，公众号走 16:9
+    const xhsPreview = await previewPhotoIdeaShots(
+      {
+        personaId: persona.id,
+        ideaBrief: '街头随手抓拍',
+        platformId: 'xiaohongshu',
+        shotCount: 2,
+      },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: MOCK_SETTINGS,
+        planMultiShotFn: async (p) => ({
+          seriesTitle: '街头抓拍',
+          directorSummary: `比例 ${p.aspectRatio}`,
+          shots: [1, 2].map((i) => ({
+            id: `sh-${i}`,
+            shotTitle: `镜 ${i}`,
+            shotType: '中景',
+            sceneDetail: '街角',
+            poseAndMood: '自然',
+            imagePrompt: `P${i}`,
+          })),
+        }),
+      }
+    );
+    assert.equal(xhsPreview.aspectRatio, '9:16');
+
+    const wxPreview = await previewPhotoIdeaShots(
+      {
+        personaId: persona.id,
+        ideaBrief: '人物专访封面',
+        platformId: 'wechat-official',
+        shotCount: 2,
+      },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: MOCK_SETTINGS,
+        planMultiShotFn: async (p) => ({
+          seriesTitle: '人物专访',
+          directorSummary: `比例 ${p.aspectRatio}`,
+          shots: [1, 2].map((i) => ({
+            id: `sh-${i}`,
+            shotTitle: `镜 ${i}`,
+            shotType: '中景',
+            sceneDetail: '书房',
+            poseAndMood: '从容',
+            imagePrompt: `P${i}`,
+          })),
+        }),
+      }
+    );
+    assert.equal(wxPreview.aspectRatio, '16:9');
   } finally {
     fs.rmSync(tmpStore, { force: true });
   }

@@ -33,6 +33,12 @@ import {
   RealismSkillPicker,
   resolveDefaultRealismSkillId,
 } from './RealismSkillPicker.js';
+import {
+  DEFAULT_PHOTO_SHOOT_ASPECT_RATIO,
+  PHOTO_SHOOT_RATIO_OPTIONS,
+  resolveCampaignShootAspectRatio,
+  resolvePhotoShootPlatformDefaultRatio,
+} from '../utils/photoShootRatio.js';
 
 const CATEGORY_TABS: Array<{ id: 'all' | PhotoSceneCategory; label: string }> = [
   { id: 'all', label: '全部' },
@@ -41,14 +47,6 @@ const CATEGORY_TABS: Array<{ id: 'all' | PhotoSceneCategory; label: string }> = 
   { id: 'workplace', label: '职场' },
   { id: 'commerce', label: '种草' },
   { id: 'outdoor', label: '户外' },
-];
-
-const RATIO_OPTIONS: Array<{ id: AspectRatio; label: string }> = [
-  { id: '3:4', label: '3:4 小红书' },
-  { id: '9:16', label: '9:16 竖屏' },
-  { id: '1:1', label: '1:1 朋友圈' },
-  { id: '4:3', label: '4:3 插图' },
-  { id: '16:9', label: '16:9 封面' },
 ];
 
 const SHOT_COUNT_OPTIONS = [2, 4, 6] as const;
@@ -125,7 +123,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   // 共用参数
   const [selectedPlatformId, setSelectedPlatformId] = useState<string>('');
   const [selectedRealismSkillId, setSelectedRealismSkillId] = useState<string>('');
-  const [aspectRatio, setAspectRatio] = useState<AspectRatio>('3:4');
+  const [aspectRatio, setAspectRatio] = useState<AspectRatio>(DEFAULT_PHOTO_SHOOT_ASPECT_RATIO);
   const [outfitVariantId, setOutfitVariantId] = useState<string>('');
   const [outfitNote, setOutfitNote] = useState<string>('');
   const [productImageUrl, setProductImageUrl] = useState<string | undefined>(undefined);
@@ -178,7 +176,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
       platforms[0];
     if (matched) {
       setSelectedPlatformId(matched.id);
-      setAspectRatio(matched.defaultAspectRatio);
+      setAspectRatio(resolvePhotoShootPlatformDefaultRatio(matched));
     }
     setOutfitVariantId('');
     setSelectedCampaignIds([]);
@@ -345,7 +343,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
       return;
     }
     setSelectedPlatformId(plat.id);
-    setAspectRatio(plat.defaultAspectRatio);
+    setAspectRatio(resolvePhotoShootPlatformDefaultRatio(plat));
   };
 
   const handleProductFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -439,7 +437,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         sceneSetting: camp.sceneSetting,
         lightingMood: camp.lightingMood,
         platformId: selectedPlatformId || camp.platformId || undefined,
-        aspectRatio: camp.recommendedAspectRatio || aspectRatio,
+        aspectRatio: resolveCampaignShootAspectRatio(aspectRatio, camp.recommendedAspectRatio),
         outfitVariantId: outfitVariantId || undefined,
         outfitNote: outfitNote.trim() || camp.outfitSuggestion || undefined,
         plannedShots: shots,
@@ -495,7 +493,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
             sceneSetting: c.sceneSetting,
             lightingMood: c.lightingMood,
             outfitNote: outfitNote.trim() || c.outfitSuggestion || undefined,
-            aspectRatio: c.recommendedAspectRatio || aspectRatio,
+            aspectRatio: resolveCampaignShootAspectRatio(aspectRatio, c.recommendedAspectRatio),
             plannedShots: shots,
             shotCount: batchShotsPerCampaign,
           };
@@ -533,7 +531,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     setRailTab('idea');
     setIdeaBrief(`${camp.title}：${camp.sceneSetting}（${camp.lightingMood}）`);
     setOutfitNote(camp.outfitSuggestion || '');
-    setAspectRatio(camp.recommendedAspectRatio || aspectRatio);
+    setAspectRatio((prev) => resolveCampaignShootAspectRatio(prev, camp.recommendedAspectRatio));
     const shots = getCampaignShots(camp);
     setPreviewSeriesTitle(camp.title);
     setPreviewSummary(camp.hookReason);
@@ -827,20 +825,18 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                   );
                 })}
               </div>
-              {railTab === 'idea' && (
-                <div className="ps-ratio-row">
-                  {RATIO_OPTIONS.map((r) => (
-                    <button
-                      key={r.id}
-                      type="button"
-                      className={`ps-ratio-pill ${aspectRatio === r.id ? 'active' : ''}`}
-                      onClick={() => setAspectRatio(r.id)}
-                    >
-                      {r.label}
-                    </button>
-                  ))}
-                </div>
-              )}
+              <div className="ps-ratio-row">
+                {PHOTO_SHOOT_RATIO_OPTIONS.map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    className={`ps-ratio-pill ${aspectRatio === r.id ? 'active' : ''}`}
+                    onClick={() => setAspectRatio(r.id)}
+                  >
+                    {r.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* 共用精简栏：去 AI 感摄影 Skill（默认推荐，支持切换或关闭对比） */}
@@ -984,7 +980,12 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                               <div className="ps-campaign-title-row">
                                 <span className="ps-campaign-title">{camp.title}</span>
                                 <span className="ps-cat-badge">{camp.categoryLabel}</span>
-                                <span className="ps-ratio-mini">{camp.recommendedAspectRatio}</span>
+                                <span
+                                  className="ps-ratio-mini"
+                                  title="按上方当前选中画幅拍摄，可随时切换比例"
+                                >
+                                  {resolveCampaignShootAspectRatio(aspectRatio, camp.recommendedAspectRatio)}
+                                </span>
                               </div>
                               <div className="ps-campaign-hook">{camp.hookReason}</div>
                             </div>

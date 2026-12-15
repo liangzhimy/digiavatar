@@ -36,7 +36,7 @@ enabled: true
       "sceneSetting": "25~60字核心场景与背景设定（明确具体地点、时间段、空间陈设与空气感）",
       "outfitSuggestion": "18~45字契合场景与人设的穿搭、配饰与发型微调建议",
       "lightingMood": "12~30字光线质感、色彩倾向与情绪氛围",
-      "recommendedAspectRatio": "3:4" | "9:16" | "1:1" | "4:3" | "16:9",
+      "recommendedAspectRatio": "9:16" | "3:4" | "1:1" | "4:3" | "16:9"（移动端竖屏平台默认优先 "9:16"，横屏平台如公众号/B站使用 "16:9"）,
       "shots": [
         {
           "shotTitle": "4~10字镜头简题（如 落地窗侧影发呆）",

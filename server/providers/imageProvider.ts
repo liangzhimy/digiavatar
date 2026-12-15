@@ -477,7 +477,7 @@ export async function generateImageWithProvider(params: {
       !res.ok &&
       fallbackSize &&
       (res.status === 400 || res.status === 422) &&
-      /size|dimension|invalid_value|1920x1080|1080x1440/i.test(res.text)
+      /size|dimension|invalid_value|1920x1080|1080x1440|1080x1920/i.test(res.text)
     ) {
       res = await tryCall(fallbackSize, false);
     }
