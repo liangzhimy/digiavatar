@@ -396,6 +396,40 @@ export interface PhotoSceneTemplatePublic {
   tags: string[];
 }
 
+export interface PhotoCampaignShotDraft {
+  id: string;
+  shotTitle: string;
+  shotType: string;
+  sceneDetail: string;
+  poseAndMood: string;
+}
+
+export interface PhotoCampaignIdea {
+  id: string;
+  personaId: string;
+  platformId?: string;
+  platformName?: string;
+  title: string;
+  categoryLabel: string;
+  hookReason: string;
+  sceneSetting: string;
+  outfitSuggestion: string;
+  lightingMood: string;
+  recommendedAspectRatio: AspectRatio;
+  shots: PhotoCampaignShotDraft[];
+  batchTheme?: string;
+  directionHint?: string;
+  generatedShootId?: string;
+  createdAt: string;
+}
+
+export interface PhotoIdeaPreview {
+  seriesTitle: string;
+  directorSummary: string;
+  aspectRatio: AspectRatio;
+  shots: PhotoCampaignShotDraft[];
+}
+
 export interface IpPhotoShootEntity {
   id: string;
   personaId: string;
@@ -403,6 +437,7 @@ export interface IpPhotoShootEntity {
   title: string;
   sceneId: string;
   sceneName: string;
+  campaignId?: string;
   platformId?: string;
   platformName?: string;
   aspectRatio: AspectRatio;
@@ -413,6 +448,10 @@ export interface IpPhotoShootEntity {
   productName?: string;
   visualStyle?: PersonaVisualStyle;
   directorSummary?: string;
+  plannedShotCount?: number;
+  completedShotCount?: number;
+  failedShotCount?: number;
+  plannedShots?: PhotoCampaignShotDraft[];
   selectedCandidateId?: string;
   starred?: boolean;
   generationStatus: 'idle' | 'generating' | 'ready' | 'error';
@@ -555,6 +594,9 @@ export interface CandidateImage {
   id: string;
   imageUrl: string;
   aspectRatio: AspectRatio;
+  shotTitle?: string;
+  shotType?: string;
+  sceneDetail?: string;
   qaReview?: VisionQaReview;
   createdAt: string;
 }

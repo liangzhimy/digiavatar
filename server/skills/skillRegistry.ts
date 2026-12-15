@@ -994,7 +994,7 @@ export function computePhotoShootContentSignature(opts: {
 
   for (const ov of scanDiskOverlays({
     stage: 'photo-shoot',
-    scopes: ['generation', 'qa'],
+    scopes: ['generation', 'qa', 'campaign-plan', 'multishot'],
     overlayDir: opts.overlayDir,
   })) {
     h.update(`overlay:${ov.id}:${ov.contentHash}\n`);

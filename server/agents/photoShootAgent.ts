@@ -1,9 +1,13 @@
-import { Agent, Runner } from '@openai/agents';
+import crypto from 'node:crypto';
+import { Agent, Runner, tool } from '@openai/agents';
+import { z } from 'zod';
 import sharp from 'sharp';
 import type {
   AspectRatio,
   PersonaEntity,
   PersonaVisualStyle,
+  PhotoCampaignIdea,
+  PhotoCampaignShotDraft,
   ProviderSettings,
   VisionQaReview,
 } from '../types.js';
@@ -18,6 +22,8 @@ import {
   getPhotoSceneTemplateById,
   getVisualStyleOverlayById,
   scanDiskOverlays,
+  scanIpPlatformCards,
+  scanPhotoSceneTemplates,
 } from '../skills/skillRegistry.js';
 import { resolvePersonaIpStrategy } from '../ip/ipStrategy.js';
 
@@ -32,6 +38,39 @@ export interface PhotoShootReferenceSlot {
 export interface PhotoShootPlanResult {
   directorSummary: string;
   imagePrompt: string;
+}
+
+export interface MultiShotPlannedItem {
+  id: string;
+  shotTitle: string;
+  shotType: string;
+  sceneDetail: string;
+  poseAndMood: string;
+  imagePrompt: string;
+}
+
+export interface MultiShotPhotoPlanResult {
+  seriesTitle: string;
+  directorSummary: string;
+  shots: MultiShotPlannedItem[];
+}
+
+export interface PhotoCampaignPlanOutput {
+  batchTheme: string;
+  campaigns: PhotoCampaignIdea[];
+  trace: {
+    loadedOverlays: string[];
+    readPlatformCards: string[];
+    readSceneRefs: string[];
+  };
+}
+
+const VALID_PHOTO_RATIOS = new Set<AspectRatio>(['16:9', '3:4', '4:3', '9:16', '1:1']);
+
+function coerceAspectRatio(raw: unknown, fallback: AspectRatio = '3:4'): AspectRatio {
+  return typeof raw === 'string' && VALID_PHOTO_RATIOS.has(raw as AspectRatio)
+    ? (raw as AspectRatio)
+    : fallback;
 }
 
 /**
@@ -244,6 +283,512 @@ export async function planPhotoShootPrompt(params: {
       (parsed.directorSummary || '').trim() ||
       `${ctx.sceneName}${ctx.platformName ? ` · ${ctx.platformName}` : ''}（${params.aspectRatio}）`,
     imagePrompt: parsed.imagePrompt.trim(),
+  };
+}
+
+/**
+ * 视觉运营策划总监上下文构建器（纯函数，便于单测）：
+ * - 仅加载 photo-shoot/campaign-plan 规范 .md；
+ * - 平台卡与经典场景库仅放精简目录摘要，正文由 Agent 调用工具按需翻阅（渐进式披露）。
+ */
+export function buildPhotoCampaignPlannerContext(params: {
+  persona: PersonaEntity;
+  platformId?: string;
+  directionHint?: string;
+  campaignCount: number;
+  shotsPerCampaign: number;
+  recentShootTitles?: string[];
+  platformDir?: string;
+  sceneDir?: string;
+  overlayDir?: string;
+  styleOverlayDir?: string;
+}): {
+  instructions: string;
+  input: string;
+  loadedOverlays: string[];
+  candidatePlatformIds: string[];
+  candidateSceneIds: string[];
+  targetPlatformName?: string;
+  defaultAspectRatio: AspectRatio;
+} {
+  const overlays = scanDiskOverlays({
+    stage: 'photo-shoot',
+    scopes: ['campaign-plan'],
+    overlayDir: params.overlayDir,
+  });
+  const allPlatforms = scanIpPlatformCards(params.platformDir);
+  const allScenes = scanPhotoSceneTemplates(params.sceneDir);
+  const targetPlatform = params.platformId
+    ? allPlatforms.find((p) => p.id === params.platformId) || null
+    : null;
+  const style = getVisualStyleOverlayById(
+    params.persona.profile.visualStyle?.presetId,
+    params.styleOverlayDir
+  );
+
+  const strategy = resolvePersonaIpStrategy(params.persona, { platformDir: params.platformDir });
+  const focusPlatformIds = targetPlatform
+    ? [targetPlatform.id]
+    : strategy.primaryPlatforms.filter((id) => allPlatforms.some((p) => p.id === id));
+  const candidatePlatforms =
+    focusPlatformIds.length > 0
+      ? allPlatforms.filter((p) => focusPlatformIds.includes(p.id))
+      : allPlatforms;
+
+  const platformCatalog = candidatePlatforms
+    .map((c) => `- \`${c.id}\`｜${c.name}｜默认画幅 ${c.defaultAspectRatio}｜${c.tagline}`)
+    .join('\n');
+  const sceneCatalog = allScenes
+    .map((s) => `- \`${s.id}\`｜${s.name}（${s.category}）｜${s.tagline}`)
+    .join('\n');
+
+  const sections: string[] = overlays.map((ov) => `## ${ov.name}\n${ov.content}`);
+  if (platformCatalog) {
+    sections.push(
+      `## 可翻阅的平台定位卡目录（需要某平台详细画幅与调性规范时调用 read_platform_card）\n${platformCatalog}`
+    );
+  }
+  if (sceneCatalog) {
+    sections.push(
+      `## 可选布光与美学参考种子目录（仅作质感启发，严禁局限于此；按需调用 read_scene_reference）\n${sceneCatalog}`
+    );
+  }
+  if (style && style.category !== 'realistic') {
+    sections.push(`## 当前 IP 视觉画风（${style.name}）\n${style.content}`);
+  }
+
+  const p = params.persona.profile;
+  const outfitLabels = params.persona.variants
+    .filter((v) => !v.isFaceLockMaster)
+    .map((v) => v.variantLabel)
+    .filter(Boolean)
+    .slice(0, 8);
+
+  const inputPayload = {
+    ipName: params.persona.name,
+    tagline: params.persona.tagline,
+    roleBadge: params.persona.roleBadge,
+    ipStrategy: {
+      identitySource: strategy.identitySource,
+      bioOneLiner: strategy.bioOneLiner,
+      niche: strategy.niche,
+      targetAudience: strategy.targetAudience,
+      voiceTone: strategy.voiceTone,
+      contentPillars: strategy.contentPillars,
+      primaryPlatforms: strategy.primaryPlatforms,
+      forbiddenWords: strategy.forbiddenWords,
+    },
+    personaProfile: {
+      gender: p.gender,
+      ageAndIdentity: p.ageAndIdentity,
+      archetype: p.archetype,
+      personalityAndTension: p.personalityAndTension,
+      temperamentAndAppeal: p.temperamentAndAppeal,
+      hairstyleSummary: p.hairstyleSummary,
+      outfitSummary: p.outfitSummary,
+      colorPaletteNotes: p.colorPaletteNotes,
+      tags: p.tags,
+    },
+    wardrobeLabels: outfitLabels,
+    targetPlatform: targetPlatform
+      ? {
+          id: targetPlatform.id,
+          name: targetPlatform.name,
+          defaultAspectRatio: targetPlatform.defaultAspectRatio,
+        }
+      : undefined,
+    directionHint: (params.directionHint || '').trim().slice(0, 300) || undefined,
+    campaignCount: params.campaignCount,
+    shotsPerCampaign: params.shotsPerCampaign,
+    recentShootTitles: (params.recentShootTitles || []).slice(0, 15),
+  };
+
+  return {
+    instructions: sections.join('\n\n'),
+    input: JSON.stringify(inputPayload, null, 2),
+    loadedOverlays: overlays.map((o) => o.id),
+    candidatePlatformIds: candidatePlatforms.map((c) => c.id),
+    candidateSceneIds: allScenes.map((s) => s.id),
+    targetPlatformName: targetPlatform?.name,
+    defaultAspectRatio: targetPlatform?.defaultAspectRatio || candidatePlatforms[0]?.defaultAspectRatio || '3:4',
+  };
+}
+
+interface RawCampaignShot {
+  shotTitle?: string;
+  shotType?: string;
+  sceneDetail?: string;
+  poseAndMood?: string;
+}
+
+interface RawCampaignItem {
+  title?: string;
+  categoryLabel?: string;
+  hookReason?: string;
+  sceneSetting?: string;
+  outfitSuggestion?: string;
+  lightingMood?: string;
+  recommendedAspectRatio?: string;
+  shots?: RawCampaignShot[];
+}
+
+interface RawCampaignBatch {
+  batchTheme?: string;
+  campaigns?: RawCampaignItem[];
+}
+
+export async function planPhotoCampaignIdeas(params: {
+  persona: PersonaEntity;
+  platformId?: string;
+  directionHint?: string;
+  campaignCount?: number;
+  shotsPerCampaign?: number;
+  recentShootTitles?: string[];
+  settings: ProviderSettings;
+  signal?: AbortSignal;
+}): Promise<PhotoCampaignPlanOutput> {
+  const campaignCount = Math.max(3, Math.min(6, Math.round(params.campaignCount || 5)));
+  const shotsPerCampaign = Math.max(2, Math.min(6, Math.round(params.shotsPerCampaign || 4)));
+  const ctx = buildPhotoCampaignPlannerContext({
+    persona: params.persona,
+    platformId: params.platformId,
+    directionHint: params.directionHint,
+    campaignCount,
+    shotsPerCampaign,
+    recentShootTitles: params.recentShootTitles,
+  });
+
+  const trace = {
+    loadedOverlays: ctx.loadedOverlays,
+    readPlatformCards: [] as string[],
+    readSceneRefs: [] as string[],
+  };
+
+  const readPlatformCardTool = tool({
+    name: 'read_platform_card',
+    description: '按需读取目标平台定位卡的画幅、视觉构图留白与内容调性规范。',
+    parameters: z.object({
+      platformId: z.string().describe('平台定位卡 id，必须来自目录清单'),
+    }),
+    execute: async ({ platformId }) => {
+      if (!ctx.candidatePlatformIds.includes(platformId)) {
+        return `平台 "${platformId}" 不在可读目录内。可读：${ctx.candidatePlatformIds.join(', ')}`;
+      }
+      const card = getIpPlatformCardById(platformId);
+      if (!card) return `未找到平台 "${platformId}"`;
+      if (!trace.readPlatformCards.includes(card.id)) trace.readPlatformCards.push(card.id);
+      return `# ${card.name}（${card.id}）\n${card.content}`;
+    },
+  });
+
+  const readSceneRefTool = tool({
+    name: 'read_scene_reference',
+    description: '可选：按需查阅 1 份经典实拍场景模板的布光与镜头质感参考（不要直接照搬标题）。',
+    parameters: z.object({
+      sceneId: z.string().describe('场景参考 id，必须来自目录清单'),
+    }),
+    execute: async ({ sceneId }) => {
+      if (!ctx.candidateSceneIds.includes(sceneId)) {
+        return `场景 "${sceneId}" 不在可读目录内。可读：${ctx.candidateSceneIds.join(', ')}`;
+      }
+      const sc = getPhotoSceneTemplateById(sceneId);
+      if (!sc) return `未找到场景 "${sceneId}"`;
+      if (!trace.readSceneRefs.includes(sc.id)) trace.readSceneRefs.push(sc.id);
+      return `# ${sc.name}（${sc.id}）\n${sc.directorNotes}`;
+    },
+  });
+
+  const { modelProvider, channel } = createAgentsModelProvider(params.settings, params.signal);
+  const agent = new Agent({
+    name: 'PhotoCampaignDirectorAgent',
+    instructions: ctx.instructions,
+    tools: [readPlatformCardTool, readSceneRefTool],
+  });
+  const runner = new Runner({
+    model: channel.modelName,
+    modelProvider,
+    workflowName: 'AvatorPlat-PhotoCampaignDirector',
+  });
+
+  const result = await runner.run(agent, ctx.input, { maxTurns: 6 });
+  const raw =
+    typeof result.finalOutput === 'string'
+      ? result.finalOutput
+      : JSON.stringify(result.finalOutput ?? '');
+  const parsed = tryParseJsonFromLlm<RawCampaignBatch>(raw);
+  const rawCampaigns = Array.isArray(parsed?.campaigns) ? parsed.campaigns : [];
+
+  if (rawCampaigns.length === 0) {
+    throw new Error('AI 视觉企划生成格式异常，请稍后重试');
+  }
+
+  const now = new Date().toISOString();
+  const batchTheme =
+    (typeof parsed?.batchTheme === 'string' && parsed.batchTheme.trim()) ||
+    `为「${params.persona.name}」定制的多场景生活照与写真运营企划`;
+
+  const campaigns: PhotoCampaignIdea[] = rawCampaigns.slice(0, 6).map((item, idx) => {
+    const title = (item.title || '').trim().slice(0, 32) || `创意场景企划 ${idx + 1}`;
+    const rawShots = Array.isArray(item.shots) ? item.shots : [];
+    const shots: PhotoCampaignShotDraft[] = [];
+    const targetShots = Math.max(2, Math.min(6, rawShots.length || shotsPerCampaign));
+    for (let i = 0; i < targetShots; i++) {
+      const sh = rawShots[i] || {};
+      shots.push({
+        id: `shot-${crypto.randomUUID().slice(0, 8)}`,
+        shotTitle: (sh.shotTitle || '').trim().slice(0, 24) || `镜头 ${i + 1}`,
+        shotType: (sh.shotType || '').trim().slice(0, 24) || (i === 0 ? '中景抓拍' : i === 1 ? '远景环境' : '近景封面'),
+        sceneDetail: (sh.sceneDetail || '').trim().slice(0, 140) || (item.sceneSetting || title),
+        poseAndMood: (sh.poseAndMood || '').trim().slice(0, 100) || '自然松弛的生活抓拍神态',
+      });
+    }
+
+    return {
+      id: `camp-${crypto.randomUUID().slice(0, 8)}`,
+      personaId: params.persona.id,
+      platformId: params.platformId || undefined,
+      platformName: ctx.targetPlatformName,
+      title,
+      categoryLabel: (item.categoryLabel || '').trim().slice(0, 16) || '生活大片',
+      hookReason: (item.hookReason || '').trim().slice(0, 120) || '贴合 IP 人设与社媒高点击氛围',
+      sceneSetting: (item.sceneSetting || '').trim().slice(0, 160) || title,
+      outfitSuggestion: (item.outfitSuggestion || '').trim().slice(0, 120) || '按场景自然日常穿搭',
+      lightingMood: (item.lightingMood || '').trim().slice(0, 80) || '柔和自然光与真实空气感',
+      recommendedAspectRatio: coerceAspectRatio(item.recommendedAspectRatio, ctx.defaultAspectRatio),
+      shots,
+      batchTheme,
+      directionHint: (params.directionHint || '').trim() || undefined,
+      createdAt: now,
+    };
+  });
+
+  return { batchTheme, campaigns, trace };
+}
+
+/**
+ * 多镜头写真裂变导演上下文构建器（纯函数，便于单测）：
+ * 仅加载 photo-shoot/multishot 规范 .md + 命中的单份平台卡 + 可选单份场景参考 + 可选非写实画风。
+ */
+export function buildMultiShotPhotoDirectorContext(params: {
+  persona: PersonaEntity;
+  ideaBrief?: string;
+  campaignTitle?: string;
+  sceneSetting?: string;
+  lightingMood?: string;
+  sceneId?: string;
+  platformId?: string;
+  aspectRatio: AspectRatio;
+  shotCount: number;
+  outfitNote?: string;
+  plannedShots?: PhotoCampaignShotDraft[];
+  slots: PhotoShootReferenceSlot[];
+  sceneDir?: string;
+  platformDir?: string;
+  overlayDir?: string;
+  styleOverlayDir?: string;
+}): {
+  instructions: string;
+  input: string;
+  loadedOverlays: string[];
+  sceneName: string;
+  platformName?: string;
+} {
+  const overlays = scanDiskOverlays({
+    stage: 'photo-shoot',
+    scopes: ['multishot'],
+    overlayDir: params.overlayDir,
+  });
+  const scene = params.sceneId
+    ? getPhotoSceneTemplateById(params.sceneId, params.sceneDir)
+    : null;
+  const platform = params.platformId
+    ? getIpPlatformCardById(params.platformId, params.platformDir)
+    : null;
+  const style = getVisualStyleOverlayById(
+    params.persona.profile.visualStyle?.presetId,
+    params.styleOverlayDir
+  );
+
+  const sections: string[] = overlays.map((ov) => `## ${ov.name}\n${ov.content}`);
+  if (scene) {
+    sections.push(`## 可选经典场景氛围参考：${scene.name}（${scene.id}）\n${scene.directorNotes}`);
+  }
+  if (platform) {
+    sections.push(
+      `## 当前目标平台定位卡：${platform.name}（默认画幅 ${platform.defaultAspectRatio}）\n${platform.content}`
+    );
+  }
+  if (style && style.category !== 'realistic') {
+    sections.push(`## 当前 IP 视觉画风（${style.name}）\n${style.content}`);
+  }
+
+  const strategy = resolvePersonaIpStrategy(params.persona, { platformDir: params.platformDir });
+  const p = params.persona.profile;
+  const effectivePlanned = Array.isArray(params.plannedShots)
+    ? params.plannedShots
+        .filter((s) => s && (s.shotTitle?.trim() || s.sceneDetail?.trim()))
+        .slice(0, 6)
+    : [];
+
+  const inputPayload = {
+    ipName: params.persona.name,
+    identitySource: strategy.identitySource,
+    niche: strategy.niche || undefined,
+    aspectRatio: params.aspectRatio,
+    shotCount: effectivePlanned.length > 0 ? effectivePlanned.length : params.shotCount,
+    campaignTitle: (params.campaignTitle || '').trim() || undefined,
+    ideaBrief: (params.ideaBrief || '').trim() || undefined,
+    sceneSetting: (params.sceneSetting || '').trim() || undefined,
+    lightingMood: (params.lightingMood || '').trim() || undefined,
+    classicScene: scene ? { id: scene.id, name: scene.name, tagline: scene.tagline } : undefined,
+    platform: platform ? { id: platform.id, name: platform.name } : undefined,
+    personaProfile: {
+      gender: p.gender,
+      ageAndIdentity: p.ageAndIdentity,
+      archetype: p.archetype,
+      temperamentAndAppeal: p.temperamentAndAppeal,
+      facialAndBodyAnchor: p.facialAndBodyAnchor,
+      hairstyleSummary: p.hairstyleSummary,
+      outfitSummary: p.outfitSummary,
+      colorPaletteNotes: p.colorPaletteNotes,
+    },
+    outfitNote: (params.outfitNote || '').trim() || undefined,
+    plannedShots:
+      effectivePlanned.length > 0
+        ? effectivePlanned.map((s, idx) => ({
+            index: idx + 1,
+            shotTitle: s.shotTitle,
+            shotType: s.shotType,
+            sceneDetail: s.sceneDetail,
+            poseAndMood: s.poseAndMood,
+          }))
+        : undefined,
+    referenceSlots: params.slots.map((s) => ({
+      tag: `<Picture ${s.index}>`,
+      kind: s.kind,
+      role: s.label,
+    })),
+  };
+
+  return {
+    instructions: sections.join('\n\n'),
+    input: JSON.stringify(inputPayload, null, 2),
+    loadedOverlays: overlays.map((o) => o.id),
+    sceneName: (params.campaignTitle || '').trim() || scene?.name || '创意多场景写真',
+    platformName: platform?.name,
+  };
+}
+
+interface RawMultiShotItem {
+  shotTitle?: string;
+  shotType?: string;
+  sceneDetail?: string;
+  poseAndMood?: string;
+  imagePrompt?: string;
+}
+
+interface RawMultiShotPlan {
+  seriesTitle?: string;
+  directorSummary?: string;
+  shots?: RawMultiShotItem[];
+}
+
+export async function planMultiShotPhotoShoot(params: {
+  persona: PersonaEntity;
+  ideaBrief?: string;
+  campaignTitle?: string;
+  sceneSetting?: string;
+  lightingMood?: string;
+  sceneId?: string;
+  platformId?: string;
+  aspectRatio: AspectRatio;
+  shotCount: number;
+  outfitNote?: string;
+  plannedShots?: PhotoCampaignShotDraft[];
+  slots: PhotoShootReferenceSlot[];
+  settings: ProviderSettings;
+  signal?: AbortSignal;
+}): Promise<MultiShotPhotoPlanResult> {
+  const effectiveShotCount =
+    Array.isArray(params.plannedShots) && params.plannedShots.length > 0
+      ? Math.max(1, Math.min(6, params.plannedShots.length))
+      : Math.max(1, Math.min(6, Math.round(params.shotCount || 4)));
+
+  const ctx = buildMultiShotPhotoDirectorContext({
+    persona: params.persona,
+    ideaBrief: params.ideaBrief,
+    campaignTitle: params.campaignTitle,
+    sceneSetting: params.sceneSetting,
+    lightingMood: params.lightingMood,
+    sceneId: params.sceneId,
+    platformId: params.platformId,
+    aspectRatio: params.aspectRatio,
+    shotCount: effectiveShotCount,
+    outfitNote: params.outfitNote,
+    plannedShots: params.plannedShots,
+    slots: params.slots,
+  });
+
+  const { modelProvider, channel } = createAgentsModelProvider(params.settings, params.signal);
+  const agent = new Agent({
+    name: 'MultiShotPhotoDirectorAgent',
+    instructions: ctx.instructions,
+  });
+  const runner = new Runner({
+    model: channel.modelName,
+    modelProvider,
+    workflowName: 'AvatorPlat-MultiShotPhotoDirector',
+  });
+
+  const result = await runner.run(agent, ctx.input, { maxTurns: 3 });
+  const raw =
+    typeof result.finalOutput === 'string'
+      ? result.finalOutput
+      : JSON.stringify(result.finalOutput ?? '');
+  const parsed = tryParseJsonFromLlm<RawMultiShotPlan>(raw);
+  const rawShots = Array.isArray(parsed?.shots)
+    ? parsed.shots.filter((s) => s && typeof s.imagePrompt === 'string' && s.imagePrompt.trim())
+    : [];
+
+  if (rawShots.length === 0) {
+    throw new Error('多镜头摄影方案生成失败，请稍后重试');
+  }
+
+  const shots: MultiShotPlannedItem[] = [];
+  for (let i = 0; i < effectiveShotCount; i++) {
+    const src = rawShots[i] || rawShots[i % rawShots.length]!;
+    const userDraft = params.plannedShots?.[i];
+    shots.push({
+      id: userDraft?.id || `shot-${crypto.randomUUID().slice(0, 8)}`,
+      shotTitle:
+        (src.shotTitle || '').trim().slice(0, 28) ||
+        userDraft?.shotTitle ||
+        `镜头 ${i + 1}`,
+      shotType:
+        (src.shotType || '').trim().slice(0, 28) ||
+        userDraft?.shotType ||
+        '自然实拍',
+      sceneDetail:
+        (src.sceneDetail || '').trim().slice(0, 160) ||
+        userDraft?.sceneDetail ||
+        ctx.sceneName,
+      poseAndMood:
+        (src.poseAndMood || '').trim().slice(0, 100) ||
+        userDraft?.poseAndMood ||
+        '自然松弛的生活状态',
+      imagePrompt: src.imagePrompt!.trim(),
+    });
+  }
+
+  return {
+    seriesTitle:
+      (parsed?.seriesTitle || '').trim().slice(0, 36) ||
+      (params.campaignTitle || '').trim() ||
+      ctx.sceneName,
+    directorSummary:
+      (parsed?.directorSummary || '').trim() ||
+      `${ctx.sceneName} · ${shots.length} 张多机位场景系列（${params.aspectRatio}）`,
+    shots,
   };
 }
 

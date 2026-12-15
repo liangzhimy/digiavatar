@@ -331,6 +331,16 @@ const StudioWorkspace: React.FC = () => {
     });
   }, []);
 
+  const upsertPhotoShootsBatch = useCallback((items: IpPhotoShootEntity[]) => {
+    if (items.length === 0) return;
+    setPhotoShoots((prev) => {
+      const byId = new Map<string, IpPhotoShootEntity>();
+      for (const s of prev) byId.set(s.id, s);
+      for (const s of items) byId.set(s.id, s);
+      return Array.from(byId.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    });
+  }, []);
+
   const removePhotoShoot = useCallback((shootId: string) => {
     setPhotoShoots((prev) => prev.filter((s) => s.id !== shootId));
   }, []);
@@ -362,6 +372,26 @@ const StudioWorkspace: React.FC = () => {
       notify(`已将「${post.title}」的口播稿与主角带入数字主播台，点击生成即可拍配套短视频`);
     },
     [notify]
+  );
+
+  const handleSendPhotoShootToPost = useCallback(
+    async (shoot: IpPhotoShootEntity) => {
+      setDrawerMode(null);
+      try {
+        const res = await api.createIpPostFromShoot({
+          shootId: shoot.id,
+          platformId: shoot.platformId,
+        });
+        upsertIpPost(res.post);
+        setWorkspaceMode('post-studio');
+        notify(
+          `已将「${shoot.title}」的 ${res.post.slides.length} 张写真零消耗带入图文工坊并配好爆款文案`
+        );
+      } catch (err) {
+        notify(err instanceof Error ? err.message : '带去图文工坊配文案失败');
+      }
+    },
+    [upsertIpPost, notify]
   );
 
   const handleSendPhotoToVideo = useCallback(
@@ -1206,12 +1236,14 @@ const StudioWorkspace: React.FC = () => {
               setTheme((th) => (th === 'atelier-light' ? 'darkroom' : 'atelier-light'))
             }
             onShootUpserted={upsertPhotoShoot}
+            onShootsUpserted={upsertPhotoShootsBatch}
             onShootDeleted={removePhotoShoot}
             onAccountUpdated={updateAccountUser}
             onOpenMemberCenter={() => setMemberOpen(true)}
             onGoToFaceLock={() => handleNavigateWorkspace('persona')}
             onCreateIp={() => setCreateOpen(true)}
             onSendToVideo={handleSendPhotoToVideo}
+            onSendToPost={handleSendPhotoShootToPost}
             onNotify={notify}
           />
         ) : workspaceMode === 'post-studio' ? (
