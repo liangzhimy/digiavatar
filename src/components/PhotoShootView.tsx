@@ -27,6 +27,7 @@ import {
   IconUpload,
 } from './Icons.js';
 import { LanguageSwitcher } from './LanguageSwitcher.js';
+import { PersonaSwitcher } from './PersonaSwitcher.js';
 
 const CATEGORY_TABS: Array<{ id: 'all' | PhotoSceneCategory; label: string }> = [
   { id: 'all', label: '全部' },
@@ -67,11 +68,13 @@ type StudioRailTab = 'campaigns' | 'idea';
 
 interface PhotoShootViewProps {
   persona: PersonaEntity | null;
+  personas: PersonaEntity[];
   platforms: IpPlatformCardPublic[];
   scenes: PhotoSceneTemplatePublic[];
   shoots: IpPhotoShootEntity[];
   theme: 'atelier-light' | 'darkroom';
   onToggleTheme: () => void;
+  onSelectPersona: (personaId: string) => void;
   onShootUpserted: (shoot: IpPhotoShootEntity) => void;
   onShootsUpserted: (shoots: IpPhotoShootEntity[]) => void;
   onShootDeleted: (shootId: string) => void;
@@ -86,11 +89,13 @@ interface PhotoShootViewProps {
 
 export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   persona,
+  personas,
   platforms,
   scenes,
   shoots,
   theme,
   onToggleTheme,
+  onSelectPersona,
   onShootUpserted,
   onShootsUpserted,
   onShootDeleted,
@@ -168,6 +173,8 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     setPreviewShots([]);
     setPreviewSeriesTitle('');
     setPreviewSummary('');
+    setActiveShootId('');
+    setActiveCandidateId('');
     setQaPopoverOpen(false);
 
     let cancelled = false;
@@ -312,7 +319,6 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   const faceVariant = persona.variants.find(
     (v) => v.id === persona.faceLockVariantId || v.isFaceLockMaster
   );
-  const faceUrl = faceVariant?.committedImageUrl || persona.coverImageUrl;
   const outfitVariants = persona.variants.filter(
     (v) => !v.isFaceLockMaster && Boolean(v.committedImageUrl || v.candidates[0]?.imageUrl)
   );
@@ -719,10 +725,14 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
       <header className="stage-topbar">
         <div className="stage-heading">
           <h1 className="stage-serif-title">场景写真工坊</h1>
-          <span className="ps-ip-pill">
-            {faceUrl ? <img src={faceUrl} alt={persona.name} /> : <span>{persona.name.slice(0, 1)}</span>}
-            <span>{persona.name}</span>
-          </span>
+          <PersonaSwitcher
+            variant="pill"
+            personas={personas}
+            activePersona={persona}
+            onSelectPersona={onSelectPersona}
+            onCreatePersona={onCreateIp}
+            testId="photo-shoot-persona-switcher"
+          />
           {!faceVariant?.committedImageUrl && (
             <button
               type="button"

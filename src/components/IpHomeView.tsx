@@ -12,6 +12,7 @@ import {
   IconSunMoon,
 } from './Icons.js';
 import { LanguageSwitcher } from './LanguageSwitcher.js';
+import { PersonaSwitcher } from './PersonaSwitcher.js';
 import { coerceIpStrategy, computeIpCompleteness, IpStrategyFields } from './IpStrategyFields.js';
 
 export type IpWorkspaceMode =
@@ -82,9 +83,11 @@ function sameStrategy(a: IpStrategy, b: IpStrategy): boolean {
 
 interface IpHomeViewProps {
   persona: PersonaEntity | null;
+  personas: PersonaEntity[];
   platforms: IpPlatformCardPublic[];
   theme: 'atelier-light' | 'darkroom';
   onToggleTheme: () => void;
+  onSelectPersona: (personaId: string) => void;
   onNavigate: (mode: IpWorkspaceMode) => void;
   onPersonaUpdated: (persona: PersonaEntity) => void;
   onCreateIp: () => void;
@@ -93,9 +96,11 @@ interface IpHomeViewProps {
 
 export const IpHomeView: React.FC<IpHomeViewProps> = ({
   persona,
+  personas,
   platforms,
   theme,
   onToggleTheme,
+  onSelectPersona,
   onNavigate,
   onPersonaUpdated,
   onCreateIp,
@@ -190,7 +195,15 @@ export const IpHomeView: React.FC<IpHomeViewProps> = ({
     <main className="studio-stage ip-home">
       <header className="stage-topbar">
         <div className="stage-heading">
-          <h1 className="stage-serif-title">{persona.name}</h1>
+          <h1 className="stage-serif-title">IP 档案室</h1>
+          <PersonaSwitcher
+            variant="pill"
+            personas={personas}
+            activePersona={persona}
+            onSelectPersona={onSelectPersona}
+            onCreatePersona={onCreateIp}
+            testId="ip-home-persona-switcher"
+          />
           <span className={`ip-identity-badge ${isTwin ? 'twin' : 'virtual'}`}>
             {isTwin ? '真人数字分身' : '虚拟主理人 IP'}
           </span>
