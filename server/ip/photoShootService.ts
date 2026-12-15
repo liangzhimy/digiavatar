@@ -14,6 +14,8 @@ import {
   computePhotoShootContentSignature,
   getIpPlatformCardById,
   getPhotoSceneTemplateById,
+  PHOTO_REALISM_NONE_ID,
+  resolvePhotoRealismSkill,
 } from '../skills/skillRegistry.js';
 import {
   buildPhotoShootReferenceSlots,
@@ -202,6 +204,7 @@ export async function previewPhotoIdeaShots(
     aspectRatio?: AspectRatio;
     outfitNote?: string;
     shotCount?: number;
+    realismSkillId?: string;
   },
   deps: PhotoShootDeps = {}
 ): Promise<{
@@ -238,6 +241,7 @@ export async function previewPhotoIdeaShots(
     aspectRatio,
     shotCount,
     outfitNote: (input.outfitNote || '').trim() || undefined,
+    realismSkillId: input.realismSkillId,
     slots,
     settings,
   });
@@ -336,6 +340,7 @@ export interface CreatePhotoShootInput {
   productImageUrl?: string;
   productName?: string;
   batchCount?: number;
+  realismSkillId?: string;
 }
 
 export interface CreatePhotoShootOutput {
@@ -359,6 +364,8 @@ interface PreparedShootContext {
   outfitNote?: string;
   productImageUrl?: string;
   productName?: string;
+  realismSkillId?: string;
+  realismSkillName?: string;
   plannedShots: PhotoCampaignShotDraft[];
   slots: PhotoShootReferenceSlot[];
   sceneName: string;
@@ -435,6 +442,13 @@ async function prepareShootContext(
     productName,
   });
 
+  const resolvedRealism = resolvePhotoRealismSkill(input.realismSkillId);
+  const effectiveRealismId =
+    (input.realismSkillId || '').trim().toLowerCase() === PHOTO_REALISM_NONE_ID
+      ? PHOTO_REALISM_NONE_ID
+      : resolvedRealism?.id;
+  const effectiveRealismName = resolvedRealism?.shortLabel;
+
   const sceneName =
     campaignTitle ||
     scene?.name ||
@@ -444,6 +458,7 @@ async function prepareShootContext(
     sceneId: scene?.id || (input.campaignId ? 'campaign' : 'custom'),
     platformId: platform?.id,
     stylePresetId: persona.profile.visualStyle?.presetId,
+    realismSkillId: effectiveRealismId,
   });
 
   return {
@@ -459,6 +474,8 @@ async function prepareShootContext(
     outfitNote,
     productImageUrl,
     productName,
+    realismSkillId: effectiveRealismId,
+    realismSkillName: effectiveRealismName,
     plannedShots: effectivePlannedShots,
     slots,
     sceneName,
@@ -500,6 +517,7 @@ async function resolveShotPlans(
       aspectRatio: prep.aspectRatio,
       shotCount: prep.batchCount,
       outfitNote: prep.outfitNote,
+      realismSkillId: prep.realismSkillId,
       plannedShots: prep.plannedShots.length > 0 ? prep.plannedShots : undefined,
       slots: prep.slots,
       settings,
@@ -514,6 +532,7 @@ async function resolveShotPlans(
     aspectRatio: prep.aspectRatio,
     outfitNote: prep.outfitNote,
     customPromptNote: prep.customNote || undefined,
+    realismSkillId: prep.realismSkillId,
     slots: prep.slots,
     settings,
   });
@@ -665,6 +684,8 @@ export async function createAndGeneratePhotoShoot(
     productImageUrl: prep.productImageUrl,
     productName: prep.productName,
     visualStyle: prep.persona.profile.visualStyle,
+    realismSkillId: prep.realismSkillId,
+    realismSkillName: prep.realismSkillName,
     directorPrompt: planned.shots.map((s) => s.imagePrompt).join('\n---\n'),
     contentSignature: prep.contentSignature,
     directorSummary: planned.directorSummary,
@@ -781,6 +802,8 @@ export async function startPhotoShootBackgroundJob(
     productImageUrl: prep.productImageUrl,
     productName: prep.productName,
     visualStyle: prep.persona.profile.visualStyle,
+    realismSkillId: prep.realismSkillId,
+    realismSkillName: prep.realismSkillName,
     contentSignature: prep.contentSignature,
     directorSummary: `AI 导演正在为「${prep.sceneName}」裂变 ${prep.batchCount} 张差异化场景分镜并并发拍摄…`,
     plannedShotCount: prep.batchCount,
@@ -911,6 +934,7 @@ export async function startBatchCampaignShoots(
     outfitVariantId?: string;
     productImageUrl?: string;
     productName?: string;
+    realismSkillId?: string;
     items: BatchCampaignShootRequestItem[];
   },
   hooks: {
@@ -956,6 +980,7 @@ export async function startBatchCampaignShoots(
         plannedShots: item.plannedShots,
         productImageUrl: sharedProductUrl,
         productName: input.productName,
+        realismSkillId: input.realismSkillId,
         batchCount: item.shotCount,
       },
       deps.customStorePath
@@ -980,6 +1005,8 @@ export async function startBatchCampaignShoots(
       productImageUrl: prep.productImageUrl,
       productName: prep.productName,
       visualStyle: prep.persona.profile.visualStyle,
+      realismSkillId: prep.realismSkillId,
+      realismSkillName: prep.realismSkillName,
       contentSignature: prep.contentSignature,
       directorSummary: `批量运营排队中：将拍摄「${prep.sceneName}」${prep.batchCount} 张不同机位写真…`,
       plannedShotCount: prep.batchCount,

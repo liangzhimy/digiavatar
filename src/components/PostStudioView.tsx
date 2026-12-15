@@ -8,6 +8,7 @@ import type {
   IpPostEntity,
   IpPostSlide,
   PersonaEntity,
+  PhotoRealismSkillPublic,
 } from '../types.js';
 import {
   exportPostSlidePng,
@@ -33,6 +34,10 @@ import {
 } from './Icons.js';
 import { LanguageSwitcher } from './LanguageSwitcher.js';
 import { PersonaSwitcher } from './PersonaSwitcher.js';
+import {
+  RealismSkillPicker,
+  resolveDefaultRealismSkillId,
+} from './RealismSkillPicker.js';
 
 const SLIDE_COUNTS = [1, 3, 4, 6] as const;
 
@@ -47,6 +52,7 @@ interface PostStudioViewProps {
   persona: PersonaEntity | null;
   personas: PersonaEntity[];
   platforms: IpPlatformCardPublic[];
+  realismSkills: PhotoRealismSkillPublic[];
   posts: IpPostEntity[];
   shoots: IpPhotoShootEntity[];
   theme: 'atelier-light' | 'darkroom';
@@ -65,6 +71,7 @@ export const PostStudioView: React.FC<PostStudioViewProps> = ({
   persona,
   personas,
   platforms,
+  realismSkills,
   posts,
   shoots,
   theme,
@@ -104,6 +111,8 @@ export const PostStudioView: React.FC<PostStudioViewProps> = ({
   const [planPlatformId, setPlanPlatformId] = useState<string>('xiaohongshu');
   const [planAspectRatio, setPlanAspectRatio] = useState<AspectRatio>('3:4');
   const [planSlideCount, setPlanSlideCount] = useState<number>(3);
+  const [planRealismSkillId, setPlanRealismSkillId] = useState<string>('');
+  const [editorRealismSkillId, setEditorRealismSkillId] = useState<string>('');
   const [planTopic, setPlanTopic] = useState<string>('');
 
   // 当前编辑草稿（实时改字零延迟）
@@ -114,6 +123,24 @@ export const PostStudioView: React.FC<PostStudioViewProps> = ({
   const [saving, setSaving] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  // 初始化默认去 AI 感摄影 Skill
+  useEffect(() => {
+    if (realismSkills.length === 0) return;
+    const defId = resolveDefaultRealismSkillId(realismSkills);
+    setPlanRealismSkillId((prev) => prev || defId);
+    setEditorRealismSkillId((prev) => prev || defId);
+  }, [realismSkills]);
+
+  // 同步当前编辑图文所用的去 AI 感 Skill
+  useEffect(() => {
+    if (!draft) return;
+    if (draft.realismSkillId) {
+      setEditorRealismSkillId(draft.realismSkillId);
+    } else if (realismSkills.length > 0) {
+      setEditorRealismSkillId(resolveDefaultRealismSkillId(realismSkills));
+    }
+  }, [draft?.id, draft?.realismSkillId, realismSkills]);
 
   // 切换人物时初始化默认平台与选中笔记
   useEffect(() => {
@@ -247,6 +274,7 @@ export const PostStudioView: React.FC<PostStudioViewProps> = ({
         topic: planTopic.trim(),
         slideCount: planSlideCount,
         aspectRatio: planAspectRatio,
+        realismSkillId: planRealismSkillId || undefined,
       });
       onPostUpserted(res.post);
       setActivePostId(res.post.id);
@@ -313,7 +341,12 @@ export const PostStudioView: React.FC<PostStudioViewProps> = ({
       : draft.slides.filter((s) => !s.imageUrl).length || draft.slides.length;
     setBusyLabel(`正在启动 ${count} 张锁脸配图任务…`);
     try {
-      const res = await api.generateIpPostImages(draft.id, slideIds, true);
+      const res = await api.generateIpPostImages(
+        draft.id,
+        slideIds,
+        true,
+        editorRealismSkillId || undefined
+      );
       onPostUpserted(res.post);
       if (res.user) onAccountUpdated(res.user);
       onNotify(`已启动 ${count} 张锁脸配图并发生成，完成后自动叠加排版`);
@@ -502,7 +535,18 @@ export const PostStudioView: React.FC<PostStudioViewProps> = ({
             </div>
 
             <div className="field-group">
-              <label className="field-label">3. 选题想法 / 要表达的核心观点</label>
+              <label className="field-label">3. 去 AI 感摄影 Skill（默认开启，可随时切换风格或关闭对比）</label>
+              <RealismSkillPicker
+                skills={realismSkills}
+                value={planRealismSkillId}
+                onChange={setPlanRealismSkillId}
+                disabled={Boolean(busyLabel)}
+                title="配图去 AI 感规则"
+              />
+            </div>
+
+            <div className="field-group">
+              <label className="field-label">4. 选题想法 / 要表达的核心观点</label>
               {pillars.length > 0 && (
                 <div className="ps-chip-group" style={{ marginBottom: 6 }}>
                   <span className="ip-muted-note">快捷栏目灵感：</span>
@@ -708,6 +752,16 @@ export const PostStudioView: React.FC<PostStudioViewProps> = ({
                       : '重新生成全部配图'}
               </button>
             </div>
+
+            {/* 实时切换去 AI 感 Skill（点击生成/重绘底图即按新 Skill 重新写词出图） */}
+            <RealismSkillPicker
+              variant="inline"
+              skills={realismSkills}
+              value={editorRealismSkillId}
+              onChange={setEditorRealismSkillId}
+              disabled={Boolean(busyLabel) || hasGeneratingSlides}
+              title="配图去 AI 感"
+            />
 
             {activeSlide && (
               <div className="post-editor-split">

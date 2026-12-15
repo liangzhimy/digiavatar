@@ -396,6 +396,18 @@ export interface PhotoSceneTemplatePublic {
   tags: string[];
 }
 
+export interface PhotoRealismSkillPublic {
+  id: string;
+  name: string;
+  shortLabel: string;
+  tagline: string;
+  sourceLabel: string;
+  sourceUrl?: string;
+  recommendedFor: string[];
+  order: number;
+  isDefault?: boolean;
+}
+
 export interface PhotoCampaignShotDraft {
   id: string;
   shotTitle: string;
@@ -447,6 +459,8 @@ export interface IpPhotoShootEntity {
   productImageUrl?: string;
   productName?: string;
   visualStyle?: PersonaVisualStyle;
+  realismSkillId?: string;
+  realismSkillName?: string;
   directorSummary?: string;
   plannedShotCount?: number;
   completedShotCount?: number;
@@ -509,6 +523,8 @@ export interface IpPostEntity {
   hashtags: string[];
   spokenScript: string;
   visualStyle?: PersonaVisualStyle;
+  realismSkillId?: string;
+  realismSkillName?: string;
   starred?: boolean;
   slides: IpPostSlide[];
   createdAt: string;

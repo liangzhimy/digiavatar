@@ -21,3 +21,4 @@ export const STYLE_OVERLAYS_DIR = path.join(OVERLAYS_DIR, 'styles');
 export const STAGE_TEMPLATES_DIR = path.join(SKILLS_ROOT_DIR, 'stage-templates');
 export const IP_PLATFORMS_DIR = path.join(SKILLS_ROOT_DIR, 'ip-platforms');
 export const PHOTO_SCENES_DIR = path.join(SKILLS_ROOT_DIR, 'photo-scenes');
+export const PHOTO_REALISM_DIR = path.join(SKILLS_ROOT_DIR, 'photo-realism');

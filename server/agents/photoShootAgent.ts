@@ -21,6 +21,7 @@ import {
   getIpPlatformCardById,
   getPhotoSceneTemplateById,
   getVisualStyleOverlayById,
+  resolvePhotoRealismSkill,
   scanDiskOverlays,
   scanIpPlatformCards,
   scanPhotoSceneTemplates,
@@ -154,17 +155,21 @@ export function buildPhotoShootDirectorContext(params: {
   aspectRatio: AspectRatio;
   outfitNote?: string;
   customPromptNote?: string;
+  realismSkillId?: string;
   slots: PhotoShootReferenceSlot[];
   sceneDir?: string;
   platformDir?: string;
   overlayDir?: string;
   styleOverlayDir?: string;
+  realismSkillDir?: string;
 }): {
   instructions: string;
   input: string;
   loadedOverlays: string[];
   sceneName: string;
   platformName?: string;
+  realismSkillId?: string;
+  realismSkillName?: string;
 } {
   const overlays = scanDiskOverlays({
     stage: 'photo-shoot',
@@ -181,10 +186,17 @@ export function buildPhotoShootDirectorContext(params: {
     params.persona.profile.visualStyle?.presetId,
     params.styleOverlayDir
   );
+  const isRealisticStyle = !style || style.category === 'realistic';
+  const realismSkill = isRealisticStyle
+    ? resolvePhotoRealismSkill(params.realismSkillId, params.realismSkillDir)
+    : null;
 
   const sections: string[] = [];
   for (const ov of overlays) {
     sections.push(`## ${ov.name}\n${ov.content}`);
+  }
+  if (realismSkill) {
+    sections.push(`## 当前去 AI 感摄影 Skill：${realismSkill.name}（${realismSkill.id}）\n${realismSkill.content}`);
   }
   if (scene) {
     sections.push(`## 当前选定场景模板：${scene.name}（${scene.id}）\n${scene.directorNotes}`);
@@ -229,9 +241,14 @@ export function buildPhotoShootDirectorContext(params: {
   return {
     instructions: sections.join('\n\n'),
     input: JSON.stringify(inputPayload, null, 2),
-    loadedOverlays: overlays.map((o) => o.id),
+    loadedOverlays: [
+      ...overlays.map((o) => o.id),
+      ...(realismSkill ? [`realism:${realismSkill.id}`] : []),
+    ],
     sceneName: scene?.name || '自定义场景',
     platformName: platform?.name,
+    realismSkillId: realismSkill?.id,
+    realismSkillName: realismSkill?.shortLabel,
   };
 }
 
@@ -242,6 +259,7 @@ export async function planPhotoShootPrompt(params: {
   aspectRatio: AspectRatio;
   outfitNote?: string;
   customPromptNote?: string;
+  realismSkillId?: string;
   slots: PhotoShootReferenceSlot[];
   settings: ProviderSettings;
   signal?: AbortSignal;
@@ -253,6 +271,7 @@ export async function planPhotoShootPrompt(params: {
     aspectRatio: params.aspectRatio,
     outfitNote: params.outfitNote,
     customPromptNote: params.customPromptNote,
+    realismSkillId: params.realismSkillId,
     slots: params.slots,
   });
 
@@ -580,18 +599,22 @@ export function buildMultiShotPhotoDirectorContext(params: {
   aspectRatio: AspectRatio;
   shotCount: number;
   outfitNote?: string;
+  realismSkillId?: string;
   plannedShots?: PhotoCampaignShotDraft[];
   slots: PhotoShootReferenceSlot[];
   sceneDir?: string;
   platformDir?: string;
   overlayDir?: string;
   styleOverlayDir?: string;
+  realismSkillDir?: string;
 }): {
   instructions: string;
   input: string;
   loadedOverlays: string[];
   sceneName: string;
   platformName?: string;
+  realismSkillId?: string;
+  realismSkillName?: string;
 } {
   const overlays = scanDiskOverlays({
     stage: 'photo-shoot',
@@ -608,8 +631,15 @@ export function buildMultiShotPhotoDirectorContext(params: {
     params.persona.profile.visualStyle?.presetId,
     params.styleOverlayDir
   );
+  const isRealisticStyle = !style || style.category === 'realistic';
+  const realismSkill = isRealisticStyle
+    ? resolvePhotoRealismSkill(params.realismSkillId, params.realismSkillDir)
+    : null;
 
   const sections: string[] = overlays.map((ov) => `## ${ov.name}\n${ov.content}`);
+  if (realismSkill) {
+    sections.push(`## 当前去 AI 感摄影 Skill：${realismSkill.name}（${realismSkill.id}）\n${realismSkill.content}`);
+  }
   if (scene) {
     sections.push(`## 可选经典场景氛围参考：${scene.name}（${scene.id}）\n${scene.directorNotes}`);
   }
@@ -673,9 +703,14 @@ export function buildMultiShotPhotoDirectorContext(params: {
   return {
     instructions: sections.join('\n\n'),
     input: JSON.stringify(inputPayload, null, 2),
-    loadedOverlays: overlays.map((o) => o.id),
+    loadedOverlays: [
+      ...overlays.map((o) => o.id),
+      ...(realismSkill ? [`realism:${realismSkill.id}`] : []),
+    ],
     sceneName: (params.campaignTitle || '').trim() || scene?.name || '创意多场景写真',
     platformName: platform?.name,
+    realismSkillId: realismSkill?.id,
+    realismSkillName: realismSkill?.shortLabel,
   };
 }
 
@@ -704,6 +739,7 @@ export async function planMultiShotPhotoShoot(params: {
   aspectRatio: AspectRatio;
   shotCount: number;
   outfitNote?: string;
+  realismSkillId?: string;
   plannedShots?: PhotoCampaignShotDraft[];
   slots: PhotoShootReferenceSlot[];
   settings: ProviderSettings;
@@ -725,6 +761,7 @@ export async function planMultiShotPhotoShoot(params: {
     aspectRatio: params.aspectRatio,
     shotCount: effectiveShotCount,
     outfitNote: params.outfitNote,
+    realismSkillId: params.realismSkillId,
     plannedShots: params.plannedShots,
     slots: params.slots,
   });
