@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useI18n } from '../i18n/index.js';
 import type {
+  IpIdentitySource,
+  IpPlatformCardPublic,
+  IpStrategy,
   PersonaGender,
   PersonaProfile,
   PersonaVisualStyle,
   VisualStylePresetPublic,
 } from '../types.js';
 import { IconCheck, IconClose, IconSparkles, IconUpload } from './Icons.js';
+import { emptyIpStrategy, IpStrategyFields } from './IpStrategyFields.js';
 import {
   resolveActiveStylePreset,
   VisualStyleInlinePicker,
@@ -21,11 +25,15 @@ export interface GuidedCreatePayload {
   visualStyle?: PersonaVisualStyle;
   profilePatch?: Partial<PersonaProfile>;
   usedGuided: boolean;
+  ipStrategy: IpStrategy;
+  /** 真人数字分身：用户已勾选肖像授权确认 */
+  portraitConsent?: boolean;
 }
 
 interface QuickCreateDialogProps {
   open: boolean;
   visualStyles: VisualStylePresetPublic[];
+  platforms: IpPlatformCardPublic[];
   onClose: () => void;
   onCreate: (payload: GuidedCreatePayload) => Promise<void>;
 }
@@ -208,12 +216,17 @@ const OUTFIT_OPTIONS = [
 export const QuickCreateDialog: React.FC<QuickCreateDialogProps> = ({
   open,
   visualStyles,
+  platforms,
   onClose,
   onCreate,
 }) => {
   const { t } = useI18n();
+  const [identitySource, setIdentitySource] = useState<IpIdentitySource>('virtual_ip');
+  const [ipStrategy, setIpStrategy] = useState<IpStrategy>(() => emptyIpStrategy());
+  const [portraitConsent, setPortraitConsent] = useState(false);
+  const [twinIdentity, setTwinIdentity] = useState('');
   const [entryMode, setEntryMode] = useState<'guided' | 'free'>('guided');
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
 
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
   const [visualStyle, setVisualStyle] = useState<PersonaVisualStyle>({
@@ -295,6 +308,10 @@ export const QuickCreateDialog: React.FC<QuickCreateDialogProps> = ({
     setFreeBrief('');
     setImageUrl(undefined);
     setStep(1);
+    setIdentitySource('virtual_ip');
+    setIpStrategy(emptyIpStrategy());
+    setPortraitConsent(false);
+    setTwinIdentity('');
   };
 
   const applyTemplate = (tpl: PersonaTemplate) => {
@@ -338,7 +355,9 @@ export const QuickCreateDialog: React.FC<QuickCreateDialogProps> = ({
   };
 
   const canSubmit =
-    entryMode === 'free'
+    identitySource === 'real_twin'
+      ? Boolean(name.trim() && imageUrl && portraitConsent)
+      : entryMode === 'free'
       ? Boolean(freeBrief.trim() || imageUrl)
       : Boolean(
           name.trim() ||
@@ -361,6 +380,35 @@ export const QuickCreateDialog: React.FC<QuickCreateDialogProps> = ({
       const effectiveStyle: PersonaVisualStyle = activeStylePreset
         ? { category: activeStylePreset.category, presetId: activeStylePreset.id }
         : visualStyle;
+      const strategyForSubmit: IpStrategy = { ...ipStrategy, identitySource };
+
+      if (identitySource === 'real_twin') {
+        const realisticStyle: PersonaVisualStyle = { category: 'realistic', presetId: 'realistic-film' };
+        const identityText = twinIdentity.trim();
+        await onCreate({
+          name: name.trim(),
+          roleBadge: '真人分身',
+          tagline: ipStrategy.niche.trim() || identityText || '真人数字分身',
+          // 真人分身不走 AI 人设扩写，避免虚构履历与五官描述
+          brief: '',
+          initialImageUrl: imageUrl,
+          visualStyle: realisticStyle,
+          usedGuided: false,
+          ipStrategy: strategyForSubmit,
+          portraitConsent,
+          profilePatch: {
+            gender,
+            visualStyle: realisticStyle,
+            archetype: ipStrategy.niche.trim() || '真人个人 IP',
+            ageAndIdentity: identityText || '真人主理人',
+            facialAndBodyAnchor: '以本人上传的锁脸母版照片为唯一长相依据',
+            tags: ['真人分身', ipStrategy.niche.trim()].filter(Boolean),
+          },
+        });
+        resetAll();
+        onClose();
+        return;
+      }
 
       if (entryMode === 'free') {
         await onCreate({
@@ -368,6 +416,7 @@ export const QuickCreateDialog: React.FC<QuickCreateDialogProps> = ({
           initialImageUrl: imageUrl,
           visualStyle: effectiveStyle,
           usedGuided: false,
+          ipStrategy: strategyForSubmit,
         });
       } else {
         const activeTpl = PERSONA_TEMPLATES.find((t) => t.id === selectedTemplateId);
@@ -404,6 +453,7 @@ export const QuickCreateDialog: React.FC<QuickCreateDialogProps> = ({
           initialImageUrl: imageUrl,
           visualStyle: effectiveStyle,
           usedGuided: true,
+          ipStrategy: strategyForSubmit,
           profilePatch: {
             gender,
             visualStyle: effectiveStyle,
@@ -445,7 +495,8 @@ export const QuickCreateDialog: React.FC<QuickCreateDialogProps> = ({
       >
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-            <h3 className="modal-title">{t('wizard.title')}</h3>
+            <h3 className="modal-title">新建个人 IP</h3>
+            {identitySource === 'virtual_ip' && (
             <div className="wizard-mode-switch">
               <button
                 type="button"
@@ -462,13 +513,149 @@ export const QuickCreateDialog: React.FC<QuickCreateDialogProps> = ({
                 {t('wizard.modeFree')}
               </button>
             </div>
+            )}
           </div>
           <button type="button" className="icon-pill-btn" onClick={onClose}>
             <IconClose />
           </button>
         </div>
 
-        {entryMode === 'guided' ? (
+        <div className="ip-identity-switch" role="radiogroup" aria-label="IP 类型">
+          {(
+            [
+              {
+                id: 'real_twin' as const,
+                title: '真人数字分身',
+                sub: '上传本人照片，替你拍写真、做图文、录口播',
+              },
+              {
+                id: 'virtual_ip' as const,
+                title: '虚拟主理人 IP',
+                sub: '从一句话或标签打造全新的数字人 IP',
+              },
+            ]
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              role="radio"
+              aria-checked={identitySource === opt.id}
+              className={`ip-identity-card ${identitySource === opt.id ? 'active' : ''}`}
+              onClick={() => {
+                setIdentitySource(opt.id);
+                setIpStrategy((s) => ({ ...s, identitySource: opt.id }));
+              }}
+            >
+              <span className="ip-identity-title">
+                {opt.title}
+                {identitySource === opt.id && (
+                  <span className="lime-check-box">
+                    <IconCheck size={10} />
+                  </span>
+                )}
+              </span>
+              <span className="ip-identity-sub">{opt.sub}</span>
+            </button>
+          ))}
+        </div>
+
+        {identitySource === 'real_twin' ? (
+          <>
+            <div className="modal-body wizard-body">
+              <div className="ip-twin-upload-row">
+                <label className={`ip-twin-photo ${imageUrl ? 'has-photo' : ''}`}>
+                  {imageUrl ? (
+                    <img src={imageUrl} alt="本人正脸照" />
+                  ) : (
+                    <span className="ip-twin-photo-empty">
+                      <IconUpload size={18} />
+                      <span>上传或 ⌘V 粘贴</span>
+                      <span className="ip-muted-note">清晰正脸 · 无遮挡 · 自然光</span>
+                    </span>
+                  )}
+                  <input type="file" accept="image/*" style={{ display: 'none' }} onChange={handleFile} />
+                </label>
+                <div className="ip-twin-basic">
+                  <div className="field-group">
+                    <label className="field-label">IP 名称 / 账号昵称</label>
+                    <input
+                      className="studio-input"
+                      value={name}
+                      maxLength={40}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="如：阿岚的效率笔记"
+                    />
+                  </div>
+                  <div className="field-group">
+                    <label className="field-label">性别</label>
+                    <div className="option-pills">
+                      {GENDER_OPTIONS.map((g) => (
+                        <button
+                          key={g.id}
+                          type="button"
+                          className={`option-pill ${gender === g.id ? 'active' : ''}`}
+                          onClick={() => setGender(g.id)}
+                        >
+                          {g.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="field-group">
+                    <label className="field-label">真实身份 / 职业（可选）</label>
+                    <input
+                      className="studio-input"
+                      value={twinIdentity}
+                      maxLength={80}
+                      onChange={(e) => setTwinIdentity(e.target.value)}
+                      placeholder="如：8 年互联网产品经理，现自由职业"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <IpStrategyFields
+                compact
+                value={ipStrategy}
+                platforms={platforms}
+                onChange={setIpStrategy}
+              />
+
+              <label className="ip-consent-row">
+                <input
+                  type="checkbox"
+                  checked={portraitConsent}
+                  onChange={(e) => setPortraitConsent(e.target.checked)}
+                />
+                <span>
+                  我确认上传的是<strong>本人肖像</strong>或已获得肖像权人的明确授权，并同意在发布 AI
+                  生成内容时按各平台规范标注「AI 生成 / 数字人」。
+                </span>
+              </label>
+            </div>
+
+            <div className="modal-footer wizard-footer">
+              <div className="selection-summary">
+                {!imageUrl
+                  ? '请先上传一张本人清晰正脸照，将作为锁脸母版'
+                  : !name.trim()
+                    ? '请填写 IP 名称'
+                    : !portraitConsent
+                      ? '请勾选肖像授权确认'
+                      : '就绪：创建后可在 IP 档案室补全定位'}
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+                <button type="button" className="btn-flat" onClick={onClose}>
+                  {t('common.cancel')}
+                </button>
+                <button type="submit" className="btn-flat primary" disabled={!canSubmit || creating}>
+                  <IconSparkles size={14} />
+                  {creating ? t('common.creating') : '创建数字分身'}
+                </button>
+              </div>
+            </div>
+          </>
+        ) : entryMode === 'guided' ? (
           <>
             {/* 轻量 3 步导航 */}
             <div className="wizard-steps">
@@ -477,6 +664,7 @@ export const QuickCreateDialog: React.FC<QuickCreateDialogProps> = ({
                   [1, t('wizard.step1')],
                   [2, t('wizard.step2')],
                   [3, t('wizard.step3')],
+                  [4, '运营定位'],
                 ] as const
               ).map(([idx, label]) => (
                 <button
@@ -737,6 +925,15 @@ export const QuickCreateDialog: React.FC<QuickCreateDialogProps> = ({
                   </div>
                 </>
               )}
+
+              {step === 4 && (
+                <IpStrategyFields
+                  compact
+                  value={ipStrategy}
+                  platforms={platforms}
+                  onChange={setIpStrategy}
+                />
+              )}
             </div>
 
             {/* 已选摘要与导航底栏 */}
@@ -749,16 +946,16 @@ export const QuickCreateDialog: React.FC<QuickCreateDialogProps> = ({
                   <button
                     type="button"
                     className="btn-flat"
-                    onClick={() => setStep((s) => (s === 3 ? 2 : 1))}
+                    onClick={() => setStep((s) => (s === 4 ? 3 : s === 3 ? 2 : 1))}
                   >
                     上一步
                   </button>
                 )}
-                {step < 3 && (
+                {step < 4 && (
                   <button
                     type="button"
                     className="btn-flat"
-                    onClick={() => setStep((s) => (s === 1 ? 2 : 3))}
+                    onClick={() => setStep((s) => (s === 1 ? 2 : s === 2 ? 3 : 4))}
                   >
                     下一步
                   </button>
@@ -827,6 +1024,16 @@ export const QuickCreateDialog: React.FC<QuickCreateDialogProps> = ({
                     </button>
                   </div>
                 )}
+              </div>
+
+              <div className="field-group">
+                <label className="field-label">运营定位（可选 · 创建后可在 IP 档案室用 AI 补全）</label>
+                <IpStrategyFields
+                  compact
+                  value={ipStrategy}
+                  platforms={platforms}
+                  onChange={setIpStrategy}
+                />
               </div>
             </div>
 

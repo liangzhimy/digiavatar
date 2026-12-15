@@ -19,3 +19,4 @@ export const LIBRARY_SKILLS_DIR = path.join(SKILLS_ROOT_DIR, 'library');
 export const OVERLAYS_DIR = path.join(SKILLS_ROOT_DIR, 'overlays');
 export const STYLE_OVERLAYS_DIR = path.join(OVERLAYS_DIR, 'styles');
 export const STAGE_TEMPLATES_DIR = path.join(SKILLS_ROOT_DIR, 'stage-templates');
+export const IP_PLATFORMS_DIR = path.join(SKILLS_ROOT_DIR, 'ip-platforms');

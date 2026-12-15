@@ -355,6 +355,34 @@ export interface VisualStylePresetPublic {
   isDefault?: boolean;
 }
 
+export type IpIdentitySource = 'real_twin' | 'virtual_ip';
+export type IpContentForm = 'photo' | 'post' | 'video';
+
+export interface IpStrategy {
+  identitySource: IpIdentitySource;
+  bioOneLiner: string;
+  niche: string;
+  targetAudience: string;
+  voiceTone: string;
+  catchphrases: string[];
+  contentPillars: string[];
+  primaryPlatforms: string[];
+  forbiddenWords: string[];
+  portraitConsentAt?: string;
+}
+
+export interface IpPlatformCardPublic {
+  id: string;
+  name: string;
+  shortLabel: string;
+  tagline: string;
+  region: 'domestic' | 'overseas';
+  order: number;
+  defaultAspectRatio: AspectRatio;
+  supportedAspectRatios: AspectRatio[];
+  contentForms: IpContentForm[];
+}
+
 export interface PersonaProfile {
   archetype: string;
   gender: PersonaGender;
@@ -369,6 +397,7 @@ export interface PersonaProfile {
   colorPaletteNotes?: string;
   visualStyle?: PersonaVisualStyle;
   tags: string[];
+  ipStrategy?: IpStrategy;
 }
 
 export interface VisionQaIssue {

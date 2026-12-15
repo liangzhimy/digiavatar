@@ -16,6 +16,7 @@ import {
   TT_CHARACTER_DESIGNER_SKILL_ID,
 } from './skills/characterStandard.js';
 import { getVisualStyleOverlayById } from './skills/skillRegistry.js';
+import { normalizeIpStrategy } from './ip/ipStrategy.js';
 
 let storeCache: AppStoreData | null = null;
 
@@ -292,6 +293,7 @@ export function createPersonaEntity(input: {
       ? { category: resolvedStyle.category, presetId: resolvedStyle.id }
       : input.profile?.visualStyle || { category: 'realistic', presetId: 'realistic-film' },
     tags: input.profile?.tags || [],
+    ipStrategy: normalizeIpStrategy(input.profile?.ipStrategy),
   };
 
   const faceVariant: PersonaVariant = {
@@ -361,6 +363,23 @@ export function createPersonaEntity(input: {
   };
 }
 
+function buildIpStrategyMarkdownLines(profile: PersonaProfile): string[] {
+  if (!profile.ipStrategy) return [];
+  const s = normalizeIpStrategy(profile.ipStrategy);
+  const items = [
+    `- **IP 类型**：${s.identitySource === 'real_twin' ? '真人数字分身' : '虚拟主理人 IP'}`,
+    s.bioOneLiner ? `- **主页签名**：${s.bioOneLiner}` : '',
+    s.niche ? `- **内容赛道**：${s.niche}` : '',
+    s.targetAudience ? `- **目标受众**：${s.targetAudience}` : '',
+    s.voiceTone ? `- **说话口吻**：${s.voiceTone}` : '',
+    s.catchphrases.length ? `- **口头禅**：${s.catchphrases.join(' / ')}` : '',
+    s.contentPillars.length ? `- **内容支柱**：${s.contentPillars.join(' / ')}` : '',
+    s.primaryPlatforms.length ? `- **主攻平台**：${s.primaryPlatforms.join(' / ')}` : '',
+    s.forbiddenWords.length ? `- **禁忌**：${s.forbiddenWords.join(' / ')}` : '',
+  ].filter(Boolean);
+  return ['## IP 运营定位', '', ...items, ''];
+}
+
 export function buildPersonaExportMarkdown(persona: PersonaEntity): string {
   const p = persona.profile;
   const lines: string[] = [
@@ -380,6 +399,7 @@ export function buildPersonaExportMarkdown(persona: PersonaEntity): string {
     p.outfitSummary.length ? `- **穿搭线索**：${p.outfitSummary.join('；')}` : '',
     p.tags.length ? `- **人设标签**：${p.tags.join(' / ')}` : '',
     '',
+    ...buildIpStrategyMarkdownLines(p),
     '## 定妆造型清单',
     '',
   ];

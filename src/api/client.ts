@@ -9,6 +9,8 @@ import type {
   CandidateImage,
   CharacterRefinePart,
   CharacterStandardId,
+  IpPlatformCardPublic,
+  IpStrategy,
   PersonaEntity,
   PersonaProfile,
   PersonaVisualStyle,
@@ -68,6 +70,19 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   listVisualStyles: () =>
     requestJson<{ styles: VisualStylePresetPublic[] }>('/api/visual-styles'),
+
+  // ==================== 个人 IP 底座 API ====================
+  listIpPlatforms: () =>
+    requestJson<{ platforms: IpPlatformCardPublic[] }>('/api/ip-platforms'),
+
+  suggestIpStrategy: (
+    personaId: string,
+    payload: { platformIds?: string[]; hint?: string; draftStrategy?: Partial<IpStrategy> }
+  ) =>
+    requestJson<{ strategy: IpStrategy }>(
+      `/api/personas/${encodeURIComponent(personaId)}/ip-strategy/suggest`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
 
   // ==================== 视频工作台 API ====================
   listVideoClips: () =>
@@ -673,6 +688,7 @@ export const api = {
     profile?: Partial<PersonaProfile>;
     initialImageUrl?: string;
     defaultStandard?: CharacterStandardId;
+    portraitConsent?: boolean;
   }) =>
     requestJson<{ persona: PersonaEntity }>('/api/personas', {
       method: 'POST',
@@ -686,6 +702,7 @@ export const api = {
       tagline?: string;
       roleBadge?: string;
       profile?: Partial<PersonaProfile>;
+      portraitConsent?: boolean;
     }
   ) =>
     requestJson<{ persona: PersonaEntity }>(

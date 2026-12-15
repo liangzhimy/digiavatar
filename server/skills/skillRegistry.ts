@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   BUILTIN_SKILLS_DIR,
+  IP_PLATFORMS_DIR,
   LIBRARY_SKILLS_DIR,
   OVERLAYS_DIR,
   SKILLS_ROOT_DIR,
@@ -10,7 +11,11 @@ import {
   STYLE_OVERLAYS_DIR,
 } from '../paths.js';
 import type {
+  AspectRatio,
   AvatarStageClipKind,
+  IpContentForm,
+  IpPlatformCardMetadata,
+  IpPlatformCardPublic,
   OverlayMetadata,
   SkillMetadata,
   SkillStage,
@@ -36,7 +41,7 @@ export const VIDEO_MINIMAX_H3_SKILL_ID = 'default_video_h3_skill';
 
 const SUBFILE_DIRS = ['references', 'templates', 'examples'] as const;
 const ALLOWED_SUBFILE_EXT_RE = /\.(?:md|txt|ya?ml|json|csv)$/i;
-const IGNORED_DROPIN_DIRS = new Set(['builtin', 'library', 'overlays', 'stage-templates']);
+const IGNORED_DROPIN_DIRS = new Set(['builtin', 'library', 'overlays', 'stage-templates', 'ip-platforms']);
 
 interface ParsedFrontmatter {
   fields: Record<string, string | string[] | boolean>;
@@ -701,6 +706,142 @@ export function computeSkillAndOverlayContentSignature(
   }
   if (activeStyle) {
     h.update(`style:${activeStyle.id}:${activeStyle.contentHash}\n`);
+  }
+  return h.digest('hex').slice(0, 16);
+}
+
+// ==================== 个人 IP 平台定位卡（server/skills/ip-platforms/*.md 零白名单热插拔） ====================
+
+const VALID_ASPECT_RATIOS = new Set<AspectRatio>(['16:9', '3:4', '4:3', '9:16', '1:1']);
+const VALID_CONTENT_FORMS = new Set<IpContentForm>(['photo', 'post', 'video']);
+
+function toStringList(raw: string | string[] | boolean | undefined): string[] {
+  if (Array.isArray(raw)) return raw.map((v) => v.trim()).filter(Boolean);
+  if (typeof raw === 'string' && raw.trim()) return [raw.trim()];
+  return [];
+}
+
+/**
+ * 动态扫描平台定位卡目录：拖入任意新平台 .md 即自动生效，无需改代码。
+ * frontmatter 只承载结构化元数据（画幅、内容形态、排序），平台运营规则全部写在 .md 正文中。
+ */
+export function scanIpPlatformCards(customDir?: string): IpPlatformCardMetadata[] {
+  const dir = customDir || IP_PLATFORMS_DIR;
+  if (!fs.existsSync(dir)) return [];
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const out: IpPlatformCardMetadata[] = [];
+  for (const ent of entries) {
+    if (!ent.isFile() || ent.name.startsWith('.') || !ent.name.endsWith('.md')) continue;
+    const fp = path.join(dir, ent.name);
+    let raw = '';
+    try {
+      raw = fs.readFileSync(fp, 'utf8');
+    } catch {
+      continue;
+    }
+    const { fields, body } = parseMarkdownFrontmatter(raw);
+    if (fields.enabled === false) continue;
+
+    const id =
+      typeof fields.id === 'string' && fields.id.trim()
+        ? fields.id.trim()
+        : ent.name.replace(/\.md$/i, '');
+    const name = typeof fields.name === 'string' && fields.name.trim() ? fields.name.trim() : id;
+    const shortLabel =
+      typeof fields.shortLabel === 'string' && fields.shortLabel.trim()
+        ? fields.shortLabel.trim()
+        : name;
+    const tagline =
+      typeof fields.tagline === 'string' && fields.tagline.trim() ? fields.tagline.trim() : '';
+    const region: 'domestic' | 'overseas' = fields.region === 'overseas' ? 'overseas' : 'domestic';
+    const order = Number(fields.order) || 100;
+
+    const supportedAspectRatios = toStringList(fields.supportedAspectRatios).filter(
+      (r): r is AspectRatio => VALID_ASPECT_RATIOS.has(r as AspectRatio)
+    );
+    const rawDefault = typeof fields.defaultAspectRatio === 'string' ? fields.defaultAspectRatio.trim() : '';
+    const defaultAspectRatio: AspectRatio = VALID_ASPECT_RATIOS.has(rawDefault as AspectRatio)
+      ? (rawDefault as AspectRatio)
+      : supportedAspectRatios[0] || '3:4';
+    if (!supportedAspectRatios.includes(defaultAspectRatio)) {
+      supportedAspectRatios.unshift(defaultAspectRatio);
+    }
+    const contentForms = toStringList(fields.contentForms).filter((f): f is IpContentForm =>
+      VALID_CONTENT_FORMS.has(f as IpContentForm)
+    );
+
+    out.push({
+      id,
+      name,
+      shortLabel,
+      tagline,
+      region,
+      order,
+      defaultAspectRatio,
+      supportedAspectRatios,
+      contentForms: contentForms.length > 0 ? contentForms : ['photo', 'post', 'video'],
+      filePath: fp,
+      contentHash: hashFileList([fp]),
+      content: body,
+    });
+  }
+
+  return out.sort((a, b) => {
+    if (a.order !== b.order) return a.order - b.order;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+export function getIpPlatformCardById(
+  platformId: string,
+  customDir?: string
+): IpPlatformCardMetadata | null {
+  const clean = (platformId || '').trim();
+  if (!clean) return null;
+  const all = scanIpPlatformCards(customDir);
+  return (
+    all.find((c) => c.id === clean) ||
+    all.find((c) => c.id.toLowerCase() === clean.toLowerCase()) ||
+    null
+  );
+}
+
+/** 面向前端的脱敏平台目录：严禁泄露 filePath、contentHash 与平台运营规则正文。 */
+export function listPublicIpPlatformCards(customDir?: string): IpPlatformCardPublic[] {
+  return scanIpPlatformCards(customDir).map((c) => ({
+    id: c.id,
+    name: c.name,
+    shortLabel: c.shortLabel,
+    tagline: c.tagline,
+    region: c.region,
+    order: c.order,
+    defaultAspectRatio: c.defaultAspectRatio,
+    supportedAspectRatios: c.supportedAspectRatios,
+    contentForms: c.contentForms,
+  }));
+}
+
+/**
+ * 平台定位卡 + IP 相关 Overlay 的内容哈希签名：任何平台 .md / IP 规划 .md 被编辑即触发缓存过期。
+ */
+export function computeIpPlatformContentSignature(
+  platformIds: string[],
+  opts?: { platformDir?: string; overlayDir?: string }
+): string {
+  const h = crypto.createHash('sha256');
+  const wanted = new Set(platformIds.map((p) => p.trim()).filter(Boolean));
+  for (const card of scanIpPlatformCards(opts?.platformDir)) {
+    if (!wanted.has(card.id)) continue;
+    h.update(`platform:${card.id}:${card.contentHash}\n`);
+  }
+  for (const ov of scanDiskOverlays({ stage: 'ip', overlayDir: opts?.overlayDir, scopes: ['strategy'] })) {
+    h.update(`overlay:${ov.id}:${ov.contentHash}\n`);
   }
   return h.digest('hex').slice(0, 16);
 }
