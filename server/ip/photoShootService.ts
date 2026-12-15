@@ -43,7 +43,7 @@ export interface PhotoShootDeps {
 }
 
 const VALID_RATIOS = new Set<AspectRatio>(['16:9', '3:4', '4:3', '9:16', '1:1']);
-const MAX_CONCURRENT_IMAGE_GENERATIONS = 4;
+const MAX_CONCURRENT_IMAGE_GENERATIONS = 3;
 
 export function normalizePhotoAspectRatio(
   raw: unknown,
@@ -645,6 +645,142 @@ async function executeShotsWithStreamingPersistence(params: {
   return { executedCandidates, errors };
 }
 
+function canUseParallelShotPipeline(
+  prep: PreparedShootContext,
+  deps: PhotoShootDeps
+): boolean {
+  return !deps.planMultiShotFn && prep.plannedShots.length > 0;
+}
+
+/**
+ * 已具备差异化分镜草稿时的极速流水线：
+ * - 每张分镜并行扩写单镜摄影提示词（无需串行等待整组 ~35s 吐完全部 JSON）；
+ * - 任一镜头出词后立即进入图生图并逐张落盘，大幅缩短首图出现时间。
+ */
+async function executePlannedShotsStreamingPipeline(params: {
+  shootId: string;
+  prep: PreparedShootContext;
+  settings: ProviderSettings;
+  planPromptFn: typeof planPhotoShootPrompt;
+  genFn: typeof generateImageWithProvider;
+  customStorePath?: string;
+  concurrency?: number;
+}): Promise<{
+  executedCandidates: CandidateImage[];
+  errors: string[];
+  directorSummary: string;
+  directorPrompt: string;
+  totalShots: number;
+}> {
+  const { shootId, prep, settings, planPromptFn, genFn, customStorePath } = params;
+  const drafts = prep.plannedShots;
+  const referenceUrls = prep.slots.map((s) => s.imageUrl);
+  const cropRightFaceUrls = new Set(
+    prep.slots.filter((s) => s.cropRightFace).map((s) => s.imageUrl)
+  );
+
+  const orderedResults: Array<CandidateImage | null> = new Array(drafts.length).fill(null);
+  const orderedPrompts: Array<string | null> = new Array(drafts.length).fill(null);
+  const orderedSummaries: Array<string | null> = new Array(drafts.length).fill(null);
+  const errors: string[] = [];
+
+  const tasks = drafts.map((draft, idx) => async () => {
+    try {
+      const single = await planPromptFn({
+        persona: prep.persona,
+        sceneId: prep.scene?.id,
+        platformId: prep.platform?.id,
+        aspectRatio: prep.aspectRatio,
+        campaignTitle: prep.campaignTitle,
+        sceneSetting: prep.sceneSetting,
+        lightingMood: prep.lightingMood,
+        shotBrief: draft,
+        outfitNote: prep.outfitNote,
+        customPromptNote: prep.customNote || undefined,
+        realismSkillId: prep.realismSkillId,
+        slots: prep.slots,
+        settings,
+      });
+
+      orderedPrompts[idx] = single.imagePrompt;
+      orderedSummaries[idx] = single.directorSummary;
+
+      const generated: GeneratedImageResult = await genFn({
+        prompt: single.imagePrompt,
+        aspectRatio: prep.aspectRatio,
+        referenceUrls,
+        cropRightFaceUrls: cropRightFaceUrls.size > 0 ? cropRightFaceUrls : undefined,
+        inputFidelity: referenceUrls.length > 0 ? 'high' : undefined,
+        settings,
+      });
+
+      const finishedAt = new Date().toISOString();
+      const cand: CandidateImage = {
+        id: `pcand-${crypto.randomUUID().slice(0, 8)}`,
+        imageUrl: generated.imageUrl,
+        prompt: single.imagePrompt,
+        viewSpec: `${draft.shotTitle || prep.sceneName} (${prep.aspectRatio})`,
+        aspectRatio: prep.aspectRatio,
+        skillIdUsed: `photo-scene:${prep.scene?.id || 'multishot'}`,
+        skillHashSignature: prep.contentSignature,
+        modelLabel: generated.modelLabel,
+        referenceUrls,
+        shotTitle: draft.shotTitle,
+        shotType: draft.shotType,
+        sceneDetail: draft.sceneDetail,
+        qaReview: settings.enableVisionQa
+          ? {
+              status: 'pending',
+              summary: '正在后台执行视觉质检，原图已可直接使用…',
+              issues: [],
+              checkedAt: finishedAt,
+              rubricSource: 'ip-photo-qa',
+            }
+          : undefined,
+        createdAt: finishedAt,
+      };
+      orderedResults[idx] = cand;
+
+      mutateStore((s) => {
+        const target = (s.photoShoots || []).find((x) => x.id === shootId);
+        if (!target) return;
+        target.candidates.push(cand);
+        if (!target.selectedCandidateId) {
+          target.selectedCandidateId = cand.id;
+        }
+        target.completedShotCount = (target.completedShotCount || 0) + 1;
+        target.directorPrompt = orderedPrompts.filter((p): p is string => Boolean(p)).join('\n---\n');
+        target.updatedAt = finishedAt;
+      }, customStorePath);
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : '生图失败');
+      mutateStore((s) => {
+        const target = (s.photoShoots || []).find((x) => x.id === shootId);
+        if (!target) return;
+        target.failedShotCount = (target.failedShotCount || 0) + 1;
+        target.updatedAt = new Date().toISOString();
+      }, customStorePath);
+    }
+  });
+
+  await runWithConcurrency(tasks, params.concurrency || MAX_CONCURRENT_IMAGE_GENERATIONS);
+
+  const executedCandidates = orderedResults.filter((c): c is CandidateImage => Boolean(c));
+  const directorPrompt = orderedPrompts.filter((p): p is string => Boolean(p)).join('\n---\n');
+  const firstSummary = orderedSummaries.find((x): x is string => Boolean(x));
+  const directorSummary =
+    firstSummary ||
+    `${prep.sceneName} · ${drafts.length} 张多机位场景系列（${prep.aspectRatio}）`;
+
+  return {
+    executedCandidates,
+    errors,
+    directorSummary,
+    directorPrompt,
+    totalShots: drafts.length,
+  };
+}
+
 /**
  * 创建并并发生成一组个人 IP 场景写真（同步等待全部成片返回，QA 仍异步）：
  * - 多张时自动由多镜导演 Agent 为每张独立编排不同场景/机位/姿态提示词，告别同图抽卡。
@@ -657,13 +793,15 @@ export async function createAndGeneratePhotoShoot(
   const settings = deps.settingsOverride || getEffectiveSettings();
   const genFn = deps.generateImageFn || generateImageWithProvider;
   const qaFn = deps.runQaFn || runPhotoShootVisionQa;
+  const planSingleFn = deps.planPromptFn || planPhotoShootPrompt;
 
-  const planned = await resolveShotPlans(prep, settings, deps);
+  const useParallelPipeline = canUseParallelShotPipeline(prep, deps);
+  const planned = useParallelPipeline ? null : await resolveShotPlans(prep, settings, deps);
 
   const now = new Date().toISOString();
   const shootId = `shoot-${crypto.randomUUID().slice(0, 8)}`;
   const finalTitle =
-    planned.seriesTitle && planned.seriesTitle !== prep.title
+    planned && planned.seriesTitle && planned.seriesTitle !== prep.title
       ? `${planned.seriesTitle}${prep.platform && !planned.seriesTitle.includes(prep.platform.shortLabel) ? ` · ${prep.platform.shortLabel}` : ''}`
       : prep.title;
 
@@ -686,19 +824,23 @@ export async function createAndGeneratePhotoShoot(
     visualStyle: prep.persona.profile.visualStyle,
     realismSkillId: prep.realismSkillId,
     realismSkillName: prep.realismSkillName,
-    directorPrompt: planned.shots.map((s) => s.imagePrompt).join('\n---\n'),
+    directorPrompt: planned ? planned.shots.map((s) => s.imagePrompt).join('\n---\n') : undefined,
     contentSignature: prep.contentSignature,
-    directorSummary: planned.directorSummary,
-    plannedShotCount: planned.shots.length,
+    directorSummary:
+      planned?.directorSummary ||
+      `AI 导演正在并行编排「${prep.sceneName}」${prep.plannedShots.length} 张差异化分镜并并发拍摄…`,
+    plannedShotCount: planned ? planned.shots.length : prep.plannedShots.length,
     completedShotCount: 0,
     failedShotCount: 0,
-    plannedShots: planned.shots.map((sh) => ({
-      id: sh.id,
-      shotTitle: sh.shotTitle,
-      shotType: sh.shotType,
-      sceneDetail: sh.sceneDetail,
-      poseAndMood: sh.poseAndMood,
-    })),
+    plannedShots: planned
+      ? planned.shots.map((sh) => ({
+          id: sh.id,
+          shotTitle: sh.shotTitle,
+          shotType: sh.shotType,
+          sceneDetail: sh.sceneDetail,
+          poseAndMood: sh.poseAndMood,
+        }))
+      : prep.plannedShots,
     candidates: [],
     generationStatus: 'generating',
     createdAt: now,
@@ -714,14 +856,39 @@ export async function createAndGeneratePhotoShoot(
     }
   }, deps.customStorePath);
 
-  const { executedCandidates, errors } = await executeShotsWithStreamingPersistence({
-    shootId,
-    prep,
-    plannedShots: planned.shots,
-    settings,
-    genFn,
-    customStorePath: deps.customStorePath,
-  });
+  let executedCandidates: CandidateImage[];
+  let errors: string[];
+  let totalShots: number;
+  let finalDirectorSummary = draftShoot.directorSummary;
+  let finalDirectorPrompt = draftShoot.directorPrompt;
+
+  if (useParallelPipeline) {
+    const res = await executePlannedShotsStreamingPipeline({
+      shootId,
+      prep,
+      settings,
+      planPromptFn: planSingleFn,
+      genFn,
+      customStorePath: deps.customStorePath,
+    });
+    executedCandidates = res.executedCandidates;
+    errors = res.errors;
+    totalShots = res.totalShots;
+    finalDirectorSummary = res.directorSummary;
+    finalDirectorPrompt = res.directorPrompt;
+  } else {
+    const res = await executeShotsWithStreamingPersistence({
+      shootId,
+      prep,
+      plannedShots: planned!.shots,
+      settings,
+      genFn,
+      customStorePath: deps.customStorePath,
+    });
+    executedCandidates = res.executedCandidates;
+    errors = res.errors;
+    totalShots = planned!.shots.length;
+  }
 
   const finishAt = new Date().toISOString();
   let savedShoot: IpPhotoShootEntity = draftShoot;
@@ -732,8 +899,10 @@ export async function createAndGeneratePhotoShoot(
     if (executedCandidates[0]) {
       target.selectedCandidateId = executedCandidates[0].id;
     }
+    target.directorSummary = finalDirectorSummary;
+    if (finalDirectorPrompt) target.directorPrompt = finalDirectorPrompt;
     target.completedShotCount = executedCandidates.length;
-    target.failedShotCount = planned.shots.length - executedCandidates.length;
+    target.failedShotCount = totalShots - executedCandidates.length;
     target.generationStatus = executedCandidates.length > 0 ? 'ready' : 'error';
     target.generationError =
       executedCandidates.length === 0 ? errors[0] || '场景写真生成失败' : undefined;
@@ -764,7 +933,7 @@ export async function createAndGeneratePhotoShoot(
     shoot: savedShoot,
     executedCandidates,
     succeededCount: executedCandidates.length,
-    failedCount: planned.shots.length - executedCandidates.length,
+    failedCount: totalShots - executedCandidates.length,
     qaPromise,
   };
 }
@@ -828,40 +997,66 @@ export async function startPhotoShootBackgroundJob(
   const settings = deps.settingsOverride || getEffectiveSettings();
   const genFn = deps.generateImageFn || generateImageWithProvider;
   const qaFn = deps.runQaFn || runPhotoShootVisionQa;
+  const planSingleFn = deps.planPromptFn || planPhotoShootPrompt;
 
   const completionPromise = (async () => {
     try {
-      const planned = await resolveShotPlans(prep, settings, deps);
-      const finalTitle =
-        planned.seriesTitle && planned.seriesTitle !== prep.title
-          ? `${planned.seriesTitle}${prep.platform && !planned.seriesTitle.includes(prep.platform.shortLabel) ? ` · ${prep.platform.shortLabel}` : ''}`
-          : prep.title;
+      let executedCandidates: CandidateImage[];
+      let errors: string[];
+      let totalShots: number;
+      let finalSummary: string | undefined;
+      let finalPrompt: string | undefined;
 
-      mutateStore((s) => {
-        const target = (s.photoShoots || []).find((x) => x.id === shootId);
-        if (!target) return;
-        target.title = finalTitle;
-        target.directorPrompt = planned.shots.map((sh) => sh.imagePrompt).join('\n---\n');
-        target.directorSummary = planned.directorSummary;
-        target.plannedShotCount = planned.shots.length;
-        target.plannedShots = planned.shots.map((sh) => ({
-          id: sh.id,
-          shotTitle: sh.shotTitle,
-          shotType: sh.shotType,
-          sceneDetail: sh.sceneDetail,
-          poseAndMood: sh.poseAndMood,
-        }));
-        target.updatedAt = new Date().toISOString();
-      }, deps.customStorePath);
+      if (canUseParallelShotPipeline(prep, deps)) {
+        const res = await executePlannedShotsStreamingPipeline({
+          shootId,
+          prep,
+          settings,
+          planPromptFn: planSingleFn,
+          genFn,
+          customStorePath: deps.customStorePath,
+        });
+        executedCandidates = res.executedCandidates;
+        errors = res.errors;
+        totalShots = res.totalShots;
+        finalSummary = res.directorSummary;
+        finalPrompt = res.directorPrompt;
+      } else {
+        const planned = await resolveShotPlans(prep, settings, deps);
+        const finalTitle =
+          planned.seriesTitle && planned.seriesTitle !== prep.title
+            ? `${planned.seriesTitle}${prep.platform && !planned.seriesTitle.includes(prep.platform.shortLabel) ? ` · ${prep.platform.shortLabel}` : ''}`
+            : prep.title;
 
-      const { executedCandidates, errors } = await executeShotsWithStreamingPersistence({
-        shootId,
-        prep,
-        plannedShots: planned.shots,
-        settings,
-        genFn,
-        customStorePath: deps.customStorePath,
-      });
+        mutateStore((s) => {
+          const target = (s.photoShoots || []).find((x) => x.id === shootId);
+          if (!target) return;
+          target.title = finalTitle;
+          target.directorPrompt = planned.shots.map((sh) => sh.imagePrompt).join('\n---\n');
+          target.directorSummary = planned.directorSummary;
+          target.plannedShotCount = planned.shots.length;
+          target.plannedShots = planned.shots.map((sh) => ({
+            id: sh.id,
+            shotTitle: sh.shotTitle,
+            shotType: sh.shotType,
+            sceneDetail: sh.sceneDetail,
+            poseAndMood: sh.poseAndMood,
+          }));
+          target.updatedAt = new Date().toISOString();
+        }, deps.customStorePath);
+
+        const res = await executeShotsWithStreamingPersistence({
+          shootId,
+          prep,
+          plannedShots: planned.shots,
+          settings,
+          genFn,
+          customStorePath: deps.customStorePath,
+        });
+        executedCandidates = res.executedCandidates;
+        errors = res.errors;
+        totalShots = planned.shots.length;
+      }
 
       const finishAt = new Date().toISOString();
       mutateStore((s) => {
@@ -871,8 +1066,10 @@ export async function startPhotoShootBackgroundJob(
         if (executedCandidates[0]) {
           target.selectedCandidateId = executedCandidates[0].id;
         }
+        if (finalSummary) target.directorSummary = finalSummary;
+        if (finalPrompt) target.directorPrompt = finalPrompt;
         target.completedShotCount = executedCandidates.length;
-        target.failedShotCount = planned.shots.length - executedCandidates.length;
+        target.failedShotCount = totalShots - executedCandidates.length;
         target.generationStatus = executedCandidates.length > 0 ? 'ready' : 'error';
         target.generationError =
           executedCandidates.length === 0 ? errors[0] || '场景写真生成失败' : undefined;
@@ -1040,45 +1237,72 @@ export async function startBatchCampaignShoots(
   const settings = deps.settingsOverride || getEffectiveSettings();
   const genFn = deps.generateImageFn || generateImageWithProvider;
   const qaFn = deps.runQaFn || runPhotoShootVisionQa;
+  const planSingleFn = deps.planPromptFn || planPhotoShootPrompt;
 
   const completionPromise = (async () => {
     let totalSucceeded = 0;
     try {
-      // 逐套执行（套内最多 4 并发），保证全局生图并发 ≤ 4，不打爆上游限流且每组快速可见
+      // 逐套执行（套内最多 3 并发），配合全局生图信号量不打爆上游限流且每组快速可见
       for (const entry of preparedList) {
         try {
-          const planned = await resolveShotPlans(entry.prep, settings, deps);
-          const finalTitle =
-            planned.seriesTitle && planned.seriesTitle !== entry.prep.title
-              ? `${planned.seriesTitle}${entry.prep.platform && !planned.seriesTitle.includes(entry.prep.platform.shortLabel) ? ` · ${entry.prep.platform.shortLabel}` : ''}`
-              : entry.prep.title;
+          let executedCandidates: CandidateImage[];
+          let errors: string[];
+          let totalShots: number;
+          let finalSummary: string | undefined;
+          let finalPrompt: string | undefined;
 
-          mutateStore((s) => {
-            const target = (s.photoShoots || []).find((x) => x.id === entry.shootId);
-            if (!target) return;
-            target.title = finalTitle;
-            target.directorPrompt = planned.shots.map((sh) => sh.imagePrompt).join('\n---\n');
-            target.directorSummary = planned.directorSummary;
-            target.plannedShotCount = planned.shots.length;
-            target.plannedShots = planned.shots.map((sh) => ({
-              id: sh.id,
-              shotTitle: sh.shotTitle,
-              shotType: sh.shotType,
-              sceneDetail: sh.sceneDetail,
-              poseAndMood: sh.poseAndMood,
-            }));
-            target.updatedAt = new Date().toISOString();
-          }, deps.customStorePath);
+          if (canUseParallelShotPipeline(entry.prep, deps)) {
+            const res = await executePlannedShotsStreamingPipeline({
+              shootId: entry.shootId,
+              prep: entry.prep,
+              settings,
+              planPromptFn: planSingleFn,
+              genFn,
+              customStorePath: deps.customStorePath,
+              concurrency: MAX_CONCURRENT_IMAGE_GENERATIONS,
+            });
+            executedCandidates = res.executedCandidates;
+            errors = res.errors;
+            totalShots = res.totalShots;
+            finalSummary = res.directorSummary;
+            finalPrompt = res.directorPrompt;
+          } else {
+            const planned = await resolveShotPlans(entry.prep, settings, deps);
+            const finalTitle =
+              planned.seriesTitle && planned.seriesTitle !== entry.prep.title
+                ? `${planned.seriesTitle}${entry.prep.platform && !planned.seriesTitle.includes(entry.prep.platform.shortLabel) ? ` · ${entry.prep.platform.shortLabel}` : ''}`
+                : entry.prep.title;
 
-          const { executedCandidates, errors } = await executeShotsWithStreamingPersistence({
-            shootId: entry.shootId,
-            prep: entry.prep,
-            plannedShots: planned.shots,
-            settings,
-            genFn,
-            customStorePath: deps.customStorePath,
-            concurrency: MAX_CONCURRENT_IMAGE_GENERATIONS,
-          });
+            mutateStore((s) => {
+              const target = (s.photoShoots || []).find((x) => x.id === entry.shootId);
+              if (!target) return;
+              target.title = finalTitle;
+              target.directorPrompt = planned.shots.map((sh) => sh.imagePrompt).join('\n---\n');
+              target.directorSummary = planned.directorSummary;
+              target.plannedShotCount = planned.shots.length;
+              target.plannedShots = planned.shots.map((sh) => ({
+                id: sh.id,
+                shotTitle: sh.shotTitle,
+                shotType: sh.shotType,
+                sceneDetail: sh.sceneDetail,
+                poseAndMood: sh.poseAndMood,
+              }));
+              target.updatedAt = new Date().toISOString();
+            }, deps.customStorePath);
+
+            const res = await executeShotsWithStreamingPersistence({
+              shootId: entry.shootId,
+              prep: entry.prep,
+              plannedShots: planned.shots,
+              settings,
+              genFn,
+              customStorePath: deps.customStorePath,
+              concurrency: MAX_CONCURRENT_IMAGE_GENERATIONS,
+            });
+            executedCandidates = res.executedCandidates;
+            errors = res.errors;
+            totalShots = planned.shots.length;
+          }
 
           totalSucceeded += executedCandidates.length;
           const finishAt = new Date().toISOString();
@@ -1089,8 +1313,10 @@ export async function startBatchCampaignShoots(
             if (executedCandidates[0]) {
               target.selectedCandidateId = executedCandidates[0].id;
             }
+            if (finalSummary) target.directorSummary = finalSummary;
+            if (finalPrompt) target.directorPrompt = finalPrompt;
             target.completedShotCount = executedCandidates.length;
-            target.failedShotCount = planned.shots.length - executedCandidates.length;
+            target.failedShotCount = totalShots - executedCandidates.length;
             target.generationStatus = executedCandidates.length > 0 ? 'ready' : 'error';
             target.generationError =
               executedCandidates.length === 0 ? errors[0] || '该企划拍摄失败' : undefined;

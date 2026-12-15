@@ -37,6 +37,24 @@ export interface IpPostDeps {
   settingsOverride?: ProviderSettings;
 }
 
+const MAX_CONCURRENT_SLIDE_GENERATIONS = 3;
+
+async function runWithConcurrency<T>(
+  tasks: Array<() => Promise<T>>,
+  concurrency: number
+): Promise<void> {
+  let cursor = 0;
+  const workerCount = Math.max(1, Math.min(concurrency, tasks.length));
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (cursor < tasks.length) {
+      const idx = cursor++;
+      const fn = tasks[idx];
+      if (fn) await fn();
+    }
+  });
+  await Promise.all(workers);
+}
+
 export function listIpPosts(personaId?: string, customStorePath?: string): IpPostEntity[] {
   const all = loadStore(customStorePath).ipPosts || [];
   const cleanId = (personaId || '').trim();
@@ -414,8 +432,14 @@ export async function generateIpPostSlideImages(
     p.updatedAt = new Date().toISOString();
   }, deps.customStorePath);
 
-  const results = await Promise.allSettled<{ slideId: string; image: GeneratedImageResult; prompt: string }>(
-    targets.map(async (slide) => {
+  type SlideExecOutcome =
+    | { ok: true; slideId: string; image: GeneratedImageResult; prompt: string; visualBrief: string }
+    | { ok: false; slideId: string; error: string };
+
+  const orderedOutcomes: Array<SlideExecOutcome | null> = new Array(targets.length).fill(null);
+
+  const tasks = targets.map((slide, idx) => async () => {
+    try {
       let prompt = realismChanged ? '' : (slide.imagePrompt || '').trim();
       if (!prompt) {
         const planned = await planSlideFn({
@@ -438,28 +462,24 @@ export async function generateIpPostSlideImages(
         inputFidelity: referenceUrls.length > 0 ? 'high' : undefined,
         settings,
       });
-      return { slideId: slide.id, image, prompt };
-    })
-  );
 
-  const now = new Date().toISOString();
-  const generatedSlideIds: string[] = [];
-  const qaTargets: Array<{ id: string; imageUrl: string; visualBrief: string }> = [];
-  const errors: string[] = [];
+      const finishedAt = new Date().toISOString();
+      orderedOutcomes[idx] = {
+        ok: true,
+        slideId: slide.id,
+        image,
+        prompt,
+        visualBrief: slide.visualBrief,
+      };
 
-  let updatedPost: IpPostEntity = post;
-  mutateStore((s) => {
-    const p = (s.ipPosts || []).find((x) => x.id === params.postId);
-    if (!p) return;
-
-    results.forEach((res, idx) => {
-      const targetId = targets[idx]!.id;
-      const sl = p.slides.find((x) => x.id === targetId);
-      if (!sl) return;
-
-      if (res.status === 'fulfilled') {
-        sl.imageUrl = res.value.image.imageUrl;
-        sl.imagePrompt = res.value.prompt;
+      // 单张完成立刻落盘，前端轮询可逐张实时展示，不必等待整组最慢的一张
+      mutateStore((s) => {
+        const p = (s.ipPosts || []).find((x) => x.id === params.postId);
+        if (!p) return;
+        const sl = p.slides.find((x) => x.id === slide.id);
+        if (!sl) return;
+        sl.imageUrl = image.imageUrl;
+        sl.imagePrompt = prompt;
         sl.generationStatus = 'ready';
         sl.generationError = undefined;
         sl.qaReview = settings.enableVisionQa
@@ -467,23 +487,49 @@ export async function generateIpPostSlideImages(
               status: 'pending',
               summary: '正在后台执行视觉质检，成图已可立即排版导出…',
               issues: [],
-              checkedAt: now,
+              checkedAt: finishedAt,
               rubricSource: 'ip-photo-qa',
             }
           : undefined;
-        generatedSlideIds.push(sl.id);
-        qaTargets.push({ id: sl.id, imageUrl: sl.imageUrl, visualBrief: sl.visualBrief });
-      } else {
-        const msg = res.reason instanceof Error ? res.reason.message : '配图生成失败';
+        p.updatedAt = finishedAt;
+      }, deps.customStorePath);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '配图生成失败';
+      orderedOutcomes[idx] = { ok: false, slideId: slide.id, error: msg };
+      mutateStore((s) => {
+        const p = (s.ipPosts || []).find((x) => x.id === params.postId);
+        if (!p) return;
+        const sl = p.slides.find((x) => x.id === slide.id);
+        if (!sl) return;
         sl.generationStatus = 'error';
         sl.generationError = msg;
-        errors.push(msg);
-      }
-    });
+        p.updatedAt = new Date().toISOString();
+      }, deps.customStorePath);
+    }
+  });
 
-    p.updatedAt = now;
-    updatedPost = { ...p, slides: p.slides.map((sl) => ({ ...sl })) };
-  }, deps.customStorePath);
+  await runWithConcurrency(tasks, MAX_CONCURRENT_SLIDE_GENERATIONS);
+
+  const generatedSlideIds: string[] = [];
+  const qaTargets: Array<{ id: string; imageUrl: string; visualBrief: string }> = [];
+  const errors: string[] = [];
+
+  for (const outcome of orderedOutcomes) {
+    if (!outcome) continue;
+    if (outcome.ok) {
+      generatedSlideIds.push(outcome.slideId);
+      qaTargets.push({
+        id: outcome.slideId,
+        imageUrl: outcome.image.imageUrl,
+        visualBrief: outcome.visualBrief,
+      });
+    } else {
+      errors.push(outcome.error);
+    }
+  }
+
+  const latest = getIpPostById(params.postId, deps.customStorePath);
+  const updatedPost: IpPostEntity = latest || post;
 
   if (generatedSlideIds.length === 0) {
     throw new Error(errors[0] || '图文配图生成失败，请稍后重试');

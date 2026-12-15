@@ -153,6 +153,10 @@ export function buildPhotoShootDirectorContext(params: {
   sceneId?: string;
   platformId?: string;
   aspectRatio: AspectRatio;
+  campaignTitle?: string;
+  sceneSetting?: string;
+  lightingMood?: string;
+  shotBrief?: PhotoCampaignShotDraft;
   outfitNote?: string;
   customPromptNote?: string;
   realismSkillId?: string;
@@ -219,6 +223,17 @@ export function buildPhotoShootDirectorContext(params: {
     aspectRatio: params.aspectRatio,
     scene: scene ? { id: scene.id, name: scene.name, tagline: scene.tagline } : { id: 'custom', name: '自定义场景' },
     platform: platform ? { id: platform.id, name: platform.name } : undefined,
+    campaignTitle: (params.campaignTitle || '').trim() || undefined,
+    sceneSetting: (params.sceneSetting || '').trim() || undefined,
+    lightingMood: (params.lightingMood || '').trim() || undefined,
+    shotBrief: params.shotBrief
+      ? {
+          shotTitle: params.shotBrief.shotTitle,
+          shotType: params.shotBrief.shotType,
+          sceneDetail: params.shotBrief.sceneDetail,
+          poseAndMood: params.shotBrief.poseAndMood,
+        }
+      : undefined,
     personaProfile: {
       gender: p.gender,
       ageAndIdentity: p.ageAndIdentity,
@@ -245,7 +260,7 @@ export function buildPhotoShootDirectorContext(params: {
       ...overlays.map((o) => o.id),
       ...(realismSkill ? [`realism:${realismSkill.id}`] : []),
     ],
-    sceneName: scene?.name || '自定义场景',
+    sceneName: (params.campaignTitle || '').trim() || scene?.name || '自定义场景',
     platformName: platform?.name,
     realismSkillId: realismSkill?.id,
     realismSkillName: realismSkill?.shortLabel,
@@ -257,6 +272,10 @@ export async function planPhotoShootPrompt(params: {
   sceneId?: string;
   platformId?: string;
   aspectRatio: AspectRatio;
+  campaignTitle?: string;
+  sceneSetting?: string;
+  lightingMood?: string;
+  shotBrief?: PhotoCampaignShotDraft;
   outfitNote?: string;
   customPromptNote?: string;
   realismSkillId?: string;
@@ -269,6 +288,10 @@ export async function planPhotoShootPrompt(params: {
     sceneId: params.sceneId,
     platformId: params.platformId,
     aspectRatio: params.aspectRatio,
+    campaignTitle: params.campaignTitle,
+    sceneSetting: params.sceneSetting,
+    lightingMood: params.lightingMood,
+    shotBrief: params.shotBrief,
     outfitNote: params.outfitNote,
     customPromptNote: params.customPromptNote,
     realismSkillId: params.realismSkillId,
