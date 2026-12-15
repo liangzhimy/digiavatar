@@ -11,6 +11,8 @@ export default defineConfig({
       '/api': {
         target: `http://127.0.0.1:${apiPort}`,
         changeOrigin: true,
+        timeout: 600_000,
+        proxyTimeout: 600_000,
       },
       '/media': {
         target: `http://127.0.0.1:${apiPort}`,

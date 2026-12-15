@@ -200,6 +200,28 @@ export function resolveTargetSlidesForGeneration(
   return missing.length > 0 ? missing : post.slides;
 }
 
+export function markIpPostSlidesGenerating(
+  postId: string,
+  slideIds: string[],
+  customStorePath?: string
+): IpPostEntity | null {
+  let updated: IpPostEntity | null = null;
+  mutateStore((s) => {
+    const p = (s.ipPosts || []).find((x) => x.id === postId);
+    if (!p) return;
+    const idSet = new Set(slideIds);
+    for (const sl of p.slides) {
+      if (idSet.has(sl.id)) {
+        sl.generationStatus = 'generating';
+        sl.generationError = undefined;
+      }
+    }
+    p.updatedAt = new Date().toISOString();
+    updated = { ...p, slides: p.slides.map((sl) => ({ ...sl })) };
+  }, customStorePath);
+  return updated;
+}
+
 /**
  * 并发为图文笔记的指定页（或全部待出图页）生成锁脸场景底图：
  * - 自动绑定 <Picture 1> 锁脸母版；
@@ -275,6 +297,7 @@ export async function generateIpPostSlideImages(
         aspectRatio: post.aspectRatio,
         referenceUrls,
         cropRightFaceUrls: cropRightFaceUrls.size > 0 ? cropRightFaceUrls : undefined,
+        inputFidelity: referenceUrls.length > 0 ? 'high' : undefined,
         settings,
       });
       return { slideId: slide.id, image, prompt };

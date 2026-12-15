@@ -22,6 +22,7 @@ import {
   deletePhotoShoot,
   getPhotoShootById,
   listPhotoShoots,
+  startPhotoShootBackgroundJob,
   updatePhotoShoot,
 } from '../ip/photoShootService.js';
 import { createVideoClip } from '../video/videoWorkbenchService.js';
@@ -378,6 +379,56 @@ test('场景写真 5：并发拍摄部分失败时准确统计成功与失败数
     assert.equal(out.succeededCount, 1);
     assert.equal(out.failedCount, 1);
     assert.equal(out.shoot.candidates.length, 1);
+  } finally {
+    fs.rmSync(tmpStore, { force: true });
+  }
+});
+
+test('场景写真 6：非阻塞后台拍摄任务立即返回 generating 状态并在后台落盘成片与退费回调', async () => {
+  const tmpStore = path.join(os.tmpdir(), `avator-photo-bg-${Date.now()}.json`);
+  try {
+    const persona = createPersonaEntity({ name: '林知夏', initialImageUrl: '/media/lin.png' });
+    mutateStore((s) => {
+      s.personas = [persona];
+    }, tmpStore);
+
+    let finishedStats: { succeededCount: number; failedCount: number } | null = null;
+    const { shoot, completionPromise } = await startPhotoShootBackgroundJob(
+      {
+        personaId: persona.id,
+        sceneId: 'cafe-work',
+        batchCount: 1,
+      },
+      {
+        onFinished: (st) => {
+          finishedStats = st;
+        },
+      },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: { ...MOCK_SETTINGS, enableVisionQa: false },
+        planPromptFn: async () => ({
+          directorSummary: '窗边咖啡馆抓拍',
+          imagePrompt: 'prompt',
+        }),
+        generateImageFn: async (args) => {
+          assert.equal(args.inputFidelity, 'high');
+          return {
+            imageUrl: '/media/bg-cafe.png',
+            modelLabel: 'test',
+            aspectRatio: '3:4',
+          };
+        },
+      }
+    );
+
+    assert.equal(shoot.generationStatus, 'generating');
+    await completionPromise;
+
+    const done = getPhotoShootById(shoot.id, tmpStore)!;
+    assert.equal(done.generationStatus, 'ready');
+    assert.equal(done.candidates[0]?.imageUrl, '/media/bg-cafe.png');
+    assert.deepEqual(finishedStats, { succeededCount: 1, failedCount: 0 });
   } finally {
     fs.rmSync(tmpStore, { force: true });
   }

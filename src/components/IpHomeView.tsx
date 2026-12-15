@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/client.js';
 import type { IpPlatformCardPublic, IpStrategy, PersonaEntity } from '../types.js';
 import {
@@ -102,16 +102,29 @@ export const IpHomeView: React.FC<IpHomeViewProps> = ({
   onNotify,
 }) => {
   const saved = useMemo(() => coerceIpStrategy(persona?.profile.ipStrategy), [persona]);
+  const savedKey = useMemo(() => JSON.stringify(saved), [saved]);
+  const lastSyncRef = useRef<{ personaId: string; savedKey: string }>({
+    personaId: persona?.id || '',
+    savedKey,
+  });
   const [draft, setDraft] = useState<IpStrategy>(saved);
   const [saving, setSaving] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
   const [hint, setHint] = useState('');
   const [fromAi, setFromAi] = useState(false);
 
+  // 仅在切换 IP 或服务端已保存的定位内容真实变化时才重置草稿，避免后台轮询覆盖未保存编辑 / AI 建议
   useEffect(() => {
-    setDraft(saved);
-    setFromAi(false);
-  }, [saved]);
+    const pid = persona?.id || '';
+    if (
+      lastSyncRef.current.personaId !== pid ||
+      lastSyncRef.current.savedKey !== savedKey
+    ) {
+      lastSyncRef.current = { personaId: pid, savedKey };
+      setDraft(saved);
+      setFromAi(false);
+    }
+  }, [persona?.id, savedKey, saved]);
 
   if (!persona) {
     return (
