@@ -4,6 +4,8 @@ import type {
   CandidateImage,
   IpPhotoShootEntity,
   PersonaEntity,
+  PhotoCampaignIdea,
+  PhotoCampaignShotDraft,
   ProviderSettings,
   VisionQaReview,
 } from '../types.js';
@@ -15,9 +17,11 @@ import {
 } from '../skills/skillRegistry.js';
 import {
   buildPhotoShootReferenceSlots,
+  planMultiShotPhotoShoot,
+  planPhotoCampaignIdeas,
   planPhotoShootPrompt,
   runPhotoShootVisionQa,
-  type PhotoShootPlanResult,
+  type MultiShotPlannedItem,
   type PhotoShootReferenceSlot,
 } from '../agents/photoShootAgent.js';
 import {
@@ -28,6 +32,8 @@ import {
 
 export interface PhotoShootDeps {
   planPromptFn?: typeof planPhotoShootPrompt;
+  planMultiShotFn?: typeof planMultiShotPhotoShoot;
+  planCampaignsFn?: typeof planPhotoCampaignIdeas;
   generateImageFn?: typeof generateImageWithProvider;
   runQaFn?: typeof runPhotoShootVisionQa;
   customStorePath?: string;
@@ -35,6 +41,7 @@ export interface PhotoShootDeps {
 }
 
 const VALID_RATIOS = new Set<AspectRatio>(['16:9', '3:4', '4:3', '9:16', '1:1']);
+const MAX_CONCURRENT_IMAGE_GENERATIONS = 4;
 
 export function normalizePhotoAspectRatio(
   raw: unknown,
@@ -43,6 +50,42 @@ export function normalizePhotoAspectRatio(
   return typeof raw === 'string' && VALID_RATIOS.has(raw as AspectRatio)
     ? (raw as AspectRatio)
     : fallback;
+}
+
+export function normalizePhotoBatchCount(raw: unknown, fallback = 4): number {
+  const n = Math.round(Number(raw));
+  if (!Number.isFinite(n) || n < 1) return fallback;
+  return Math.max(1, Math.min(6, n));
+}
+
+function normalizePlannedShotsInput(raw?: PhotoCampaignShotDraft[]): PhotoCampaignShotDraft[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((s) => s && (typeof s.shotTitle === 'string' || typeof s.sceneDetail === 'string'))
+    .slice(0, 6)
+    .map((s, idx) => ({
+      id: (typeof s.id === 'string' && s.id.trim()) || `shot-${crypto.randomUUID().slice(0, 8)}`,
+      shotTitle: (s.shotTitle || '').trim().slice(0, 28) || `镜头 ${idx + 1}`,
+      shotType: (s.shotType || '').trim().slice(0, 28) || '自然实拍',
+      sceneDetail: (s.sceneDetail || '').trim().slice(0, 180) || (s.shotTitle || '').trim(),
+      poseAndMood: (s.poseAndMood || '').trim().slice(0, 120) || '自然松弛的生活抓拍神态',
+    }));
+}
+
+async function runWithConcurrency<T>(
+  tasks: Array<() => Promise<T>>,
+  concurrency: number
+): Promise<void> {
+  let cursor = 0;
+  const workerCount = Math.max(1, Math.min(concurrency, tasks.length));
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (cursor < tasks.length) {
+      const idx = cursor++;
+      const fn = tasks[idx];
+      if (fn) await fn();
+    }
+  });
+  await Promise.all(workers);
 }
 
 export function listPhotoShoots(
@@ -61,6 +104,157 @@ export function getPhotoShootById(
 ): IpPhotoShootEntity | null {
   const all = loadStore(customStorePath).photoShoots || [];
   return all.find((s) => s.id === shootId) || null;
+}
+
+export function listPhotoCampaigns(
+  personaId?: string,
+  customStorePath?: string
+): PhotoCampaignIdea[] {
+  const all = loadStore(customStorePath).photoCampaigns || [];
+  const cleanId = (personaId || '').trim();
+  const filtered = cleanId ? all.filter((c) => c.personaId === cleanId) : all;
+  return filtered.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export function deletePhotoCampaign(
+  campaignId: string,
+  customStorePath?: string
+): boolean {
+  let deleted = false;
+  mutateStore((s) => {
+    if (!Array.isArray(s.photoCampaigns)) return;
+    const idx = s.photoCampaigns.findIndex((c) => c.id === campaignId);
+    if (idx >= 0) {
+      s.photoCampaigns.splice(idx, 1);
+      deleted = true;
+    }
+  }, customStorePath);
+  return deleted;
+}
+
+/**
+ * Agent 视觉运营总监：按当前 IP 档案、赛道、目标平台与历史已拍去重，
+ * 一次产出 4~6 套差异化多场景拍摄企划并持久化保存（0 生图额度消耗）。
+ */
+export async function generateAndSavePhotoCampaigns(
+  input: {
+    personaId: string;
+    platformId?: string;
+    directionHint?: string;
+    campaignCount?: number;
+    shotsPerCampaign?: number;
+    replaceExisting?: boolean;
+  },
+  deps: PhotoShootDeps = {}
+): Promise<{ batchTheme: string; campaigns: PhotoCampaignIdea[] }> {
+  const store = loadStore(deps.customStorePath);
+  const persona = store.personas.find((p) => p.id === input.personaId);
+  if (!persona) {
+    throw new Error('所选个人 IP 不存在');
+  }
+
+  const recentShootTitles = [
+    ...(store.photoShoots || [])
+      .filter((s) => s.personaId === persona.id)
+      .slice(0, 10)
+      .map((s) => s.title),
+    ...(store.photoCampaigns || [])
+      .filter((c) => c.personaId === persona.id)
+      .slice(0, 8)
+      .map((c) => c.title),
+  ];
+
+  const settings = deps.settingsOverride || getEffectiveSettings();
+  const planFn = deps.planCampaignsFn || planPhotoCampaignIdeas;
+
+  const out = await planFn({
+    persona,
+    platformId: input.platformId,
+    directionHint: input.directionHint,
+    campaignCount: input.campaignCount ?? 5,
+    shotsPerCampaign: input.shotsPerCampaign ?? 4,
+    recentShootTitles,
+    settings,
+  });
+
+  mutateStore((s) => {
+    if (!Array.isArray(s.photoCampaigns)) s.photoCampaigns = [];
+    const others = s.photoCampaigns.filter((c) => c.personaId !== persona.id);
+    const prevMine = input.replaceExisting
+      ? []
+      : s.photoCampaigns.filter((c) => c.personaId === persona.id).slice(0, 12);
+    s.photoCampaigns = [...out.campaigns, ...prevMine, ...others];
+  }, deps.customStorePath);
+
+  return { batchTheme: out.batchTheme, campaigns: out.campaigns };
+}
+
+/**
+ * 自由想法裂变预览：用户输入一句话想法，由多镜导演 Agent 裂变为 N 张不同景别/背景/动作的分镜草案
+ * （仅返回创作者可读字段，零底层工程提示词泄露、0 生图额度消耗）。
+ */
+export async function previewPhotoIdeaShots(
+  input: {
+    personaId: string;
+    ideaBrief: string;
+    sceneId?: string;
+    platformId?: string;
+    aspectRatio?: AspectRatio;
+    outfitNote?: string;
+    shotCount?: number;
+  },
+  deps: PhotoShootDeps = {}
+): Promise<{
+  seriesTitle: string;
+  directorSummary: string;
+  aspectRatio: AspectRatio;
+  shots: PhotoCampaignShotDraft[];
+}> {
+  const store = loadStore(deps.customStorePath);
+  const persona = store.personas.find((p) => p.id === input.personaId);
+  if (!persona) throw new Error('所选个人 IP 不存在');
+
+  const ideaBrief = (input.ideaBrief || '').trim();
+  const scene = input.sceneId ? getPhotoSceneTemplateById(input.sceneId) : null;
+  if (!ideaBrief && !scene) {
+    throw new Error('请输入一句拍摄想法，或选择一个经典场景种子');
+  }
+
+  const platform = input.platformId ? getIpPlatformCardById(input.platformId) : null;
+  const fallbackRatio: AspectRatio =
+    platform?.defaultAspectRatio || scene?.recommendedRatios[0] || '3:4';
+  const aspectRatio = normalizePhotoAspectRatio(input.aspectRatio, fallbackRatio);
+  const shotCount = normalizePhotoBatchCount(input.shotCount, 4);
+  const slots = buildPhotoShootReferenceSlots({ persona });
+
+  const settings = deps.settingsOverride || getEffectiveSettings();
+  const multiFn = deps.planMultiShotFn || planMultiShotPhotoShoot;
+
+  const planned = await multiFn({
+    persona,
+    ideaBrief: ideaBrief || undefined,
+    sceneId: scene?.id,
+    platformId: platform?.id,
+    aspectRatio,
+    shotCount,
+    outfitNote: (input.outfitNote || '').trim() || undefined,
+    slots,
+    settings,
+  });
+
+  return {
+    seriesTitle: planned.seriesTitle,
+    directorSummary: planned.directorSummary,
+    aspectRatio,
+    // 严格剥离 imagePrompt，只返回创作者可读分镜草稿
+    shots: planned.shots.map((sh) => ({
+      id: sh.id,
+      shotTitle: sh.shotTitle,
+      shotType: sh.shotType,
+      sceneDetail: sh.sceneDetail,
+      poseAndMood: sh.poseAndMood,
+    })),
+  };
 }
 
 function getPersonaFaceLockUrl(persona: PersonaEntity): string | undefined {
@@ -96,7 +290,7 @@ function scheduleAsyncPhotoQa(params: {
         candidateImageUrl: cand.imageUrl,
         faceLockImageUrl: params.faceLockImageUrl,
         productImageUrl: params.productImageUrl,
-        sceneName: params.sceneName,
+        sceneName: cand.shotTitle ? `${params.sceneName} · ${cand.shotTitle}` : params.sceneName,
         aspectRatio: params.aspectRatio,
         visualStyle: params.visualStyle,
         settings: params.settings,
@@ -129,14 +323,19 @@ function scheduleAsyncPhotoQa(params: {
 export interface CreatePhotoShootInput {
   personaId: string;
   sceneId?: string;
+  campaignId?: string;
+  campaignTitle?: string;
+  sceneSetting?: string;
+  lightingMood?: string;
   platformId?: string;
   aspectRatio?: AspectRatio;
   outfitVariantId?: string;
   outfitNote?: string;
   customPromptNote?: string;
+  plannedShots?: PhotoCampaignShotDraft[];
   productImageUrl?: string;
   productName?: string;
-  batchCount?: 1 | 2 | 4;
+  batchCount?: number;
 }
 
 export interface CreatePhotoShootOutput {
@@ -147,95 +346,338 @@ export interface CreatePhotoShootOutput {
   qaPromise: Promise<void>;
 }
 
-/**
- * 创建并并发生成一组个人 IP 场景写真：
- * 1) 动态加载当前场景 .md + 目标平台 .md + 去棚拍实拍规则 Overlay；
- * 2) 并发执行 batchCount (1/2/4) 次图生图；
- * 3) 先落盘并立即返回原图（零阻塞展示），后台异步执行 Vision QA 挂黄牌建议。
- */
-export async function createAndGeneratePhotoShoot(
+interface PreparedShootContext {
+  persona: PersonaEntity;
+  scene: ReturnType<typeof getPhotoSceneTemplateById>;
+  platform: ReturnType<typeof getIpPlatformCardById>;
+  aspectRatio: AspectRatio;
+  batchCount: number;
+  customNote: string;
+  campaignTitle?: string;
+  sceneSetting?: string;
+  lightingMood?: string;
+  outfitNote?: string;
+  productImageUrl?: string;
+  productName?: string;
+  plannedShots: PhotoCampaignShotDraft[];
+  slots: PhotoShootReferenceSlot[];
+  sceneName: string;
+  title: string;
+  contentSignature: string;
+}
+
+async function prepareShootContext(
   input: CreatePhotoShootInput,
-  deps: PhotoShootDeps = {}
-): Promise<CreatePhotoShootOutput> {
-  const store = loadStore(deps.customStorePath);
+  customStorePath?: string
+): Promise<PreparedShootContext> {
+  const store = loadStore(customStorePath);
   const persona = store.personas.find((p) => p.id === input.personaId);
   if (!persona) {
     throw new Error('所选个人 IP 不存在');
   }
 
+  const existingCampaign = input.campaignId
+    ? (store.photoCampaigns || []).find((c) => c.id === input.campaignId)
+    : null;
+
   const scene = input.sceneId ? getPhotoSceneTemplateById(input.sceneId) : null;
   const customNote = (input.customPromptNote || '').trim();
-  if (!scene && !customNote) {
-    throw new Error('请选择一个场景模板，或填写自定义拍摄场景描述');
+  const campaignTitle =
+    (input.campaignTitle || existingCampaign?.title || '').trim().slice(0, 60) || undefined;
+  const sceneSetting =
+    (input.sceneSetting || existingCampaign?.sceneSetting || '').trim().slice(0, 260) || undefined;
+  const lightingMood =
+    (input.lightingMood || existingCampaign?.lightingMood || '').trim().slice(0, 120) || undefined;
+  const plannedShots = normalizePlannedShotsInput(
+    input.plannedShots && input.plannedShots.length > 0
+      ? input.plannedShots
+      : existingCampaign?.shots
+  );
+
+  if (!scene && !customNote && !campaignTitle && !sceneSetting && plannedShots.length === 0) {
+    throw new Error('请输入拍摄想法、选择一个 Agent 企划，或选择场景模板');
   }
 
-  const platform = input.platformId ? getIpPlatformCardById(input.platformId) : null;
+  const platform = input.platformId
+    ? getIpPlatformCardById(input.platformId)
+    : existingCampaign?.platformId
+      ? getIpPlatformCardById(existingCampaign.platformId)
+      : null;
   const fallbackRatio: AspectRatio =
-    platform?.defaultAspectRatio || scene?.recommendedRatios[0] || '3:4';
+    existingCampaign?.recommendedAspectRatio ||
+    platform?.defaultAspectRatio ||
+    scene?.recommendedRatios[0] ||
+    '3:4';
   const aspectRatio = normalizePhotoAspectRatio(input.aspectRatio, fallbackRatio);
-  const batchCount: 1 | 2 | 4 =
-    input.batchCount === 4 ? 4 : input.batchCount === 2 ? 2 : 1;
+
+  const requestedCount =
+    input.batchCount !== undefined
+      ? normalizePhotoBatchCount(input.batchCount, 4)
+      : plannedShots.length > 0
+        ? Math.max(1, Math.min(6, plannedShots.length))
+        : 4;
+  // 若传入了明确分镜列表且未指定更少张数，按张数裁切或扩展
+  const effectivePlannedShots =
+    plannedShots.length > requestedCount ? plannedShots.slice(0, requestedCount) : plannedShots;
 
   let productImageUrl = (input.productImageUrl || '').trim() || undefined;
   if (productImageUrl && productImageUrl.startsWith('data:image/')) {
     productImageUrl = await saveDataUrlToMedia(productImageUrl, 'shoot-product');
   }
   const productName = (input.productName || '').trim().slice(0, 60) || undefined;
-  const outfitNote = (input.outfitNote || '').trim().slice(0, 200) || undefined;
+  const outfitNote =
+    (input.outfitNote || existingCampaign?.outfitSuggestion || '').trim().slice(0, 200) || undefined;
 
-  const slots: PhotoShootReferenceSlot[] = buildPhotoShootReferenceSlots({
+  const slots = buildPhotoShootReferenceSlots({
     persona,
     outfitVariantId: input.outfitVariantId,
     productImageUrl,
     productName,
   });
 
-  const settings = deps.settingsOverride || getEffectiveSettings();
-  const planFn = deps.planPromptFn || planPhotoShootPrompt;
-  const genFn = deps.generateImageFn || generateImageWithProvider;
-  const qaFn = deps.runQaFn || runPhotoShootVisionQa;
-
+  const sceneName =
+    campaignTitle ||
+    scene?.name ||
+    (customNote ? customNote.slice(0, 20) : '创意多场景写真');
+  const title = `${sceneName}${platform ? ` · ${platform.shortLabel}` : ''}`;
   const contentSignature = computePhotoShootContentSignature({
-    sceneId: scene?.id || 'custom',
+    sceneId: scene?.id || (input.campaignId ? 'campaign' : 'custom'),
     platformId: platform?.id,
     stylePresetId: persona.profile.visualStyle?.presetId,
   });
 
-  const planned: PhotoShootPlanResult = await planFn({
+  return {
     persona,
-    sceneId: scene?.id,
-    platformId: platform?.id,
+    scene,
+    platform,
     aspectRatio,
+    batchCount: requestedCount,
+    customNote,
+    campaignTitle,
+    sceneSetting,
+    lightingMood,
     outfitNote,
-    customPromptNote: customNote || undefined,
+    productImageUrl,
+    productName,
+    plannedShots: effectivePlannedShots,
     slots,
+    sceneName,
+    title,
+    contentSignature,
+  };
+}
+
+async function resolveShotPlans(
+  prep: PreparedShootContext,
+  settings: ProviderSettings,
+  deps: PhotoShootDeps
+): Promise<{
+  seriesTitle: string;
+  directorSummary: string;
+  shots: MultiShotPlannedItem[];
+}> {
+  // 兼容旧单测：若调用方显式注入了单镜 planPromptFn 且未注入 planMultiShotFn，则走兼容路径
+  const useLegacySinglePlan =
+    Boolean(deps.planPromptFn) && !deps.planMultiShotFn && prep.plannedShots.length === 0 && !prep.campaignTitle;
+
+  const shouldUseMultiShot =
+    !useLegacySinglePlan &&
+    (prep.batchCount > 1 ||
+      prep.plannedShots.length > 0 ||
+      Boolean(prep.campaignTitle) ||
+      Boolean(prep.sceneSetting));
+
+  if (shouldUseMultiShot) {
+    const multiFn = deps.planMultiShotFn || planMultiShotPhotoShoot;
+    return multiFn({
+      persona: prep.persona,
+      ideaBrief: prep.customNote || undefined,
+      campaignTitle: prep.campaignTitle,
+      sceneSetting: prep.sceneSetting,
+      lightingMood: prep.lightingMood,
+      sceneId: prep.scene?.id,
+      platformId: prep.platform?.id,
+      aspectRatio: prep.aspectRatio,
+      shotCount: prep.batchCount,
+      outfitNote: prep.outfitNote,
+      plannedShots: prep.plannedShots.length > 0 ? prep.plannedShots : undefined,
+      slots: prep.slots,
+      settings,
+    });
+  }
+
+  const singleFn = deps.planPromptFn || planPhotoShootPrompt;
+  const single = await singleFn({
+    persona: prep.persona,
+    sceneId: prep.scene?.id,
+    platformId: prep.platform?.id,
+    aspectRatio: prep.aspectRatio,
+    outfitNote: prep.outfitNote,
+    customPromptNote: prep.customNote || undefined,
+    slots: prep.slots,
     settings,
   });
 
+  const shots: MultiShotPlannedItem[] = Array.from({ length: prep.batchCount }, (_, idx) => ({
+    id: `shot-${crypto.randomUUID().slice(0, 8)}`,
+    shotTitle: prep.batchCount > 1 ? `${prep.sceneName} · 角度 ${idx + 1}` : prep.sceneName,
+    shotType: '自然实拍',
+    sceneDetail: single.directorSummary,
+    poseAndMood: '自然松弛的生活状态',
+    imagePrompt: single.imagePrompt,
+  }));
+
+  return {
+    seriesTitle: prep.title,
+    directorSummary: single.directorSummary,
+    shots,
+  };
+}
+
+/**
+ * 执行一组多镜头差异化拍摄的核心管线：
+ * - 每张使用独立的 imagePrompt 并发出图（受控并发）；
+ * - 每完成 1 张立刻落盘写回 store，让前端逐张实时刷出成片。
+ */
+async function executeShotsWithStreamingPersistence(params: {
+  shootId: string;
+  prep: PreparedShootContext;
+  plannedShots: MultiShotPlannedItem[];
+  settings: ProviderSettings;
+  genFn: typeof generateImageWithProvider;
+  customStorePath?: string;
+  concurrency?: number;
+}): Promise<{
+  executedCandidates: CandidateImage[];
+  errors: string[];
+}> {
+  const { shootId, prep, plannedShots, settings, genFn, customStorePath } = params;
+  const referenceUrls = prep.slots.map((s) => s.imageUrl);
+  const cropRightFaceUrls = new Set(
+    prep.slots.filter((s) => s.cropRightFace).map((s) => s.imageUrl)
+  );
+
+  const orderedResults: Array<CandidateImage | null> = new Array(plannedShots.length).fill(null);
+  const errors: string[] = [];
+
+  const tasks = plannedShots.map((shot, idx) => async () => {
+    try {
+      const generated: GeneratedImageResult = await genFn({
+        prompt: shot.imagePrompt,
+        aspectRatio: prep.aspectRatio,
+        referenceUrls,
+        cropRightFaceUrls: cropRightFaceUrls.size > 0 ? cropRightFaceUrls : undefined,
+        inputFidelity: referenceUrls.length > 0 ? 'high' : undefined,
+        settings,
+      });
+
+      const finishedAt = new Date().toISOString();
+      const cand: CandidateImage = {
+        id: `pcand-${crypto.randomUUID().slice(0, 8)}`,
+        imageUrl: generated.imageUrl,
+        prompt: shot.imagePrompt,
+        viewSpec: `${shot.shotTitle || prep.sceneName} (${prep.aspectRatio})`,
+        aspectRatio: prep.aspectRatio,
+        skillIdUsed: `photo-scene:${prep.scene?.id || 'multishot'}`,
+        skillHashSignature: prep.contentSignature,
+        modelLabel: generated.modelLabel,
+        referenceUrls,
+        shotTitle: shot.shotTitle,
+        shotType: shot.shotType,
+        sceneDetail: shot.sceneDetail,
+        qaReview: settings.enableVisionQa
+          ? {
+              status: 'pending',
+              summary: '正在后台执行视觉质检，原图已可直接使用…',
+              issues: [],
+              checkedAt: finishedAt,
+              rubricSource: 'ip-photo-qa',
+            }
+          : undefined,
+        createdAt: finishedAt,
+      };
+      orderedResults[idx] = cand;
+
+      // 单张完成即实时落盘，前端轮询立即可见，不必等最后一张
+      mutateStore((s) => {
+        const target = (s.photoShoots || []).find((x) => x.id === shootId);
+        if (!target) return;
+        target.candidates.push(cand);
+        if (!target.selectedCandidateId) {
+          target.selectedCandidateId = cand.id;
+        }
+        target.completedShotCount = (target.completedShotCount || 0) + 1;
+        target.updatedAt = finishedAt;
+      }, customStorePath);
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : '生图失败');
+      mutateStore((s) => {
+        const target = (s.photoShoots || []).find((x) => x.id === shootId);
+        if (!target) return;
+        target.failedShotCount = (target.failedShotCount || 0) + 1;
+        target.updatedAt = new Date().toISOString();
+      }, customStorePath);
+    }
+  });
+
+  await runWithConcurrency(tasks, params.concurrency || MAX_CONCURRENT_IMAGE_GENERATIONS);
+
+  const executedCandidates = orderedResults.filter((c): c is CandidateImage => Boolean(c));
+  return { executedCandidates, errors };
+}
+
+/**
+ * 创建并并发生成一组个人 IP 场景写真（同步等待全部成片返回，QA 仍异步）：
+ * - 多张时自动由多镜导演 Agent 为每张独立编排不同场景/机位/姿态提示词，告别同图抽卡。
+ */
+export async function createAndGeneratePhotoShoot(
+  input: CreatePhotoShootInput,
+  deps: PhotoShootDeps = {}
+): Promise<CreatePhotoShootOutput> {
+  const prep = await prepareShootContext(input, deps.customStorePath);
+  const settings = deps.settingsOverride || getEffectiveSettings();
+  const genFn = deps.generateImageFn || generateImageWithProvider;
+  const qaFn = deps.runQaFn || runPhotoShootVisionQa;
+
+  const planned = await resolveShotPlans(prep, settings, deps);
+
   const now = new Date().toISOString();
   const shootId = `shoot-${crypto.randomUUID().slice(0, 8)}`;
-  const sceneName = scene?.name || '自定义场景';
-  const title = `${sceneName}${platform ? ` · ${platform.shortLabel}` : ''}`;
+  const finalTitle =
+    planned.seriesTitle && planned.seriesTitle !== prep.title
+      ? `${planned.seriesTitle}${prep.platform && !planned.seriesTitle.includes(prep.platform.shortLabel) ? ` · ${prep.platform.shortLabel}` : ''}`
+      : prep.title;
 
   const draftShoot: IpPhotoShootEntity = {
     id: shootId,
-    personaId: persona.id,
-    personaName: persona.name,
-    title,
-    sceneId: scene?.id || 'custom',
-    sceneName,
-    platformId: platform?.id,
-    platformName: platform?.name,
-    aspectRatio,
+    personaId: prep.persona.id,
+    personaName: prep.persona.name,
+    title: finalTitle,
+    sceneId: prep.scene?.id || (input.campaignId ? 'campaign' : 'custom'),
+    sceneName: prep.sceneName,
+    campaignId: input.campaignId || undefined,
+    platformId: prep.platform?.id,
+    platformName: prep.platform?.name,
+    aspectRatio: prep.aspectRatio,
     outfitVariantId: input.outfitVariantId || undefined,
-    outfitNote,
-    customPromptNote: customNote || undefined,
-    productImageUrl,
-    productName,
-    visualStyle: persona.profile.visualStyle,
-    directorPrompt: planned.imagePrompt,
-    contentSignature,
+    outfitNote: prep.outfitNote,
+    customPromptNote: prep.customNote || prep.sceneSetting || undefined,
+    productImageUrl: prep.productImageUrl,
+    productName: prep.productName,
+    visualStyle: prep.persona.profile.visualStyle,
+    directorPrompt: planned.shots.map((s) => s.imagePrompt).join('\n---\n'),
+    contentSignature: prep.contentSignature,
     directorSummary: planned.directorSummary,
+    plannedShotCount: planned.shots.length,
+    completedShotCount: 0,
+    failedShotCount: 0,
+    plannedShots: planned.shots.map((sh) => ({
+      id: sh.id,
+      shotTitle: sh.shotTitle,
+      shotType: sh.shotType,
+      sceneDetail: sh.sceneDetail,
+      poseAndMood: sh.poseAndMood,
+    })),
     candidates: [],
     generationStatus: 'generating',
     createdAt: now,
@@ -245,66 +687,32 @@ export async function createAndGeneratePhotoShoot(
   mutateStore((s) => {
     if (!Array.isArray(s.photoShoots)) s.photoShoots = [];
     s.photoShoots.unshift(draftShoot);
+    if (input.campaignId && Array.isArray(s.photoCampaigns)) {
+      const camp = s.photoCampaigns.find((c) => c.id === input.campaignId);
+      if (camp) camp.generatedShootId = shootId;
+    }
   }, deps.customStorePath);
 
-  const referenceUrls = slots.map((s) => s.imageUrl);
-  const cropRightFaceUrls = new Set(
-    slots.filter((s) => s.cropRightFace).map((s) => s.imageUrl)
-  );
-
-    const results = await Promise.allSettled<GeneratedImageResult>(
-    Array.from({ length: batchCount }, () =>
-      genFn({
-        prompt: planned.imagePrompt,
-        aspectRatio,
-        referenceUrls,
-        cropRightFaceUrls: cropRightFaceUrls.size > 0 ? cropRightFaceUrls : undefined,
-        inputFidelity: referenceUrls.length > 0 ? 'high' : undefined,
-        settings,
-      })
-    )
-  );
+  const { executedCandidates, errors } = await executeShotsWithStreamingPersistence({
+    shootId,
+    prep,
+    plannedShots: planned.shots,
+    settings,
+    genFn,
+    customStorePath: deps.customStorePath,
+  });
 
   const finishAt = new Date().toISOString();
-  const executedCandidates: CandidateImage[] = [];
-  const errors: string[] = [];
-
-  for (const r of results) {
-    if (r.status === 'fulfilled') {
-      executedCandidates.push({
-        id: `pcand-${crypto.randomUUID().slice(0, 8)}`,
-        imageUrl: r.value.imageUrl,
-        prompt: planned.imagePrompt,
-        viewSpec: `${sceneName} (${aspectRatio})`,
-        aspectRatio,
-        skillIdUsed: `photo-scene:${scene?.id || 'custom'}`,
-        skillHashSignature: contentSignature,
-        modelLabel: r.value.modelLabel,
-        referenceUrls,
-        qaReview: settings.enableVisionQa
-          ? {
-              status: 'pending',
-              summary: '正在后台执行视觉质检，原图已可直接使用…',
-              issues: [],
-              checkedAt: finishAt,
-              rubricSource: 'ip-photo-qa',
-            }
-          : undefined,
-        createdAt: finishAt,
-      });
-    } else {
-      errors.push(r.reason instanceof Error ? r.reason.message : '生图失败');
-    }
-  }
-
   let savedShoot: IpPhotoShootEntity = draftShoot;
   mutateStore((s) => {
     const target = (s.photoShoots || []).find((x) => x.id === shootId);
     if (!target) return;
-    target.candidates = [...executedCandidates, ...target.candidates];
+    target.candidates = executedCandidates;
     if (executedCandidates[0]) {
       target.selectedCandidateId = executedCandidates[0].id;
     }
+    target.completedShotCount = executedCandidates.length;
+    target.failedShotCount = planned.shots.length - executedCandidates.length;
     target.generationStatus = executedCandidates.length > 0 ? 'ready' : 'error';
     target.generationError =
       executedCandidates.length === 0 ? errors[0] || '场景写真生成失败' : undefined;
@@ -320,11 +728,11 @@ export async function createAndGeneratePhotoShoot(
     ? scheduleAsyncPhotoQa({
         shootId,
         candidates: executedCandidates,
-        faceLockImageUrl: getPersonaFaceLockUrl(persona),
-        productImageUrl,
-        sceneName,
-        aspectRatio,
-        visualStyle: persona.profile.visualStyle,
+        faceLockImageUrl: getPersonaFaceLockUrl(prep.persona),
+        productImageUrl: prep.productImageUrl,
+        sceneName: prep.sceneName,
+        aspectRatio: prep.aspectRatio,
+        visualStyle: prep.persona.profile.visualStyle,
         settings,
         runQaFn: qaFn,
         customStorePath: deps.customStorePath,
@@ -335,14 +743,14 @@ export async function createAndGeneratePhotoShoot(
     shoot: savedShoot,
     executedCandidates,
     succeededCount: executedCandidates.length,
-    failedCount: batchCount - executedCandidates.length,
+    failedCount: planned.shots.length - executedCandidates.length,
     qaPromise,
   };
 }
 
 /**
- * 异步非阻塞拍摄任务入口（彻底避免 2~3 分钟生图触发浏览器/代理超时）：
- * 同步校验并落盘 generating 状态记录后立即返回，后台完成策划→并发出图→部分失败退费→异步 QA。
+ * 异步非阻塞拍摄任务入口（彻底避免多图生成触发浏览器/代理超时）：
+ * 同步校验并落盘 generating 状态记录后立即返回，后台完成多镜裂变→逐张落盘出图→部分失败退费→异步 QA。
  */
 export async function startPhotoShootBackgroundJob(
   input: CreatePhotoShootInput,
@@ -351,60 +759,34 @@ export async function startPhotoShootBackgroundJob(
     onError?: (err: unknown) => void;
   } = {},
   deps: PhotoShootDeps = {}
-): Promise<{ shoot: IpPhotoShootEntity; completionPromise: Promise<void> }> {
-  const store = loadStore(deps.customStorePath);
-  const persona = store.personas.find((p) => p.id === input.personaId);
-  if (!persona) {
-    throw new Error('所选个人 IP 不存在');
-  }
-  const scene = input.sceneId ? getPhotoSceneTemplateById(input.sceneId) : null;
-  const customNote = (input.customPromptNote || '').trim();
-  if (!scene && !customNote) {
-    throw new Error('请选择一个场景模板，或填写自定义拍摄场景描述');
-  }
-
-  const platform = input.platformId ? getIpPlatformCardById(input.platformId) : null;
-  const fallbackRatio: AspectRatio =
-    platform?.defaultAspectRatio || scene?.recommendedRatios[0] || '3:4';
-  const aspectRatio = normalizePhotoAspectRatio(input.aspectRatio, fallbackRatio);
-  const batchCount: 1 | 2 | 4 =
-    input.batchCount === 4 ? 4 : input.batchCount === 2 ? 2 : 1;
-
-  let productImageUrl = (input.productImageUrl || '').trim() || undefined;
-  if (productImageUrl && productImageUrl.startsWith('data:image/')) {
-    productImageUrl = await saveDataUrlToMedia(productImageUrl, 'shoot-product');
-  }
-  const productName = (input.productName || '').trim().slice(0, 60) || undefined;
-  const outfitNote = (input.outfitNote || '').trim().slice(0, 200) || undefined;
+): Promise<{ shoot: IpPhotoShootEntity; plannedShotCount: number; completionPromise: Promise<void> }> {
+  const prep = await prepareShootContext(input, deps.customStorePath);
 
   const now = new Date().toISOString();
   const shootId = `shoot-${crypto.randomUUID().slice(0, 8)}`;
-  const sceneName = scene?.name || '自定义场景';
-  const title = `${sceneName}${platform ? ` · ${platform.shortLabel}` : ''}`;
-  const contentSignature = computePhotoShootContentSignature({
-    sceneId: scene?.id || 'custom',
-    platformId: platform?.id,
-    stylePresetId: persona.profile.visualStyle?.presetId,
-  });
-
   const draftShoot: IpPhotoShootEntity = {
     id: shootId,
-    personaId: persona.id,
-    personaName: persona.name,
-    title,
-    sceneId: scene?.id || 'custom',
-    sceneName,
-    platformId: platform?.id,
-    platformName: platform?.name,
-    aspectRatio,
+    personaId: prep.persona.id,
+    personaName: prep.persona.name,
+    title: prep.title,
+    sceneId: prep.scene?.id || (input.campaignId ? 'campaign' : 'custom'),
+    sceneName: prep.sceneName,
+    campaignId: input.campaignId || undefined,
+    platformId: prep.platform?.id,
+    platformName: prep.platform?.name,
+    aspectRatio: prep.aspectRatio,
     outfitVariantId: input.outfitVariantId || undefined,
-    outfitNote,
-    customPromptNote: customNote || undefined,
-    productImageUrl,
-    productName,
-    visualStyle: persona.profile.visualStyle,
-    contentSignature,
-    directorSummary: `正在策划「${sceneName}」拍摄方案并并发生成 ${batchCount} 张写真…`,
+    outfitNote: prep.outfitNote,
+    customPromptNote: prep.customNote || prep.sceneSetting || undefined,
+    productImageUrl: prep.productImageUrl,
+    productName: prep.productName,
+    visualStyle: prep.persona.profile.visualStyle,
+    contentSignature: prep.contentSignature,
+    directorSummary: `AI 导演正在为「${prep.sceneName}」裂变 ${prep.batchCount} 张差异化场景分镜并并发拍摄…`,
+    plannedShotCount: prep.batchCount,
+    completedShotCount: 0,
+    failedShotCount: 0,
+    plannedShots: prep.plannedShots.length > 0 ? prep.plannedShots : undefined,
     candidates: [],
     generationStatus: 'generating',
     createdAt: now,
@@ -414,114 +796,78 @@ export async function startPhotoShootBackgroundJob(
   mutateStore((s) => {
     if (!Array.isArray(s.photoShoots)) s.photoShoots = [];
     s.photoShoots.unshift(draftShoot);
+    if (input.campaignId && Array.isArray(s.photoCampaigns)) {
+      const camp = s.photoCampaigns.find((c) => c.id === input.campaignId);
+      if (camp) camp.generatedShootId = shootId;
+    }
   }, deps.customStorePath);
 
   const settings = deps.settingsOverride || getEffectiveSettings();
-  const planFn = deps.planPromptFn || planPhotoShootPrompt;
   const genFn = deps.generateImageFn || generateImageWithProvider;
   const qaFn = deps.runQaFn || runPhotoShootVisionQa;
-  const slots = buildPhotoShootReferenceSlots({
-    persona,
-    outfitVariantId: input.outfitVariantId,
-    productImageUrl,
-    productName,
-  });
-  const referenceUrls = slots.map((s) => s.imageUrl);
-  const cropRightFaceUrls = new Set(
-    slots.filter((s) => s.cropRightFace).map((s) => s.imageUrl)
-  );
 
   const completionPromise = (async () => {
     try {
-      const planned = await planFn({
-        persona,
-        sceneId: scene?.id,
-        platformId: platform?.id,
-        aspectRatio,
-        outfitNote,
-        customPromptNote: customNote || undefined,
-        slots,
-        settings,
-      });
+      const planned = await resolveShotPlans(prep, settings, deps);
+      const finalTitle =
+        planned.seriesTitle && planned.seriesTitle !== prep.title
+          ? `${planned.seriesTitle}${prep.platform && !planned.seriesTitle.includes(prep.platform.shortLabel) ? ` · ${prep.platform.shortLabel}` : ''}`
+          : prep.title;
 
       mutateStore((s) => {
         const target = (s.photoShoots || []).find((x) => x.id === shootId);
         if (!target) return;
-        target.directorPrompt = planned.imagePrompt;
+        target.title = finalTitle;
+        target.directorPrompt = planned.shots.map((sh) => sh.imagePrompt).join('\n---\n');
         target.directorSummary = planned.directorSummary;
+        target.plannedShotCount = planned.shots.length;
+        target.plannedShots = planned.shots.map((sh) => ({
+          id: sh.id,
+          shotTitle: sh.shotTitle,
+          shotType: sh.shotType,
+          sceneDetail: sh.sceneDetail,
+          poseAndMood: sh.poseAndMood,
+        }));
         target.updatedAt = new Date().toISOString();
       }, deps.customStorePath);
 
-      const results = await Promise.allSettled<GeneratedImageResult>(
-        Array.from({ length: batchCount }, () =>
-          genFn({
-            prompt: planned.imagePrompt,
-            aspectRatio,
-            referenceUrls,
-            cropRightFaceUrls: cropRightFaceUrls.size > 0 ? cropRightFaceUrls : undefined,
-            inputFidelity: referenceUrls.length > 0 ? 'high' : undefined,
-            settings,
-          })
-        )
-      );
+      const { executedCandidates, errors } = await executeShotsWithStreamingPersistence({
+        shootId,
+        prep,
+        plannedShots: planned.shots,
+        settings,
+        genFn,
+        customStorePath: deps.customStorePath,
+      });
 
       const finishAt = new Date().toISOString();
-      const executedCandidates: CandidateImage[] = [];
-      const errors: string[] = [];
-
-      for (const r of results) {
-        if (r.status === 'fulfilled') {
-          executedCandidates.push({
-            id: `pcand-${crypto.randomUUID().slice(0, 8)}`,
-            imageUrl: r.value.imageUrl,
-            prompt: planned.imagePrompt,
-            viewSpec: `${sceneName} (${aspectRatio})`,
-            aspectRatio,
-            skillIdUsed: `photo-scene:${scene?.id || 'custom'}`,
-            skillHashSignature: contentSignature,
-            modelLabel: r.value.modelLabel,
-            referenceUrls,
-            qaReview: settings.enableVisionQa
-              ? {
-                  status: 'pending',
-                  summary: '正在后台执行视觉质检，原图已可直接使用…',
-                  issues: [],
-                  checkedAt: finishAt,
-                  rubricSource: 'ip-photo-qa',
-                }
-              : undefined,
-            createdAt: finishAt,
-          });
-        } else {
-          errors.push(r.reason instanceof Error ? r.reason.message : '生图失败');
-        }
-      }
-
       mutateStore((s) => {
         const target = (s.photoShoots || []).find((x) => x.id === shootId);
         if (!target) return;
-        target.candidates = [...executedCandidates, ...target.candidates];
+        target.candidates = executedCandidates;
         if (executedCandidates[0]) {
           target.selectedCandidateId = executedCandidates[0].id;
         }
+        target.completedShotCount = executedCandidates.length;
+        target.failedShotCount = planned.shots.length - executedCandidates.length;
         target.generationStatus = executedCandidates.length > 0 ? 'ready' : 'error';
         target.generationError =
           executedCandidates.length === 0 ? errors[0] || '场景写真生成失败' : undefined;
         target.updatedAt = finishAt;
       }, deps.customStorePath);
 
-      const failedCount = batchCount - executedCandidates.length;
+      const failedCount = Math.max(0, prep.batchCount - executedCandidates.length);
       hooks.onFinished?.({ succeededCount: executedCandidates.length, failedCount });
 
       if (executedCandidates.length > 0 && settings.enableVisionQa) {
         await scheduleAsyncPhotoQa({
           shootId,
           candidates: executedCandidates,
-          faceLockImageUrl: getPersonaFaceLockUrl(persona),
-          productImageUrl,
-          sceneName,
-          aspectRatio,
-          visualStyle: persona.profile.visualStyle,
+          faceLockImageUrl: getPersonaFaceLockUrl(prep.persona),
+          productImageUrl: prep.productImageUrl,
+          sceneName: prep.sceneName,
+          aspectRatio: prep.aspectRatio,
+          visualStyle: prep.persona.profile.visualStyle,
           settings,
           runQaFn: qaFn,
           customStorePath: deps.customStorePath,
@@ -540,7 +886,228 @@ export async function startPhotoShootBackgroundJob(
     }
   })();
 
-  return { shoot: draftShoot, completionPromise };
+  return { shoot: draftShoot, plannedShotCount: prep.batchCount, completionPromise };
+}
+
+export interface BatchCampaignShootRequestItem {
+  campaignId?: string;
+  campaignTitle?: string;
+  sceneSetting?: string;
+  lightingMood?: string;
+  outfitNote?: string;
+  aspectRatio?: AspectRatio;
+  plannedShots?: PhotoCampaignShotDraft[];
+  shotCount?: number;
+}
+
+/**
+ * 批量全自动运营拍摄：一次勾选多套不同背景/场景的 Agent 企划，
+ * 立即落盘全部 generating 任务，后台以受控并发依次策划并逐张出图，统一精确统计成功/失败次数。
+ */
+export async function startBatchCampaignShoots(
+  input: {
+    personaId: string;
+    platformId?: string;
+    outfitVariantId?: string;
+    productImageUrl?: string;
+    productName?: string;
+    items: BatchCampaignShootRequestItem[];
+  },
+  hooks: {
+    onFinished?: (res: { succeededCount: number; failedCount: number }) => void;
+    onError?: (err: unknown) => void;
+  } = {},
+  deps: PhotoShootDeps = {}
+): Promise<{
+  shoots: IpPhotoShootEntity[];
+  totalPlannedShots: number;
+  completionPromise: Promise<void>;
+}> {
+  const rawItems = Array.isArray(input.items) ? input.items.slice(0, 6) : [];
+  if (rawItems.length === 0) {
+    throw new Error('请至少勾选 1 套拍摄企划');
+  }
+
+  let sharedProductUrl = (input.productImageUrl || '').trim() || undefined;
+  if (sharedProductUrl && sharedProductUrl.startsWith('data:image/')) {
+    sharedProductUrl = await saveDataUrlToMedia(sharedProductUrl, 'shoot-product');
+  }
+
+  const preparedList: Array<{
+    item: BatchCampaignShootRequestItem;
+    prep: PreparedShootContext;
+    shootId: string;
+    draftShoot: IpPhotoShootEntity;
+  }> = [];
+  let totalPlannedShots = 0;
+
+  for (const item of rawItems) {
+    const prep = await prepareShootContext(
+      {
+        personaId: input.personaId,
+        campaignId: item.campaignId,
+        campaignTitle: item.campaignTitle,
+        sceneSetting: item.sceneSetting,
+        lightingMood: item.lightingMood,
+        platformId: input.platformId,
+        aspectRatio: item.aspectRatio,
+        outfitVariantId: input.outfitVariantId,
+        outfitNote: item.outfitNote,
+        plannedShots: item.plannedShots,
+        productImageUrl: sharedProductUrl,
+        productName: input.productName,
+        batchCount: item.shotCount,
+      },
+      deps.customStorePath
+    );
+    totalPlannedShots += prep.batchCount;
+    const now = new Date().toISOString();
+    const shootId = `shoot-${crypto.randomUUID().slice(0, 8)}`;
+    const draftShoot: IpPhotoShootEntity = {
+      id: shootId,
+      personaId: prep.persona.id,
+      personaName: prep.persona.name,
+      title: prep.title,
+      sceneId: item.campaignId ? 'campaign' : 'custom',
+      sceneName: prep.sceneName,
+      campaignId: item.campaignId || undefined,
+      platformId: prep.platform?.id,
+      platformName: prep.platform?.name,
+      aspectRatio: prep.aspectRatio,
+      outfitVariantId: input.outfitVariantId || undefined,
+      outfitNote: prep.outfitNote,
+      customPromptNote: prep.sceneSetting || undefined,
+      productImageUrl: prep.productImageUrl,
+      productName: prep.productName,
+      visualStyle: prep.persona.profile.visualStyle,
+      contentSignature: prep.contentSignature,
+      directorSummary: `批量运营排队中：将拍摄「${prep.sceneName}」${prep.batchCount} 张不同机位写真…`,
+      plannedShotCount: prep.batchCount,
+      completedShotCount: 0,
+      failedShotCount: 0,
+      plannedShots: prep.plannedShots.length > 0 ? prep.plannedShots : undefined,
+      candidates: [],
+      generationStatus: 'generating',
+      createdAt: now,
+      updatedAt: now,
+    };
+    preparedList.push({ item, prep, shootId, draftShoot });
+  }
+
+  if (totalPlannedShots > 16) {
+    throw new Error(`单次批量拍摄最多支持 16 张，当前勾选共 ${totalPlannedShots} 张，请适当减少每套张数或分批拍摄`);
+  }
+
+  mutateStore((s) => {
+    if (!Array.isArray(s.photoShoots)) s.photoShoots = [];
+    for (let i = preparedList.length - 1; i >= 0; i--) {
+      const entry = preparedList[i]!;
+      s.photoShoots.unshift(entry.draftShoot);
+      if (entry.item.campaignId && Array.isArray(s.photoCampaigns)) {
+        const camp = s.photoCampaigns.find((c) => c.id === entry.item.campaignId);
+        if (camp) camp.generatedShootId = entry.shootId;
+      }
+    }
+  }, deps.customStorePath);
+
+  const settings = deps.settingsOverride || getEffectiveSettings();
+  const genFn = deps.generateImageFn || generateImageWithProvider;
+  const qaFn = deps.runQaFn || runPhotoShootVisionQa;
+
+  const completionPromise = (async () => {
+    let totalSucceeded = 0;
+    try {
+      // 逐套执行（套内最多 4 并发），保证全局生图并发 ≤ 4，不打爆上游限流且每组快速可见
+      for (const entry of preparedList) {
+        try {
+          const planned = await resolveShotPlans(entry.prep, settings, deps);
+          const finalTitle =
+            planned.seriesTitle && planned.seriesTitle !== entry.prep.title
+              ? `${planned.seriesTitle}${entry.prep.platform && !planned.seriesTitle.includes(entry.prep.platform.shortLabel) ? ` · ${entry.prep.platform.shortLabel}` : ''}`
+              : entry.prep.title;
+
+          mutateStore((s) => {
+            const target = (s.photoShoots || []).find((x) => x.id === entry.shootId);
+            if (!target) return;
+            target.title = finalTitle;
+            target.directorPrompt = planned.shots.map((sh) => sh.imagePrompt).join('\n---\n');
+            target.directorSummary = planned.directorSummary;
+            target.plannedShotCount = planned.shots.length;
+            target.plannedShots = planned.shots.map((sh) => ({
+              id: sh.id,
+              shotTitle: sh.shotTitle,
+              shotType: sh.shotType,
+              sceneDetail: sh.sceneDetail,
+              poseAndMood: sh.poseAndMood,
+            }));
+            target.updatedAt = new Date().toISOString();
+          }, deps.customStorePath);
+
+          const { executedCandidates, errors } = await executeShotsWithStreamingPersistence({
+            shootId: entry.shootId,
+            prep: entry.prep,
+            plannedShots: planned.shots,
+            settings,
+            genFn,
+            customStorePath: deps.customStorePath,
+            concurrency: MAX_CONCURRENT_IMAGE_GENERATIONS,
+          });
+
+          totalSucceeded += executedCandidates.length;
+          const finishAt = new Date().toISOString();
+          mutateStore((s) => {
+            const target = (s.photoShoots || []).find((x) => x.id === entry.shootId);
+            if (!target) return;
+            target.candidates = executedCandidates;
+            if (executedCandidates[0]) {
+              target.selectedCandidateId = executedCandidates[0].id;
+            }
+            target.completedShotCount = executedCandidates.length;
+            target.failedShotCount = planned.shots.length - executedCandidates.length;
+            target.generationStatus = executedCandidates.length > 0 ? 'ready' : 'error';
+            target.generationError =
+              executedCandidates.length === 0 ? errors[0] || '该企划拍摄失败' : undefined;
+            target.updatedAt = finishAt;
+          }, deps.customStorePath);
+
+          if (executedCandidates.length > 0 && settings.enableVisionQa) {
+            void scheduleAsyncPhotoQa({
+              shootId: entry.shootId,
+              candidates: executedCandidates,
+              faceLockImageUrl: getPersonaFaceLockUrl(entry.prep.persona),
+              productImageUrl: entry.prep.productImageUrl,
+              sceneName: entry.prep.sceneName,
+              aspectRatio: entry.prep.aspectRatio,
+              visualStyle: entry.prep.persona.profile.visualStyle,
+              settings,
+              runQaFn: qaFn,
+              customStorePath: deps.customStorePath,
+            });
+          }
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : '该企划拍摄失败';
+          mutateStore((s) => {
+            const target = (s.photoShoots || []).find((x) => x.id === entry.shootId);
+            if (!target) return;
+            target.generationStatus = 'error';
+            target.generationError = errMsg;
+            target.updatedAt = new Date().toISOString();
+          }, deps.customStorePath);
+        }
+      }
+
+      const failedCount = Math.max(0, totalPlannedShots - totalSucceeded);
+      hooks.onFinished?.({ succeededCount: totalSucceeded, failedCount });
+    } catch (err) {
+      hooks.onError?.(err);
+    }
+  })();
+
+  return {
+    shoots: preparedList.map((e) => e.draftShoot),
+    totalPlannedShots,
+    completionPromise,
+  };
 }
 
 /**
@@ -607,6 +1174,9 @@ export async function applyPhotoShootQaFix(
     skillHashSignature: shoot.contentSignature || targetCand.skillHashSignature,
     modelLabel: result.modelLabel,
     referenceUrls,
+    shotTitle: targetCand.shotTitle ? `${targetCand.shotTitle}（重修）` : undefined,
+    shotType: targetCand.shotType,
+    sceneDetail: targetCand.sceneDetail,
     qaReview: settings.enableVisionQa
       ? {
           status: 'pending',

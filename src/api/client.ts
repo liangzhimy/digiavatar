@@ -20,6 +20,9 @@ import type {
   PersonaEntity,
   PersonaProfile,
   PersonaVisualStyle,
+  PhotoCampaignIdea,
+  PhotoCampaignShotDraft,
+  PhotoIdeaPreview,
   PhotoSceneTemplatePublic,
   PromoConfig,
   RefineReferenceAttachment,
@@ -86,6 +89,71 @@ export const api = {
   listPhotoScenes: () =>
     requestJson<{ scenes: PhotoSceneTemplatePublic[] }>('/api/photo-scenes'),
 
+  listPhotoCampaigns: (personaId?: string) =>
+    requestJson<{ campaigns: PhotoCampaignIdea[] }>(
+      personaId
+        ? `/api/photo-campaigns?personaId=${encodeURIComponent(personaId)}`
+        : '/api/photo-campaigns'
+    ),
+
+  generatePhotoCampaigns: (payload: {
+    personaId: string;
+    platformId?: string;
+    directionHint?: string;
+    campaignCount?: number;
+    shotsPerCampaign?: number;
+    replaceExisting?: boolean;
+  }) =>
+    requestJson<{ batchTheme: string; campaigns: PhotoCampaignIdea[] }>(
+      '/api/photo-campaigns/generate',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  deletePhotoCampaign: (campaignId: string) =>
+    requestJson<{ ok: boolean }>(`/api/photo-campaigns/${encodeURIComponent(campaignId)}`, {
+      method: 'DELETE',
+    }),
+
+  previewPhotoIdeaShots: (payload: {
+    personaId: string;
+    ideaBrief: string;
+    sceneId?: string;
+    platformId?: string;
+    aspectRatio?: AspectRatio;
+    outfitNote?: string;
+    shotCount?: number;
+  }) =>
+    requestJson<{ preview: PhotoIdeaPreview }>('/api/photo-shoots/preview-idea', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  startBatchCampaignShoots: (payload: {
+    personaId: string;
+    platformId?: string;
+    outfitVariantId?: string;
+    productImageUrl?: string;
+    productName?: string;
+    items: Array<{
+      campaignId?: string;
+      campaignTitle?: string;
+      sceneSetting?: string;
+      lightingMood?: string;
+      outfitNote?: string;
+      aspectRatio?: AspectRatio;
+      plannedShots?: PhotoCampaignShotDraft[];
+      shotCount?: number;
+    }>;
+  }) =>
+    requestJson<{
+      shoots: IpPhotoShootEntity[];
+      totalPlannedShots: number;
+      user?: AccountProfile;
+    }>('/api/photo-shoots/batch-campaigns', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   listPhotoShoots: (personaId?: string) =>
     requestJson<{ shoots: IpPhotoShootEntity[] }>(
       personaId
@@ -101,14 +169,19 @@ export const api = {
   createPhotoShoot: (payload: {
     personaId: string;
     sceneId?: string;
+    campaignId?: string;
+    campaignTitle?: string;
+    sceneSetting?: string;
+    lightingMood?: string;
     platformId?: string;
     aspectRatio?: AspectRatio;
     outfitVariantId?: string;
     outfitNote?: string;
     customPromptNote?: string;
+    plannedShots?: PhotoCampaignShotDraft[];
     productImageUrl?: string;
     productName?: string;
-    batchCount?: 1 | 2 | 4;
+    batchCount?: number;
     async?: boolean;
   }) =>
     requestJson<{
@@ -176,6 +249,16 @@ export const api = {
     aspectRatio?: AspectRatio;
   }) =>
     requestJson<{ post: IpPostEntity }>('/api/ip-posts/plan', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createIpPostFromShoot: (payload: {
+    shootId: string;
+    platformId?: string;
+    customTopic?: string;
+  }) =>
+    requestJson<{ post: IpPostEntity }>('/api/ip-posts/from-shoot', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

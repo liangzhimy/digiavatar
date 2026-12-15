@@ -139,6 +139,35 @@ export interface PhotoSceneTemplatePublic {
   tags: string[];
 }
 
+/** Agent 策划的单个镜头分镜草稿（创作者可读，不含底层工程提示词） */
+export interface PhotoCampaignShotDraft {
+  id: string;
+  shotTitle: string;
+  shotType: string;
+  sceneDetail: string;
+  poseAndMood: string;
+}
+
+/** Agent 视觉运营总监产出的单套差异化拍摄企划卡 */
+export interface PhotoCampaignIdea {
+  id: string;
+  personaId: string;
+  platformId?: string;
+  platformName?: string;
+  title: string;
+  categoryLabel: string;
+  hookReason: string;
+  sceneSetting: string;
+  outfitSuggestion: string;
+  lightingMood: string;
+  recommendedAspectRatio: AspectRatio;
+  shots: PhotoCampaignShotDraft[];
+  batchTheme?: string;
+  directionHint?: string;
+  generatedShootId?: string;
+  createdAt: string;
+}
+
 /** 个人 IP 场景写真拍摄记录 */
 export interface IpPhotoShootEntity {
   id: string;
@@ -147,6 +176,7 @@ export interface IpPhotoShootEntity {
   title: string;
   sceneId: string;
   sceneName: string;
+  campaignId?: string;
   platformId?: string;
   platformName?: string;
   aspectRatio: AspectRatio;
@@ -161,6 +191,12 @@ export interface IpPhotoShootEntity {
   /** 场景 + 平台 + 画风 + Overlay 内容哈希签名 */
   contentSignature?: string;
   directorSummary?: string;
+  /** 本组计划张数 / 已完成张数 / 失败张数（用于逐张实时刷出进度） */
+  plannedShotCount?: number;
+  completedShotCount?: number;
+  failedShotCount?: number;
+  /** 创作者可读的多镜头分镜清单 */
+  plannedShots?: PhotoCampaignShotDraft[];
   candidates: CandidateImage[];
   selectedCandidateId?: string;
   starred?: boolean;
@@ -291,6 +327,9 @@ export interface CandidateImage {
   skillHashSignature: string;
   modelLabel: string;
   referenceUrls: string[];
+  shotTitle?: string;
+  shotType?: string;
+  sceneDetail?: string;
   qaReview?: VisionQaReview;
   createdAt: string;
 }
@@ -703,6 +742,7 @@ export interface AppStoreData {
   videoClips?: VideoClipEntity[];
   avatarStages?: AvatarStageEntity[];
   photoShoots?: IpPhotoShootEntity[];
+  photoCampaigns?: PhotoCampaignIdea[];
   ipPosts?: IpPostEntity[];
   favoriteYoliokuIds: string[];
   settings: Partial<ProviderSettings>;

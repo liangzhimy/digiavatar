@@ -32,14 +32,22 @@ import {
 import {
   applyPhotoShootQaFix,
   createAndGeneratePhotoShoot,
+  deletePhotoCampaign,
   deletePhotoShoot,
   deletePhotoShootCandidate,
+  generateAndSavePhotoCampaigns,
   getPhotoShootById,
+  listPhotoCampaigns,
   listPhotoShoots,
+  normalizePhotoBatchCount,
+  previewPhotoIdeaShots,
+  startBatchCampaignShoots,
   startPhotoShootBackgroundJob,
   updatePhotoShoot,
+  type BatchCampaignShootRequestItem,
 } from './ip/photoShootService.js';
 import {
+  createIpPostFromPhotoShoot,
   createPlannedIpPost,
   deleteIpPost,
   generateIpPostSlideImages,
@@ -305,6 +313,7 @@ export function sanitizePhotoShootForClient(shoot: IpPhotoShootEntity) {
     title: shoot.title,
     sceneId: shoot.sceneId,
     sceneName: shoot.sceneName,
+    campaignId: shoot.campaignId,
     platformId: shoot.platformId,
     platformName: shoot.platformName,
     aspectRatio: shoot.aspectRatio,
@@ -315,6 +324,10 @@ export function sanitizePhotoShootForClient(shoot: IpPhotoShootEntity) {
     productName: shoot.productName,
     visualStyle: shoot.visualStyle,
     directorSummary: shoot.directorSummary,
+    plannedShotCount: shoot.plannedShotCount,
+    completedShotCount: shoot.completedShotCount,
+    failedShotCount: shoot.failedShotCount,
+    plannedShots: shoot.plannedShots,
     selectedCandidateId: shoot.selectedCandidateId,
     starred: shoot.starred,
     generationStatus: shoot.generationStatus,
@@ -325,6 +338,9 @@ export function sanitizePhotoShootForClient(shoot: IpPhotoShootEntity) {
       id: c.id,
       imageUrl: c.imageUrl,
       aspectRatio: c.aspectRatio,
+      shotTitle: c.shotTitle,
+      shotType: c.shotType,
+      sceneDetail: c.sceneDetail,
       createdAt: c.createdAt,
       qaReview: sanitizeVisionQaForClient(c.qaReview),
     })),
@@ -521,11 +537,154 @@ app.get('/api/ip-platforms', (_req, res) => {
   });
 });
 
-// ==================== 场景写真工坊 API（热插拔场景模板 + 并发出图 + 异步 QA 黄牌） ====================
+// ==================== 场景写真工坊 API（Agent 视觉运营企划 + 多镜裂变并发出图 + 异步 QA 黄牌） ====================
 app.get('/api/photo-scenes', (_req, res) => {
   res.json({
     scenes: listPublicPhotoSceneTemplates(),
   });
+});
+
+app.get('/api/photo-campaigns', (req, res) => {
+  const personaId = typeof req.query.personaId === 'string' ? req.query.personaId : undefined;
+  const campaigns = listPhotoCampaigns(personaId);
+  res.json({ campaigns });
+});
+
+app.post('/api/photo-campaigns/generate', async (req, res) => {
+  const body = req.body || {};
+  try {
+    const out = await generateAndSavePhotoCampaigns({
+      personaId: String(body.personaId || '').trim(),
+      platformId: typeof body.platformId === 'string' ? body.platformId : undefined,
+      directionHint: typeof body.directionHint === 'string' ? body.directionHint : undefined,
+      campaignCount: typeof body.campaignCount === 'number' ? body.campaignCount : 5,
+      shotsPerCampaign: typeof body.shotsPerCampaign === 'number' ? body.shotsPerCampaign : 4,
+      replaceExisting: body.replaceExisting === true,
+    });
+    res.status(201).json(out);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : '生成视觉运营企划失败' });
+  }
+});
+
+app.delete('/api/photo-campaigns/:id', (req, res) => {
+  const ok = deletePhotoCampaign(req.params.id);
+  if (!ok) {
+    res.status(404).json({ error: '拍摄企划不存在' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/photo-shoots/preview-idea', async (req, res) => {
+  const body = req.body || {};
+  try {
+    const preview = await previewPhotoIdeaShots({
+      personaId: String(body.personaId || '').trim(),
+      ideaBrief: String(body.ideaBrief || '').trim(),
+      sceneId: typeof body.sceneId === 'string' ? body.sceneId : undefined,
+      platformId: typeof body.platformId === 'string' ? body.platformId : undefined,
+      aspectRatio: typeof body.aspectRatio === 'string' ? (body.aspectRatio as AspectRatio) : undefined,
+      outfitNote: typeof body.outfitNote === 'string' ? body.outfitNote : undefined,
+      shotCount: typeof body.shotCount === 'number' ? body.shotCount : 4,
+    });
+    res.json({ preview });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : '拆解多镜头拍摄思路失败' });
+  }
+});
+
+app.post('/api/photo-shoots/batch-campaigns', async (req, res) => {
+  const user = getRequestUser(req);
+  const body = req.body || {};
+  const rawItems = Array.isArray(body.items)
+    ? (body.items as BatchCampaignShootRequestItem[]).slice(0, 6)
+    : [];
+  if (rawItems.length === 0) {
+    res.status(400).json({ error: '请至少勾选 1 套拍摄企划' });
+    return;
+  }
+
+  // 预先精确计算总张数用于原子扣费
+  const storeCampaigns = listPhotoCampaigns(String(body.personaId || '').trim());
+  let plannedTotal = 0;
+  for (const it of rawItems) {
+    const matched = it.campaignId ? storeCampaigns.find((c) => c.id === it.campaignId) : undefined;
+    const n =
+      it.shotCount !== undefined
+        ? normalizePhotoBatchCount(it.shotCount, 4)
+        : Array.isArray(it.plannedShots) && it.plannedShots.length > 0
+          ? normalizePhotoBatchCount(it.plannedShots.length, 4)
+          : matched?.shots.length
+            ? normalizePhotoBatchCount(matched.shots.length, 4)
+            : 4;
+    plannedTotal += n;
+  }
+  if (plannedTotal > 16) {
+    res.status(400).json({
+      error: `单次批量运营拍摄最多支持 16 张，当前共 ${plannedTotal} 张，请适当减少每套张数或分批执行`,
+    });
+    return;
+  }
+
+  const charge = billingService.consumeCredit(
+    user.id,
+    plannedTotal,
+    `Agent 批量多场景运营写真（${rawItems.length} 组 · ${plannedTotal} 张）`
+  );
+  if (!charge.ok) {
+    res.status(402).json({
+      error: `当前生图次数不足（本次需 ${plannedTotal} 次），请兑换充值或适当减少勾选企划`,
+      code: 'QUOTA_EXCEEDED',
+    });
+    return;
+  }
+
+  try {
+    const { shoots, totalPlannedShots, completionPromise } = await startBatchCampaignShoots(
+      {
+        personaId: String(body.personaId || '').trim(),
+        platformId: typeof body.platformId === 'string' ? body.platformId : undefined,
+        outfitVariantId: typeof body.outfitVariantId === 'string' ? body.outfitVariantId : undefined,
+        productImageUrl: typeof body.productImageUrl === 'string' ? body.productImageUrl : undefined,
+        productName: typeof body.productName === 'string' ? body.productName : undefined,
+        items: rawItems,
+      },
+      {
+        onFinished: ({ failedCount }) => {
+          if (failedCount > 0) {
+            billingService.refundCredit(
+              user.id,
+              failedCount,
+              `批量运营写真部分出图失败退回 ${failedCount} 次`
+            );
+          }
+        },
+        onError: () => {
+          billingService.refundCredit(user.id, plannedTotal, '批量运营写真任务异常自动退回');
+        },
+      }
+    );
+    if (totalPlannedShots < plannedTotal) {
+      billingService.refundCredit(
+        user.id,
+        plannedTotal - totalPlannedShots,
+        '批量运营写真实际张数差额退回'
+      );
+    }
+    void completionPromise;
+    res.status(202).json({
+      shoots: shoots.map(sanitizePhotoShootForClient),
+      totalPlannedShots,
+      user: sanitizeUserForClient(billingService.getOrDefaultUser(user.id)),
+    });
+  } catch (err) {
+    billingService.refundCredit(user.id, plannedTotal, '批量运营写真启动失败自动退回');
+    res.status(500).json({
+      error: err instanceof Error ? err.message : '批量运营写真启动失败',
+      user: sanitizeUserForClient(billingService.getOrDefaultUser(user.id)),
+    });
+  }
 });
 
 app.get('/api/photo-shoots', (req, res) => {
@@ -546,10 +705,15 @@ app.get('/api/photo-shoots/:id', (req, res) => {
 app.post('/api/photo-shoots', async (req, res) => {
   const user = getRequestUser(req);
   const body = req.body || {};
-  const rawBatch = Number(body.batchCount || 1);
-  const batchCount: 1 | 2 | 4 = rawBatch === 4 ? 4 : rawBatch === 2 ? 2 : 1;
+  const plannedShots = Array.isArray(body.plannedShots) ? body.plannedShots : undefined;
+  const batchCount =
+    body.batchCount !== undefined
+      ? normalizePhotoBatchCount(body.batchCount, 4)
+      : plannedShots && plannedShots.length > 0
+        ? normalizePhotoBatchCount(plannedShots.length, 4)
+        : 4;
 
-  const charge = billingService.consumeCredit(user.id, batchCount, '场景写真拍摄');
+  const charge = billingService.consumeCredit(user.id, batchCount, `场景写真拍摄（${batchCount} 张）`);
   if (!charge.ok) {
     res.status(402).json({
       error: '当前生图次数已用完，请使用兑换码充值或开通首月 1 折包月会员',
@@ -562,11 +726,16 @@ app.post('/api/photo-shoots', async (req, res) => {
     const shootInput = {
       personaId: String(body.personaId || '').trim(),
       sceneId: typeof body.sceneId === 'string' ? body.sceneId : undefined,
+      campaignId: typeof body.campaignId === 'string' ? body.campaignId : undefined,
+      campaignTitle: typeof body.campaignTitle === 'string' ? body.campaignTitle : undefined,
+      sceneSetting: typeof body.sceneSetting === 'string' ? body.sceneSetting : undefined,
+      lightingMood: typeof body.lightingMood === 'string' ? body.lightingMood : undefined,
       platformId: typeof body.platformId === 'string' ? body.platformId : undefined,
       aspectRatio: typeof body.aspectRatio === 'string' ? (body.aspectRatio as AspectRatio) : undefined,
       outfitVariantId: typeof body.outfitVariantId === 'string' ? body.outfitVariantId : undefined,
       outfitNote: typeof body.outfitNote === 'string' ? body.outfitNote : undefined,
       customPromptNote: typeof body.customPromptNote === 'string' ? body.customPromptNote : undefined,
+      plannedShots,
       productImageUrl: typeof body.productImageUrl === 'string' ? body.productImageUrl : undefined,
       productName: typeof body.productName === 'string' ? body.productName : undefined,
       batchCount,
@@ -729,6 +898,20 @@ app.post('/api/ip-posts/plan', async (req, res) => {
     res.status(201).json({ post: sanitizeIpPostForClient(post) });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : '图文策划生成失败' });
+  }
+});
+
+app.post('/api/ip-posts/from-shoot', async (req, res) => {
+  const body = req.body || {};
+  try {
+    const post = await createIpPostFromPhotoShoot({
+      shootId: String(body.shootId || '').trim(),
+      platformId: typeof body.platformId === 'string' ? body.platformId : undefined,
+      customTopic: typeof body.customTopic === 'string' ? body.customTopic : undefined,
+    });
+    res.status(201).json({ post: sanitizeIpPostForClient(post) });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : '将整组写真转为图文笔记失败' });
   }
 });
 

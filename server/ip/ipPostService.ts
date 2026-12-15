@@ -139,6 +139,109 @@ export async function createPlannedIpPost(
   return entity;
 }
 
+/**
+ * 整组写真零消耗带去图文工坊：
+ * 直接复用某组已拍好的多场景写真图片，由图文主编 Agent 按目标平台自动配齐爆款标题、正文、标签、
+ * 配套口播脚本与每一页的实时叠字标题，0 生图额度消耗。
+ */
+export async function createIpPostFromPhotoShoot(
+  input: {
+    shootId: string;
+    platformId?: string;
+    customTopic?: string;
+  },
+  deps: IpPostDeps = {}
+): Promise<IpPostEntity> {
+  const store = loadStore(deps.customStorePath);
+  const shoot = (store.photoShoots || []).find((s) => s.id === input.shootId);
+  if (!shoot) throw new Error('场景写真记录不存在');
+
+  const readyPhotos = shoot.candidates.filter((c) => Boolean(c.imageUrl)).slice(0, 6);
+  if (readyPhotos.length === 0) {
+    throw new Error('该组写真还没有已生成的图片，请等待出图完成后再带去图文工坊');
+  }
+
+  const persona = store.personas.find((p) => p.id === shoot.personaId);
+  if (!persona) throw new Error('关联的个人 IP 不存在');
+
+  const preferredPlatformId =
+    (input.platformId || '').trim() ||
+    shoot.platformId ||
+    persona.profile.ipStrategy?.primaryPlatforms?.[0] ||
+    'xiaohongshu';
+  const platform = getIpPlatformCardById(preferredPlatformId) || getIpPlatformCardById('xiaohongshu');
+  const platformId = platform?.id || preferredPlatformId;
+  const platformName = platform?.name || platformId;
+
+  const shotLines = readyPhotos
+    .map((c, idx) => `图${idx + 1}：${c.shotTitle || shoot.sceneName}${c.sceneDetail ? `（${c.sceneDetail}）` : ''}`)
+    .join('；');
+  const topic =
+    (input.customTopic || '').trim() ||
+    `${shoot.title}${shoot.directorSummary ? `｜${shoot.directorSummary}` : ''}（已有 ${readyPhotos.length} 张同人实拍场景图：${shotLines}）`;
+
+  const settings = deps.settingsOverride || getEffectiveSettings();
+  const planFn = deps.planPostFn || planIpPost;
+  const contentSignature = computeIpPostContentSignature({
+    platformId,
+    stylePresetId: persona.profile.visualStyle?.presetId,
+  });
+
+  const planned: PlannedIpPostDraft = await planFn({
+    persona,
+    platformId,
+    topic,
+    slideCount: readyPhotos.length,
+    aspectRatio: shoot.aspectRatio,
+    settings,
+  });
+
+  // 将已拍好的真实写真图直接绑定到每一页底图（零生图消耗）
+  const slides: IpPostSlide[] = planned.slides.slice(0, readyPhotos.length).map((sl, idx) => {
+    const photo = readyPhotos[idx]!;
+    return {
+      ...sl,
+      index: idx,
+      sceneId: shoot.sceneId || sl.sceneId,
+      visualBrief: photo.shotTitle
+        ? `${photo.shotTitle}${photo.sceneDetail ? ` · ${photo.sceneDetail}` : ''}`.slice(0, 140)
+        : sl.visualBrief,
+      imageUrl: photo.imageUrl,
+      generationStatus: 'ready',
+      generationError: undefined,
+      qaReview: photo.qaReview,
+    };
+  });
+
+  const now = new Date().toISOString();
+  const entity: IpPostEntity = {
+    id: `post-${crypto.randomUUID().slice(0, 8)}`,
+    personaId: persona.id,
+    personaName: persona.name,
+    platformId,
+    platformName,
+    aspectRatio: shoot.aspectRatio,
+    topic: (input.customTopic || '').trim() || shoot.title,
+    title: planned.title,
+    titleOptions: planned.titleOptions,
+    body: planned.body,
+    hashtags: planned.hashtags,
+    spokenScript: planned.spokenScript,
+    visualStyle: persona.profile.visualStyle,
+    contentSignature,
+    slides,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  mutateStore((s) => {
+    if (!Array.isArray(s.ipPosts)) s.ipPosts = [];
+    s.ipPosts.unshift(entity);
+  }, deps.customStorePath);
+
+  return entity;
+}
+
 function scheduleAsyncSlideQa(params: {
   postId: string;
   slides: Array<{ id: string; imageUrl: string; visualBrief: string }>;

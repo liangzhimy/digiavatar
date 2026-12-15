@@ -9159,13 +9159,13 @@ button {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 380px minmax(0, 1fr);
+  grid-template-columns: 430px minmax(0, 1fr);
   gap: 18px;
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1120px) {
   .ps-workspace-grid {
-    grid-template-columns: 320px minmax(0, 1fr);
+    grid-template-columns: 360px minmax(0, 1fr);
   }
 }
 
@@ -9560,6 +9560,438 @@ button {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* ---- Agent 视觉运营企划台与多镜裂变扩展样式 ---- */
+.ps-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-surface-soft);
+}
+
+.ps-mode-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s var(--ease-silk);
+}
+
+.ps-mode-tab:hover {
+  color: var(--ink-primary);
+}
+
+.ps-mode-tab.active {
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  border-color: var(--border-hairline);
+  box-shadow: var(--shadow-pill);
+}
+
+.ps-tab-count {
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--champagne-card-bg);
+  color: var(--ink-primary);
+}
+
+.ps-inline-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ps-mini-pill {
+  padding: 2px 7px;
+  border-radius: 7px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface-soft);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ps-mini-pill.active {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
+  border-color: var(--btn-primary-bg);
+  font-weight: 600;
+}
+
+.ps-direction-row {
+  display: flex;
+  gap: 6px;
+}
+
+.ps-hint-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ps-hint-chip {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface-soft);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.15s var(--ease-silk);
+}
+
+.ps-hint-chip:hover,
+.ps-hint-chip.active {
+  border-color: var(--border-strong);
+  background: var(--champagne-card-bg);
+  color: var(--ink-primary);
+}
+
+.ps-campaign-trigger-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ps-empty-campaigns {
+  padding: 18px 14px;
+  border-radius: 14px;
+  background: var(--champagne-card-bg);
+  border: 1px dashed var(--champagne-border);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ps-empty-campaigns-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.ps-empty-campaigns-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+
+.ps-campaign-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ps-campaign-list-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ps-campaign-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface-soft);
+  transition: all 0.18s var(--ease-silk);
+}
+
+.ps-campaign-card.selected {
+  background: var(--champagne-card-bg);
+  border-color: var(--champagne-border);
+  box-shadow: var(--shadow-pill);
+}
+
+.ps-campaign-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.ps-check-box {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  border-radius: 6px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--btn-primary-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.ps-check-box.checked {
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-bg);
+}
+
+.ps-campaign-title-wrap {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.ps-campaign-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ps-campaign-title {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink-primary);
+}
+
+.ps-cat-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--sage-soft);
+  color: var(--sage);
+  font-weight: 600;
+}
+
+.ps-ratio-mini {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-secondary);
+}
+
+.ps-campaign-hook {
+  margin-top: 3px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.ps-campaign-del {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ps-campaign-del:hover {
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+}
+
+.ps-campaign-meta-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 9px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.ps-campaign-meta-grid > div {
+  display: flex;
+  gap: 6px;
+}
+
+.ps-meta-key {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.ps-shots-strip-bar {
+  display: flex;
+  align-items: center;
+}
+
+.ps-shots-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ps-shot-edit-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.ps-shot-edit-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ps-shot-idx {
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.ps-shot-inline-input {
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface-soft);
+  color: var(--ink-primary);
+  font-size: 11.5px;
+  min-width: 0;
+}
+
+.ps-shot-inline-input.title {
+  flex: 1.2;
+  font-weight: 600;
+}
+
+.ps-shot-inline-input.type {
+  flex: 0.8;
+}
+
+.ps-shot-inline-input.mood {
+  width: 100%;
+}
+
+.ps-shot-detail-input {
+  width: 100%;
+  padding: 5px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface-soft);
+  color: var(--ink-primary);
+  font-size: 11.5px;
+  line-height: 1.4;
+  resize: vertical;
+  font-family: inherit;
+}
+
+.ps-shot-rm {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ps-shot-rm:hover {
+  color: var(--ink-primary);
+  background: var(--bg-surface-soft);
+}
+
+.ps-campaign-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ps-footer-tip-row {
+  text-align: center;
+  padding: 2px 4px;
+}
+
+.ps-idea-footer-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ps-live-pill {
+  background: var(--champagne-card-bg);
+  border-color: var(--champagne-border);
+  font-weight: 600;
+}
+
+.ps-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sage);
+  display: inline-block;
+  animation: psPulse 1.2s ease-in-out infinite;
+}
+
+.ps-shot-caption-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 3px;
+  color: var(--ink-primary);
+  font-size: 13px;
+}
+
+.ps-film-skeleton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-surface-soft);
+  border: 1px dashed var(--border-strong);
+  cursor: default;
+}
+
+.ps-skel-pulse {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--ink-primary);
+  animation: psSpin 0.9s linear infinite;
+}
+
+@keyframes psPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.8); }
+}
+
+@keyframes psSpin {
+  to { transform: rotate(360deg); }
 }
 
 /* ==================== 爆款图文工坊（PostStudioView） ==================== */

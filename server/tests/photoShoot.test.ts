@@ -12,6 +12,8 @@ import {
   scanPhotoSceneTemplates,
 } from '../skills/skillRegistry.js';
 import {
+  buildMultiShotPhotoDirectorContext,
+  buildPhotoCampaignPlannerContext,
   buildPhotoShootDirectorContext,
   buildPhotoShootQaContext,
   buildPhotoShootReferenceSlots,
@@ -19,12 +21,18 @@ import {
 import {
   applyPhotoShootQaFix,
   createAndGeneratePhotoShoot,
+  deletePhotoCampaign,
   deletePhotoShoot,
+  generateAndSavePhotoCampaigns,
   getPhotoShootById,
+  listPhotoCampaigns,
   listPhotoShoots,
+  previewPhotoIdeaShots,
+  startBatchCampaignShoots,
   startPhotoShootBackgroundJob,
   updatePhotoShoot,
 } from '../ip/photoShootService.js';
+import { createIpPostFromPhotoShoot } from '../ip/ipPostService.js';
 import { createVideoClip } from '../video/videoWorkbenchService.js';
 import { createPersonaEntity, loadStore, mutateStore } from '../store.js';
 import { sanitizePhotoShootForClient } from '../index.js';
@@ -429,6 +437,330 @@ test('场景写真 6：非阻塞后台拍摄任务立即返回 generating 状态
     assert.equal(done.generationStatus, 'ready');
     assert.equal(done.candidates[0]?.imageUrl, '/media/bg-cafe.png');
     assert.deepEqual(finishedStats, { succeededCount: 1, failedCount: 0 });
+  } finally {
+    fs.rmSync(tmpStore, { force: true });
+  }
+});
+
+test('场景写真 7：Agent 运营企划与多镜裂变 Overlay 磁盘扫描、渐进式披露与哈希联动', () => {
+  const campaignOverlays = scanDiskOverlays({
+    stage: 'photo-shoot',
+    scopes: ['campaign-plan'],
+  });
+  const multishotOverlays = scanDiskOverlays({
+    stage: 'photo-shoot',
+    scopes: ['multishot'],
+  });
+  assert.ok(
+    campaignOverlays.some((o) => o.id === 'ip-photo-campaign-planner'),
+    '应动态扫描到 ip-photo-campaign-planner.md'
+  );
+  assert.ok(
+    multishotOverlays.some((o) => o.id === 'ip-photo-multishot-director'),
+    '应动态扫描到 ip-photo-multishot-director.md'
+  );
+
+  // 修改外带 multishot overlay .md 必须立即改变写真内容签名
+  const tmpOverlayDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-photo-multi-ov-'));
+  try {
+    const ovFile = path.join(tmpOverlayDir, 'ip-photo-multishot-custom.md');
+    fs.writeFileSync(
+      ovFile,
+      '---\nid: ip-photo-multishot-custom\nname: 测试多镜调优\nstage: photo-shoot\nscope: multishot\nappliesTo: ["*"]\nenabled: true\n---\n多镜规则 v1',
+      'utf8'
+    );
+    const sig1 = computePhotoShootContentSignature({
+      sceneId: 'custom',
+      platformId: 'xiaohongshu',
+      overlayDir: tmpOverlayDir,
+    });
+    fs.writeFileSync(ovFile, fs.readFileSync(ovFile, 'utf8').replace('v1', 'v2'), 'utf8');
+    const sig2 = computePhotoShootContentSignature({
+      sceneId: 'custom',
+      platformId: 'xiaohongshu',
+      overlayDir: tmpOverlayDir,
+    });
+    assert.notEqual(sig1, sig2, '修改 multishot Overlay .md 必须触发签名变化');
+  } finally {
+    fs.rmSync(tmpOverlayDir, { recursive: true, force: true });
+  }
+
+  // 渐进式披露验证：策划上下文只放目录摘要，不塞入具体场景的完整拍摄指引全文
+  const persona = createPersonaEntity({ name: '林知夏', initialImageUrl: '/media/lin.png' });
+  const campCtx = buildPhotoCampaignPlannerContext({
+    persona,
+    platformId: 'xiaohongshu',
+    directionHint: '秋季城市漫游',
+    campaignCount: 5,
+    shotsPerCampaign: 4,
+    recentShootTitles: ['咖啡馆办公 · 小红书'],
+  });
+  assert.ok(campCtx.loadedOverlays.includes('ip-photo-campaign-planner'));
+  assert.ok(campCtx.input.includes('咖啡馆办公 · 小红书'), '应传入历史已拍标题用于去重');
+  assert.equal(
+    campCtx.instructions.includes('桌面有打开的轻薄笔记本电脑'),
+    false,
+    '渐进式披露不得把经典场景正文全文硬塞进策划指令'
+  );
+
+  const slots = buildPhotoShootReferenceSlots({ persona });
+  const multiCtx = buildMultiShotPhotoDirectorContext({
+    persona,
+    ideaBrief: '去东京涩谷逛一天',
+    platformId: 'xiaohongshu',
+    aspectRatio: '3:4',
+    shotCount: 4,
+    slots,
+  });
+  assert.ok(multiCtx.loadedOverlays.includes('ip-photo-multishot-director'));
+  assert.ok(multiCtx.input.includes('去东京涩谷逛一天'));
+  assert.ok(multiCtx.input.includes('"shotCount": 4'));
+});
+
+test('场景写真 8：多镜差异化出图（每张独立提示词告别同图抽卡）+ 想法预览零泄露 + 脱敏', async () => {
+  const tmpStore = path.join(os.tmpdir(), `avator-photo-multishot-${Date.now()}.json`);
+  try {
+    const persona = createPersonaEntity({ name: '苏晚晴', initialImageUrl: '/media/su-face.png' });
+    mutateStore((s) => {
+      s.personas = [persona];
+    }, tmpStore);
+
+    // 1) 自由想法裂变预览：必须严格剥离 imagePrompt
+    const preview = await previewPhotoIdeaShots(
+      {
+        personaId: persona.id,
+        ideaBrief: '周末海边公路与咖啡露台放松',
+        shotCount: 4,
+      },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: MOCK_SETTINGS,
+        planMultiShotFn: async () => ({
+          seriesTitle: '周末海边松弛漫游',
+          directorSummary: '从清晨木栈道到日落橘子海的四镜连拍',
+          shots: [1, 2, 3, 4].map((i) => ({
+            id: `shot-${i}`,
+            shotTitle: `海边镜头 ${i}`,
+            shotType: i === 1 ? '远景环境' : i === 2 ? '中景抓拍' : i === 3 ? '全身动态' : '近景封面',
+            sceneDetail: `海边子场景 ${i} 的独特构图`,
+            poseAndMood: `自然松弛动作 ${i}`,
+            imagePrompt: `TOP_SECRET_MULTISHOT_PROMPT_${i} <Picture 1>`,
+          })),
+        }),
+      }
+    );
+    assert.equal(preview.shots.length, 4);
+    assert.equal(
+      JSON.stringify(preview).includes('TOP_SECRET_MULTISHOT_PROMPT'),
+      false,
+      '想法裂变预览严禁泄露底层 imagePrompt'
+    );
+
+    // 2) 真正 4 张差异化并发出图：每张生图请求必须收到不同 prompt
+    const capturedPrompts: string[] = [];
+    const out = await createAndGeneratePhotoShoot(
+      {
+        personaId: persona.id,
+        campaignTitle: preview.seriesTitle,
+        customPromptNote: '周末海边公路与咖啡露台放松',
+        plannedShots: preview.shots,
+        batchCount: 4,
+      },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: { ...MOCK_SETTINGS, enableVisionQa: false },
+        planMultiShotFn: async () => ({
+          seriesTitle: '周末海边松弛漫游',
+          directorSummary: '从清晨木栈道到日落橘子海的四镜连拍',
+          shots: [1, 2, 3, 4].map((i) => ({
+            id: `shot-${i}`,
+            shotTitle: `海边镜头 ${i}`,
+            shotType: `景别 ${i}`,
+            sceneDetail: `海边子场景 ${i}`,
+            poseAndMood: `动作 ${i}`,
+            imagePrompt: `UNIQUE_PROMPT_SHOT_${i} <Picture 1>`,
+          })),
+        }),
+        generateImageFn: async (args) => {
+          capturedPrompts.push(args.prompt);
+          return {
+            imageUrl: `/media/sea-${capturedPrompts.length}.png`,
+            modelLabel: 'secret-img-model',
+            aspectRatio: '3:4',
+          };
+        },
+      }
+    );
+
+    assert.equal(out.succeededCount, 4);
+    assert.equal(new Set(capturedPrompts).size, 4, '4 张写真必须使用 4 条互不相同的独立提示词');
+    assert.equal(out.shoot.candidates[0]?.shotTitle, '海边镜头 1');
+    assert.equal(out.shoot.candidates[3]?.shotTitle, '海边镜头 4');
+
+    // 脱敏校验：保留可读镜头名，严禁泄露任何 prompt / modelLabel / contentSignature
+    const safe = sanitizePhotoShootForClient(out.shoot);
+    const serialized = JSON.stringify(safe);
+    assert.equal(safe.candidates[0]?.shotTitle, '海边镜头 1');
+    assert.equal(serialized.includes('UNIQUE_PROMPT_SHOT'), false);
+    assert.equal(serialized.includes('secret-img-model'), false);
+  } finally {
+    fs.rmSync(tmpStore, { force: true });
+  }
+});
+
+test('场景写真 9：Agent 运营企划持久保存 + 多企划一键批量并发拍 + 整组写真零消耗带去图文工坊', async () => {
+  const tmpStore = path.join(os.tmpdir(), `avator-photo-campaigns-${Date.now()}.json`);
+  try {
+    const persona = createPersonaEntity({ name: '陈序', initialImageUrl: '/media/chen.png' });
+    mutateStore((s) => {
+      s.personas = [persona];
+    }, tmpStore);
+
+    // 1) 生成并保存 Agent 多场景运营企划
+    const campRes = await generateAndSavePhotoCampaigns(
+      {
+        personaId: persona.id,
+        platformId: 'xiaohongshu',
+        directionHint: '秋季城市漫游',
+        campaignCount: 3,
+        shotsPerCampaign: 2,
+      },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: MOCK_SETTINGS,
+        planCampaignsFn: async () => ({
+          batchTheme: '秋季城市光影三部曲',
+          trace: {
+            loadedOverlays: ['ip-photo-campaign-planner'],
+            readPlatformCards: ['xiaohongshu'],
+            readSceneRefs: [],
+          },
+          campaigns: [1, 2, 3].map((n) => ({
+            id: `camp-test-${n}`,
+            personaId: persona.id,
+            platformId: 'xiaohongshu',
+            platformName: '小红书',
+            title: `城市企划 ${n}`,
+            categoryLabel: '城市漫游',
+            hookReason: `适配人设的高点击场景 ${n}`,
+            sceneSetting: `不同背景场景 ${n}`,
+            outfitSuggestion: `自然穿搭 ${n}`,
+            lightingMood: `自然光影 ${n}`,
+            recommendedAspectRatio: '3:4',
+            shots: [1, 2].map((s) => ({
+              id: `c${n}-s${s}`,
+              shotTitle: `企划${n}镜头${s}`,
+              shotType: s === 1 ? '中景抓拍' : '近景封面',
+              sceneDetail: `子场景 ${n}-${s}`,
+              poseAndMood: `自然动作 ${n}-${s}`,
+            })),
+            createdAt: new Date().toISOString(),
+          })),
+        }),
+      }
+    );
+
+    assert.equal(campRes.campaigns.length, 3);
+    assert.equal(listPhotoCampaigns(persona.id, tmpStore).length, 3);
+
+    // 2) 勾选前 2 套不同场景企划一键批量拍（共 4 张，模拟第 4 张失败验证精准退费统计）
+    let imgCall = 0;
+    let batchStats: { succeededCount: number; failedCount: number } | null = null;
+    const batch = await startBatchCampaignShoots(
+      {
+        personaId: persona.id,
+        platformId: 'xiaohongshu',
+        items: campRes.campaigns.slice(0, 2).map((c) => ({
+          campaignId: c.id,
+          shotCount: 2,
+        })),
+      },
+      {
+        onFinished: (st) => {
+          batchStats = st;
+        },
+      },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: { ...MOCK_SETTINGS, enableVisionQa: false },
+        planMultiShotFn: async (p) => ({
+          seriesTitle: p.campaignTitle || '批量企划',
+          directorSummary: `${p.campaignTitle}多镜实拍`,
+          shots: (p.plannedShots || []).map((sh, idx) => ({
+            ...sh,
+            imagePrompt: `BATCH_PROMPT_${p.campaignTitle}_${idx}`,
+          })),
+        }),
+        generateImageFn: async () => {
+          imgCall += 1;
+          if (imgCall === 4) throw new Error('模拟单张超时');
+          return {
+            imageUrl: `/media/batch-${imgCall}.png`,
+            modelLabel: 'test',
+            aspectRatio: '3:4',
+          };
+        },
+      }
+    );
+
+    assert.equal(batch.shoots.length, 2);
+    assert.equal(batch.totalPlannedShots, 4);
+    await batch.completionPromise;
+    assert.deepEqual(batchStats, { succeededCount: 3, failedCount: 1 });
+
+    // 验证第一套企划已完整出 2 张，且企划卡关联了 generatedShootId
+    const firstShoot = getPhotoShootById(batch.shoots[0]!.id, tmpStore)!;
+    assert.equal(firstShoot.generationStatus, 'ready');
+    assert.equal(firstShoot.candidates.length, 2);
+    const updatedCamps = listPhotoCampaigns(persona.id, tmpStore);
+    assert.equal(
+      updatedCamps.find((c) => c.id === 'camp-test-1')?.generatedShootId,
+      firstShoot.id
+    );
+
+    // 3) 整组写真零消耗带去图文工坊配文案（直接复用真实写真图，不触发任何生图）
+    let postGenImgCalled = 0;
+    const post = await createIpPostFromPhotoShoot(
+      { shootId: firstShoot.id },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: MOCK_SETTINGS,
+        planPostFn: async (p) => ({
+          title: '秋天城市漫游松弛感分享',
+          titleOptions: ['秋天城市漫游松弛感分享'],
+          body: '今天随手拍了一组秋日街头生活照…',
+          hashtags: ['秋日穿搭', '城市漫游'],
+          spokenScript: '大家好，今天带大家看我秋天的城市漫游日常…',
+          slides: Array.from({ length: p.slideCount }, (_, idx) => ({
+            id: `psl-${idx}`,
+            index: idx,
+            role: idx === 0 ? 'cover' : 'scene',
+            visualBrief: `第 ${idx + 1} 张`,
+            generationStatus: 'idle',
+            overlayTemplate: 'xhs-bold',
+            overlayTheme: 'warm-ivory',
+            overlayPosition: 'top',
+            overlayBadge: `0${idx + 1}`,
+            overlayHeadline: `秋日瞬间 ${idx + 1}`,
+            overlaySubline: '随手拍出电影感',
+            overlayFontScale: 1,
+          })),
+        }),
+        generateImageFn: async () => {
+          postGenImgCalled += 1;
+          throw new Error('不应触发重新生图');
+        },
+      }
+    );
+    assert.equal(postGenImgCalled, 0, '整组写真带去图文工坊必须 0 生图消耗');
+    assert.equal(post.slides.length, 2);
+    assert.equal(post.slides[0]?.imageUrl, firstShoot.candidates[0]?.imageUrl);
+    assert.equal(post.slides[1]?.imageUrl, firstShoot.candidates[1]?.imageUrl);
+    assert.equal(post.slides[0]?.generationStatus, 'ready');
+
+    // 4) 删除企划
+    assert.equal(deletePhotoCampaign('camp-test-3', tmpStore), true);
+    assert.equal(listPhotoCampaigns(persona.id, tmpStore).length, 2);
   } finally {
     fs.rmSync(tmpStore, { force: true });
   }
