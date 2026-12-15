@@ -46,7 +46,7 @@ export const RealismSkillPicker: React.FC<RealismSkillPickerProps> = ({
                 type="button"
                 disabled={disabled}
                 className={`ps-mini-pill ${active ? 'active' : ''}`}
-                title={`${sk.name} · ${sk.tagline}（来源：${sk.sourceLabel}）`}
+                title={`${sk.name} · ${sk.tagline}（来源：${sk.sourceLabel}${sk.packageFormat === 'directory' ? ` · 多页渐进翻阅` : ''}${sk.degradePreset && sk.degradePreset !== 'off' ? ` · 真实微降质` : ''}）`}
                 onClick={() => onChange(sk.id)}
               >
                 {sk.shortLabel}
@@ -110,6 +110,12 @@ export const RealismSkillPicker: React.FC<RealismSkillPickerProps> = ({
             {activeSkill.recommendedFor.length > 0 && (
               <span className="realism-picker-tags">
                 适用：{activeSkill.recommendedFor.slice(0, 4).join(' / ')}
+                {activeSkill.packageFormat === 'directory' && (activeSkill.subfileCount || 0) > 0
+                  ? ` · 按需翻阅 ${activeSkill.subfileCount} 份参考页`
+                  : ''}
+                {activeSkill.degradePreset && activeSkill.degradePreset !== 'off'
+                  ? ' · 物理成像微降质'
+                  : ''}
               </span>
             )}
           </>

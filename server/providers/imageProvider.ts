@@ -3,9 +3,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import { MEDIA_DIR, YOLIOKU_MEDIA_DIR } from '../paths.js';
-import type { AspectRatio, ProviderSettings } from '../types.js';
+import type { AspectRatio, PhotoDegradePreset, ProviderSettings } from '../types.js';
 import { normalizeBaseUrl } from './llmProvider.js';
 import { ensureYoliokuImageCached } from '../yolioku/yoliokuService.js';
+import { applyRealCaptureDegrade } from '../services/photoDegrade.js';
 
 export interface GeneratedImageResult {
   imageUrl: string;
@@ -382,6 +383,10 @@ export async function generateImageWithProvider(params: {
   referenceUrls?: string[];
   cropRightFaceUrls?: Set<string>;
   inputFidelity?: 'high' | 'low';
+  realismDegrade?: {
+    preset: PhotoDegradePreset;
+    strength?: number;
+  };
   settings: ProviderSettings;
   signal?: AbortSignal;
 }): Promise<GeneratedImageResult> {
@@ -490,7 +495,13 @@ export async function generateImageWithProvider(params: {
     return extractImageBufferFromApiResponse(res.text);
   }, params.signal);
 
-  const imageUrl = await saveBufferToMedia(outBuf, 'png', 'persona');
+  let finalBuf = outBuf;
+  if (params.realismDegrade && params.realismDegrade.preset !== 'off') {
+    const degraded = await applyRealCaptureDegrade(outBuf, params.realismDegrade);
+    finalBuf = degraded.buffer;
+  }
+
+  const imageUrl = await saveBufferToMedia(finalBuf, 'png', 'persona');
   return {
     imageUrl,
     modelLabel: model,

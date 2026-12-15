@@ -6,7 +6,9 @@ tagline: 朋友举手机略俯拍 + 深景深不虚化 + 真实烟火气与动�
 sourceLabel: nestyme/awesome-prompts (photo-realism)
 sourceUrl: https://github.com/nestyme/awesome-prompts
 recommendedFor: ["小红书", "微信朋友圈", "日常探店", "街头生活", "UGC种草"]
-order: 2
+order: 11
+degradePreset: phone
+degradeStrength: 0.60
 enabled: true
 ---
 

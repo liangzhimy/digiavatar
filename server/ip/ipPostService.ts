@@ -13,6 +13,7 @@ import { getEffectiveSettings, loadStore, mutateStore } from '../store.js';
 import {
   computeIpPostContentSignature,
   getIpPlatformCardById,
+  getVisualStyleOverlayById,
   PHOTO_REALISM_NONE_ID,
   resolvePhotoRealismSkill,
 } from '../skills/skillRegistry.js';
@@ -284,6 +285,7 @@ function scheduleAsyncSlideQa(params: {
   faceLockImageUrl?: string;
   aspectRatio: AspectRatio;
   visualStyle?: PersonaEntity['profile']['visualStyle'];
+  realismSkillId?: string;
   settings: ProviderSettings;
   runQaFn: typeof runPhotoShootVisionQa;
   customStorePath?: string;
@@ -297,6 +299,7 @@ function scheduleAsyncSlideQa(params: {
         sceneName: sl.visualBrief,
         aspectRatio: params.aspectRatio,
         visualStyle: params.visualStyle,
+        realismSkillId: params.realismSkillId,
         settings: params.settings,
       });
     } catch (err) {
@@ -395,11 +398,17 @@ export async function generateIpPostSlideImages(
   const hasExplicitOverride = typeof params.realismSkillId === 'string' && params.realismSkillId.trim().length > 0;
   const requestedRealismId = hasExplicitOverride ? params.realismSkillId!.trim() : post.realismSkillId;
   const resolvedRealism = resolvePhotoRealismSkill(requestedRealismId);
+  const styleOverlay = getVisualStyleOverlayById(persona.profile.visualStyle?.presetId);
+  const isRealisticStyle = !styleOverlay || styleOverlay.category === 'realistic';
   const effectiveRealismId =
     (requestedRealismId || '').trim().toLowerCase() === PHOTO_REALISM_NONE_ID
       ? PHOTO_REALISM_NONE_ID
       : resolvedRealism?.id;
   const effectiveRealismName = resolvedRealism?.shortLabel;
+  const realismDegrade =
+    isRealisticStyle && resolvedRealism && resolvedRealism.degradePreset !== 'off'
+      ? { preset: resolvedRealism.degradePreset, strength: resolvedRealism.degradeStrength }
+      : undefined;
   const realismChanged =
     hasExplicitOverride && effectiveRealismId !== (post.realismSkillId || undefined);
 
@@ -460,6 +469,7 @@ export async function generateIpPostSlideImages(
         referenceUrls,
         cropRightFaceUrls: cropRightFaceUrls.size > 0 ? cropRightFaceUrls : undefined,
         inputFidelity: referenceUrls.length > 0 ? 'high' : undefined,
+        realismDegrade,
         settings,
       });
 
@@ -543,6 +553,7 @@ export async function generateIpPostSlideImages(
           faceLockImageUrl: getPersonaFaceLockUrl(persona),
           aspectRatio: post.aspectRatio,
           visualStyle: post.visualStyle,
+          realismSkillId: effectiveRealismId,
           settings,
           runQaFn: qaFn,
           customStorePath: deps.customStorePath,

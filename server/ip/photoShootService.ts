@@ -6,6 +6,7 @@ import type {
   PersonaEntity,
   PhotoCampaignIdea,
   PhotoCampaignShotDraft,
+  PhotoDegradePreset,
   ProviderSettings,
   VisionQaReview,
 } from '../types.js';
@@ -14,6 +15,7 @@ import {
   computePhotoShootContentSignature,
   getIpPlatformCardById,
   getPhotoSceneTemplateById,
+  getVisualStyleOverlayById,
   PHOTO_REALISM_NONE_ID,
   resolvePhotoRealismSkill,
 } from '../skills/skillRegistry.js';
@@ -285,6 +287,7 @@ function scheduleAsyncPhotoQa(params: {
   sceneName: string;
   aspectRatio: AspectRatio;
   visualStyle?: PersonaEntity['profile']['visualStyle'];
+  realismSkillId?: string;
   settings: ProviderSettings;
   runQaFn: typeof runPhotoShootVisionQa;
   customStorePath?: string;
@@ -299,6 +302,7 @@ function scheduleAsyncPhotoQa(params: {
         sceneName: cand.shotTitle ? `${params.sceneName} · ${cand.shotTitle}` : params.sceneName,
         aspectRatio: params.aspectRatio,
         visualStyle: params.visualStyle,
+        realismSkillId: params.realismSkillId,
         settings: params.settings,
       });
     } catch (err) {
@@ -368,6 +372,10 @@ interface PreparedShootContext {
   productName?: string;
   realismSkillId?: string;
   realismSkillName?: string;
+  realismDegrade?: {
+    preset: PhotoDegradePreset;
+    strength?: number;
+  };
   plannedShots: PhotoCampaignShotDraft[];
   slots: PhotoShootReferenceSlot[];
   sceneName: string;
@@ -452,11 +460,17 @@ async function prepareShootContext(
   });
 
   const resolvedRealism = resolvePhotoRealismSkill(input.realismSkillId);
+  const styleOverlay = getVisualStyleOverlayById(persona.profile.visualStyle?.presetId);
+  const isRealisticStyle = !styleOverlay || styleOverlay.category === 'realistic';
   const effectiveRealismId =
     (input.realismSkillId || '').trim().toLowerCase() === PHOTO_REALISM_NONE_ID
       ? PHOTO_REALISM_NONE_ID
       : resolvedRealism?.id;
   const effectiveRealismName = resolvedRealism?.shortLabel;
+  const realismDegrade =
+    isRealisticStyle && resolvedRealism && resolvedRealism.degradePreset !== 'off'
+      ? { preset: resolvedRealism.degradePreset, strength: resolvedRealism.degradeStrength }
+      : undefined;
 
   const sceneName =
     campaignTitle ||
@@ -485,6 +499,7 @@ async function prepareShootContext(
     productName,
     realismSkillId: effectiveRealismId,
     realismSkillName: effectiveRealismName,
+    realismDegrade,
     plannedShots: effectivePlannedShots,
     slots,
     sceneName,
@@ -596,6 +611,7 @@ async function executeShotsWithStreamingPersistence(params: {
         referenceUrls,
         cropRightFaceUrls: cropRightFaceUrls.size > 0 ? cropRightFaceUrls : undefined,
         inputFidelity: referenceUrls.length > 0 ? 'high' : undefined,
+        realismDegrade: prep.realismDegrade,
         settings,
       });
 
@@ -720,6 +736,7 @@ async function executePlannedShotsStreamingPipeline(params: {
         referenceUrls,
         cropRightFaceUrls: cropRightFaceUrls.size > 0 ? cropRightFaceUrls : undefined,
         inputFidelity: referenceUrls.length > 0 ? 'high' : undefined,
+        realismDegrade: prep.realismDegrade,
         settings,
       });
 
@@ -932,6 +949,7 @@ export async function createAndGeneratePhotoShoot(
         sceneName: prep.sceneName,
         aspectRatio: prep.aspectRatio,
         visualStyle: prep.persona.profile.visualStyle,
+        realismSkillId: prep.realismSkillId,
         settings,
         runQaFn: qaFn,
         customStorePath: deps.customStorePath,
@@ -1097,6 +1115,7 @@ export async function startPhotoShootBackgroundJob(
           sceneName: prep.sceneName,
           aspectRatio: prep.aspectRatio,
           visualStyle: prep.persona.profile.visualStyle,
+          realismSkillId: prep.realismSkillId,
           settings,
           runQaFn: qaFn,
           customStorePath: deps.customStorePath,
@@ -1341,6 +1360,7 @@ export async function startBatchCampaignShoots(
               sceneName: entry.prep.sceneName,
               aspectRatio: entry.prep.aspectRatio,
               visualStyle: entry.prep.persona.profile.visualStyle,
+              realismSkillId: entry.prep.realismSkillId,
               settings,
               runQaFn: qaFn,
               customStorePath: deps.customStorePath,
@@ -1418,10 +1438,19 @@ export async function applyPhotoShootQaFix(
     referenceUrls.push(shoot.productImageUrl);
   }
 
+  const fixRealism = resolvePhotoRealismSkill(shoot.realismSkillId);
+  const fixStyleOverlay = getVisualStyleOverlayById(shoot.visualStyle?.presetId);
+  const fixIsRealistic = !fixStyleOverlay || fixStyleOverlay.category === 'realistic';
+  const fixDegrade =
+    fixIsRealistic && fixRealism && fixRealism.degradePreset !== 'off'
+      ? { preset: fixRealism.degradePreset, strength: fixRealism.degradeStrength }
+      : undefined;
+
   const result = await genFn({
     prompt: fixNote,
     aspectRatio: shoot.aspectRatio,
     referenceUrls,
+    realismDegrade: fixDegrade,
     settings,
   });
 
@@ -1472,6 +1501,7 @@ export async function applyPhotoShootQaFix(
         sceneName: shoot.sceneName,
         aspectRatio: shoot.aspectRatio,
         visualStyle: shoot.visualStyle,
+        realismSkillId: shoot.realismSkillId,
         settings,
         runQaFn: qaFn,
         customStorePath: deps.customStorePath,

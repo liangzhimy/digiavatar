@@ -6,7 +6,9 @@ tagline: 时间切片 + 轻微主事件 + 完整连贯动作链 + 严苛参考�
 sourceLabel: liyue-aigc/female-portrait-director
 sourceUrl: https://github.com/liyue-aigc/female-portrait-director
 recommendedFor: ["公众号配图", "杂志封面", "深度故事", "氛围写真", "多镜连续叙事"]
-order: 4
+order: 13
+degradePreset: film
+degradeStrength: 0.50
 enabled: true
 ---
 

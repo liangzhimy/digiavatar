@@ -19,6 +19,7 @@ import type {
   IpPlatformCardMetadata,
   IpPlatformCardPublic,
   OverlayMetadata,
+  PhotoDegradePreset,
   PhotoRealismSkillMetadata,
   PhotoRealismSkillPublic,
   PhotoSceneCategory,
@@ -964,15 +965,47 @@ export function listPublicPhotoSceneTemplates(customDir?: string): PhotoSceneTem
   }));
 }
 
-// ==================== 去 AI 感摄影 Skill 库（server/skills/photo-realism/*.md 零白名单热插拔） ====================
+// ==================== 去 AI 感摄影 Skill 库（server/skills/photo-realism 零白名单热插拔 · 支持目录包 + 单文件 + 外带 Overlay） ====================
 
 export const PHOTO_REALISM_NONE_ID = 'none';
 
-/**
- * 动态扫描去 AI 感摄影 Skill 目录：拖入任意 .md 文件即自动生效，零文件名白名单。
- */
-export function scanPhotoRealismSkills(customDir?: string): PhotoRealismSkillMetadata[] {
-  const dir = customDir || PHOTO_REALISM_DIR;
+const VALID_DEGRADE_PRESETS = new Set<PhotoDegradePreset>([
+  'off',
+  'phone',
+  'portrait',
+  'daylight',
+  'event',
+  'film',
+]);
+
+function normalizeDegradePreset(raw: unknown): PhotoDegradePreset {
+  const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return VALID_DEGRADE_PRESETS.has(val as PhotoDegradePreset)
+    ? (val as PhotoDegradePreset)
+    : 'off';
+}
+
+function normalizeDegradeStrength(raw: unknown, preset: PhotoDegradePreset): number {
+  if (preset === 'off') return 0;
+  const num = Number(raw);
+  if (Number.isFinite(num) && num >= 0) {
+    return Math.max(0, Math.min(1.2, Number(num.toFixed(2))));
+  }
+  return 0.6;
+}
+
+interface RealismSidecarOverlay {
+  id: string;
+  name: string;
+  appliesTo: string[];
+  isSpecific: boolean;
+  filePath: string;
+  fields: Record<string, string | string[] | boolean>;
+  content: string;
+}
+
+function scanPhotoRealismOverlays(overlayDir?: string): RealismSidecarOverlay[] {
+  const dir = overlayDir || OVERLAYS_DIR;
   if (!fs.existsSync(dir)) return [];
   let entries: fs.Dirent[] = [];
   try {
@@ -981,9 +1014,9 @@ export function scanPhotoRealismSkills(customDir?: string): PhotoRealismSkillMet
     return [];
   }
 
-  const out: PhotoRealismSkillMetadata[] = [];
+  const out: RealismSidecarOverlay[] = [];
   for (const ent of entries) {
-    if (!ent.isFile() || ent.name.startsWith('.') || !ent.name.endsWith('.md')) continue;
+    if (!ent.isFile() || !ent.name.endsWith('.md') || ent.name.startsWith('.')) continue;
     const fp = path.join(dir, ent.name);
     let raw = '';
     try {
@@ -993,54 +1026,293 @@ export function scanPhotoRealismSkills(customDir?: string): PhotoRealismSkillMet
     }
     const { fields, body } = parseMarkdownFrontmatter(raw);
     if (fields.enabled === false) continue;
+    const stage = typeof fields.stage === 'string' ? fields.stage.trim() : '';
+    if (stage !== 'photo-realism') continue;
+    const scopes = Array.isArray(fields.scope)
+      ? fields.scope
+      : typeof fields.scope === 'string' && fields.scope
+        ? [fields.scope.trim()]
+        : ['generation'];
+    if (!scopes.includes('all') && !scopes.includes('generation')) continue;
 
     const id =
       typeof fields.id === 'string' && fields.id.trim()
         ? fields.id.trim()
         : ent.name.replace(/\.md$/i, '');
     const name = typeof fields.name === 'string' && fields.name.trim() ? fields.name.trim() : id;
-    const shortLabel =
-      typeof fields.shortLabel === 'string' && fields.shortLabel.trim()
-        ? fields.shortLabel.trim()
-        : name;
-    const tagline =
-      typeof fields.tagline === 'string' && fields.tagline.trim() ? fields.tagline.trim() : '';
-    const sourceLabel =
-      typeof fields.sourceLabel === 'string' && fields.sourceLabel.trim()
-        ? fields.sourceLabel.trim()
-        : '自定义去 AI 感规范';
-    const sourceUrl =
-      typeof fields.sourceUrl === 'string' && fields.sourceUrl.trim()
-        ? fields.sourceUrl.trim()
-        : undefined;
-    const recommendedFor = toStringList(fields.recommendedFor);
-    const order = Number(fields.order) || 100;
-    const isDefault = fields.isDefault === true;
+    const appliesTo = Array.isArray(fields.appliesTo)
+      ? fields.appliesTo.map((v) => v.trim()).filter(Boolean)
+      : typeof fields.appliesTo === 'string' && fields.appliesTo.trim()
+        ? [fields.appliesTo.trim()]
+        : ['*'];
+    const isSpecific = appliesTo.length > 0 && !appliesTo.includes('*');
 
     out.push({
       id,
       name,
-      shortLabel,
-      tagline,
-      sourceLabel,
-      sourceUrl,
-      recommendedFor,
-      order,
-      isDefault,
+      appliesTo,
+      isSpecific,
       filePath: fp,
-      contentHash: hashFileList([fp]),
+      fields,
       content: body,
     });
   }
 
-  return out.sort((a, b) => {
+  return out.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function pickStringField(
+  ...candidates: Array<string | string[] | boolean | undefined>
+): string | undefined {
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) return c.trim();
+  }
+  return undefined;
+}
+
+function buildPhotoRealismSkillEntry(params: {
+  id: string;
+  packageFormat: 'directory' | 'single-file';
+  filePath: string;
+  packageDir: string | null;
+  availableSubfiles: string[];
+  fields: Record<string, string | string[] | boolean>;
+  body: string;
+  allOverlays: RealismSidecarOverlay[];
+}): PhotoRealismSkillMetadata {
+  const { id, packageFormat, filePath, packageDir, availableSubfiles, fields, body, allOverlays } =
+    params;
+
+  const matchedOverlays = allOverlays.filter(
+    (ov) =>
+      ov.appliesTo.includes('*') ||
+      ov.appliesTo.includes(id) ||
+      ov.appliesTo.some((t) => t.toLowerCase() === id.toLowerCase())
+  );
+  // 通用适配层在前，专属适配层在后；元数据覆盖优先取专属外带 Overlay（保持原版 SKILL.md 只读不魔改）
+  const orderedOverlays = [
+    ...matchedOverlays.filter((o) => !o.isSpecific),
+    ...matchedOverlays.filter((o) => o.isSpecific),
+  ];
+  const specificMeta = orderedOverlays.find((o) => o.isSpecific)?.fields || {};
+
+  const name =
+    pickStringField(specificMeta.displayName, fields.displayName, fields.title, fields.name) || id;
+  const shortLabel =
+    pickStringField(specificMeta.shortLabel, fields.shortLabel, specificMeta.displayName, name) ||
+    id;
+  const tagline =
+    pickStringField(
+      specificMeta.tagline,
+      fields.tagline,
+      fields.description,
+      extractFirstDescription(fields, body)
+    ) || '';
+  const sourceLabel =
+    pickStringField(specificMeta.sourceLabel, fields.sourceLabel) ||
+    (packageFormat === 'directory' ? `开源目录包 (${id})` : '自定义去 AI 感规范');
+  const sourceUrl = pickStringField(specificMeta.sourceUrl, fields.sourceUrl);
+
+  const recommendedFor =
+    toStringList(specificMeta.recommendedFor).length > 0
+      ? toStringList(specificMeta.recommendedFor)
+      : toStringList(fields.recommendedFor);
+
+  const rawOrder =
+    specificMeta.order !== undefined
+      ? Number(specificMeta.order)
+      : fields.order !== undefined
+        ? Number(fields.order)
+        : 100;
+  const order = Number.isFinite(rawOrder) ? rawOrder : 100;
+
+  const isDefault =
+    specificMeta.isDefault === true ||
+    (specificMeta.isDefault !== false && fields.isDefault === true);
+
+  const degradePreset = normalizeDegradePreset(
+    specificMeta.degradePreset !== undefined ? specificMeta.degradePreset : fields.degradePreset
+  );
+  const degradeStrength = normalizeDegradeStrength(
+    specificMeta.degradeStrength !== undefined
+      ? specificMeta.degradeStrength
+      : fields.degradeStrength,
+    degradePreset
+  );
+
+  const filesForHash: string[] = [
+    filePath,
+    ...(packageDir ? availableSubfiles.map((sf) => path.join(packageDir, sf)) : []),
+    ...orderedOverlays.map((ov) => ov.filePath),
+  ];
+
+  const overlayContent = orderedOverlays
+    .map((ov) => `### 外带适配规范：${ov.name} (${ov.id})\n${ov.content}`)
+    .join('\n\n');
+
+  return {
+    id,
+    name,
+    shortLabel,
+    tagline,
+    sourceLabel,
+    sourceUrl,
+    recommendedFor,
+    order,
+    isDefault,
+    packageFormat,
+    subfileCount: availableSubfiles.length,
+    packageDir,
+    availableSubfiles,
+    degradePreset,
+    degradeStrength,
+    filePath,
+    contentHash: hashFileList(filesForHash),
+    content: body,
+    overlayIds: orderedOverlays.map((o) => o.id),
+    overlayContent,
+  };
+}
+
+/**
+ * 动态扫描去 AI 感摄影 Skill 目录（零文件名白名单热插拔）：
+ * - 支持拖入完整开源目录包（<dir>/SKILL.md + references/* + templates/* + examples/*）
+ * - 同时向后兼容单文件 *.md
+ * - 自动叠加匹配的 server/skills/overlays/*.md（stage: photo-realism），原版目录包只读不魔改
+ */
+export function scanPhotoRealismSkills(
+  customDir?: string,
+  overlayDir?: string
+): PhotoRealismSkillMetadata[] {
+  const dir = customDir || PHOTO_REALISM_DIR;
+  if (!fs.existsSync(dir)) return [];
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const allOverlays = scanPhotoRealismOverlays(overlayDir);
+  const byId = new Map<string, PhotoRealismSkillMetadata>();
+
+  for (const ent of entries) {
+    if (ent.name.startsWith('.')) continue;
+
+    if (ent.isDirectory()) {
+      const pkgDir = path.join(dir, ent.name);
+      const skillMdPath = path.join(pkgDir, 'SKILL.md');
+      if (!fs.existsSync(skillMdPath)) continue;
+      let raw = '';
+      try {
+        raw = fs.readFileSync(skillMdPath, 'utf8');
+      } catch {
+        continue;
+      }
+      const { fields, body } = parseMarkdownFrontmatter(raw);
+      if (fields.enabled === false) continue;
+
+      const id =
+        typeof fields.id === 'string' && fields.id.trim()
+          ? fields.id.trim()
+          : typeof fields.name === 'string' && /^[a-z0-9_-]+$/i.test(fields.name.trim())
+            ? fields.name.trim()
+            : ent.name;
+      const availableSubfiles = listPackageSubfiles(pkgDir);
+      byId.set(
+        id,
+        buildPhotoRealismSkillEntry({
+          id,
+          packageFormat: 'directory',
+          filePath: skillMdPath,
+          packageDir: pkgDir,
+          availableSubfiles,
+          fields,
+          body,
+          allOverlays,
+        })
+      );
+      continue;
+    }
+
+    if (ent.isFile() && ent.name.endsWith('.md')) {
+      const fp = path.join(dir, ent.name);
+      let raw = '';
+      try {
+        raw = fs.readFileSync(fp, 'utf8');
+      } catch {
+        continue;
+      }
+      const { fields, body } = parseMarkdownFrontmatter(raw);
+      if (fields.enabled === false) continue;
+
+      const id =
+        typeof fields.id === 'string' && fields.id.trim()
+          ? fields.id.trim()
+          : ent.name.replace(/\.md$/i, '');
+      // 同名目录包优先于旧单文件
+      if (byId.has(id)) continue;
+      byId.set(
+        id,
+        buildPhotoRealismSkillEntry({
+          id,
+          packageFormat: 'single-file',
+          filePath: fp,
+          packageDir: null,
+          availableSubfiles: [],
+          fields,
+          body,
+          allOverlays,
+        })
+      );
+    }
+  }
+
+  return Array.from(byId.values()).sort((a, b) => {
     if (a.order !== b.order) return a.order - b.order;
     return a.id.localeCompare(b.id);
   });
 }
 
-export function getDefaultPhotoRealismSkill(customDir?: string): PhotoRealismSkillMetadata | null {
-  const all = scanPhotoRealismSkills(customDir);
+export function readPhotoRealismReferenceFile(
+  skill: PhotoRealismSkillMetadata,
+  relPath: string
+): string | null {
+  if (!skill.packageDir) return null;
+  const cleanRel = (relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!cleanRel || cleanRel.includes('..')) return null;
+  const fullPath = path.join(skill.packageDir, cleanRel);
+  if (!fullPath.startsWith(skill.packageDir + path.sep)) return null;
+  if (!fs.existsSync(fullPath)) return null;
+  return fs.readFileSync(fullPath, 'utf8');
+}
+
+/**
+ * 动态发现目录包内用于视觉质检的缺陷/复核子页（零文件名白名单，按语义后缀匹配）。
+ */
+export function collectPhotoRealismQaRubrics(skill: PhotoRealismSkillMetadata): Array<{
+  relPath: string;
+  content: string;
+}> {
+  if (skill.packageFormat !== 'directory' || !skill.packageDir) return [];
+  const qaSubfiles = skill.availableSubfiles.filter((sf) =>
+    /(?:defect|failure|qa|critique|rubric)/i.test(sf)
+  );
+  const out: Array<{ relPath: string; content: string }> = [];
+  for (const sf of qaSubfiles.slice(0, 2)) {
+    const content = readPhotoRealismReferenceFile(skill, sf);
+    if (content && content.trim()) {
+      out.push({ relPath: sf, content: content.trim() });
+    }
+  }
+  return out;
+}
+
+export function getDefaultPhotoRealismSkill(
+  customDir?: string,
+  overlayDir?: string
+): PhotoRealismSkillMetadata | null {
+  const all = scanPhotoRealismSkills(customDir, overlayDir);
   if (all.length === 0) return null;
   return all.find((s) => s.isDefault) || all[0] || null;
 }
@@ -1053,21 +1325,27 @@ export function getDefaultPhotoRealismSkill(customDir?: string): PhotoRealismSki
  */
 export function resolvePhotoRealismSkill(
   realismSkillId?: string,
-  customDir?: string
+  customDir?: string,
+  overlayDir?: string
 ): PhotoRealismSkillMetadata | null {
   const clean = (realismSkillId || '').trim();
   if (clean.toLowerCase() === PHOTO_REALISM_NONE_ID) return null;
-  const all = scanPhotoRealismSkills(customDir);
+  const all = scanPhotoRealismSkills(customDir, overlayDir);
   if (all.length === 0) return null;
   if (clean) {
-    const exact = all.find((s) => s.id === clean);
+    const exact =
+      all.find((s) => s.id === clean) ||
+      all.find((s) => s.id.toLowerCase() === clean.toLowerCase());
     if (exact) return exact;
   }
   return all.find((s) => s.isDefault) || all[0] || null;
 }
 
-export function listPublicPhotoRealismSkills(customDir?: string): PhotoRealismSkillPublic[] {
-  return scanPhotoRealismSkills(customDir).map((s) => ({
+export function listPublicPhotoRealismSkills(
+  customDir?: string,
+  overlayDir?: string
+): PhotoRealismSkillPublic[] {
+  return scanPhotoRealismSkills(customDir, overlayDir).map((s) => ({
     id: s.id,
     name: s.name,
     shortLabel: s.shortLabel,
@@ -1077,6 +1355,10 @@ export function listPublicPhotoRealismSkills(customDir?: string): PhotoRealismSk
     recommendedFor: s.recommendedFor,
     order: s.order,
     isDefault: s.isDefault,
+    packageFormat: s.packageFormat,
+    subfileCount: s.subfileCount,
+    degradePreset: s.degradePreset,
+    degradeStrength: s.degradeStrength,
   }));
 }
 
@@ -1114,7 +1396,11 @@ export function computePhotoShootContentSignature(opts: {
     h.update(`style:${style.id}:${style.contentHash}\n`);
   }
 
-  const realism = resolvePhotoRealismSkill(opts.realismSkillId, opts.realismSkillDir);
+  const realism = resolvePhotoRealismSkill(
+    opts.realismSkillId,
+    opts.realismSkillDir,
+    opts.overlayDir
+  );
   if (realism) {
     h.update(`realism:${realism.id}:${realism.contentHash}\n`);
   } else {
@@ -1156,7 +1442,11 @@ export function computeIpPostContentSignature(opts: {
     h.update(`style:${style.id}:${style.contentHash}\n`);
   }
 
-  const realism = resolvePhotoRealismSkill(opts.realismSkillId, opts.realismSkillDir);
+  const realism = resolvePhotoRealismSkill(
+    opts.realismSkillId,
+    opts.realismSkillDir,
+    opts.overlayDir
+  );
   if (realism) {
     h.update(`realism:${realism.id}:${realism.contentHash}\n`);
   } else {
