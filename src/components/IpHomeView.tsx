@@ -71,7 +71,7 @@ export const IP_WORKSHOP_ENTRIES: IpWorkshopEntry[] = [
     mode: 'asset-hub',
     title: 'IP 素材库',
     sub: '写真、图文、视频统一归档，按平台打包导出',
-    status: 'soon',
+    status: 'ready',
     icon: <IconOutfit size={15} />,
   },
 ];

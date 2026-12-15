@@ -483,6 +483,42 @@ export interface StagePrefillHandoff {
   nonce: number;
 }
 
+export type IpAssetKind = 'anchor' | 'photo' | 'post' | 'video';
+
+export interface IpAssetHubItem {
+  id: string;
+  kind: IpAssetKind;
+  sourceId: string;
+  subSource?: 'video_clip' | 'stage_clip' | 'stage_export';
+  personaId: string;
+  title: string;
+  subtitle?: string;
+  platformId?: string;
+  platformName?: string;
+  aspectRatio?: AspectRatio;
+  previewUrl?: string;
+  mediaUrls: string[];
+  videoUrl?: string;
+  itemCount: number;
+  starred: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IpAssetHubResponse {
+  personaId: string;
+  personaName: string;
+  counts: {
+    total: number;
+    anchor: number;
+    photo: number;
+    post: number;
+    video: number;
+    starred: number;
+  };
+  items: IpAssetHubItem[];
+}
+
 export interface PersonaProfile {
   archetype: string;
   gender: PersonaGender;

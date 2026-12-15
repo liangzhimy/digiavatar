@@ -48,6 +48,10 @@ import {
   updateIpPost,
 } from './ip/ipPostService.js';
 import {
+  buildIpAssetHub,
+  formatPostPublishCopyText,
+} from './ip/assetHubService.js';
+import {
   chatAndPlanRefine,
   generateVariantDirectly,
 } from './refine/refineService.js';
@@ -116,6 +120,7 @@ import type {
   AvatarStageEntity,
   CharacterRefinePart,
   CharacterStandardId,
+  IpAssetKind,
   IpPhotoShootEntity,
   IpPostEntity,
   PersonaEntity,
@@ -772,6 +777,36 @@ app.delete('/api/ip-posts/:id', (req, res) => {
     return;
   }
   res.json({ ok: true });
+});
+
+// ==================== IP 统一素材库与发布包文案 API ====================
+app.get('/api/personas/:id/asset-hub', (req, res) => {
+  const rawKind = typeof req.query.kind === 'string' ? req.query.kind : 'all';
+  const kind: IpAssetKind | 'all' =
+    rawKind === 'anchor' || rawKind === 'photo' || rawKind === 'post' || rawKind === 'video'
+      ? rawKind
+      : 'all';
+  const platformId = typeof req.query.platformId === 'string' ? req.query.platformId : undefined;
+  const starredOnly = req.query.starred === '1' || req.query.starred === 'true';
+  const query = typeof req.query.q === 'string' ? req.query.q : undefined;
+
+  const hub = buildIpAssetHub(req.params.id, { kind, platformId, starredOnly, query });
+  if (!hub) {
+    res.status(404).json({ error: '个人 IP 不存在' });
+    return;
+  }
+  res.json(hub);
+});
+
+app.get('/api/ip-posts/:id/copy.txt', (req, res) => {
+  const post = getIpPostById(req.params.id);
+  if (!post) {
+    res.status(404).json({ error: '图文笔记不存在' });
+    return;
+  }
+  const text = formatPostPublishCopyText(post);
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.send(text);
 });
 
 // ==================== 人物 CRUD ====================

@@ -10,6 +10,8 @@ import type {
   CandidateImage,
   CharacterRefinePart,
   CharacterStandardId,
+  IpAssetHubResponse,
+  IpAssetKind,
   IpPhotoShootEntity,
   IpPlatformCardPublic,
   IpPostEntity,
@@ -207,6 +209,22 @@ export const api = {
     requestJson<{ ok: boolean }>(`/api/ip-posts/${encodeURIComponent(postId)}`, {
       method: 'DELETE',
     }),
+
+  // ==================== IP 统一素材库 API ====================
+  getPersonaAssetHub: (
+    personaId: string,
+    params?: { kind?: IpAssetKind | 'all'; platformId?: string; starred?: boolean; q?: string }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.kind && params.kind !== 'all') qs.set('kind', params.kind);
+    if (params?.platformId && params.platformId !== 'all') qs.set('platformId', params.platformId);
+    if (params?.starred) qs.set('starred', '1');
+    if (params?.q?.trim()) qs.set('q', params.q.trim());
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson<IpAssetHubResponse>(
+      `/api/personas/${encodeURIComponent(personaId)}/asset-hub${suffix}`
+    );
+  },
 
   suggestIpStrategy: (
     personaId: string,

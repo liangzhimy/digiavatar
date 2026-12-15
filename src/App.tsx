@@ -27,11 +27,11 @@ import { VideoWorkbenchView } from './components/VideoWorkbenchView.js';
 import {
   IP_WORKSHOP_ENTRIES,
   IpHomeView,
-  IpWorkshopPlaceholder,
   type IpWorkspaceMode,
 } from './components/IpHomeView.js';
 import { PhotoShootView } from './components/PhotoShootView.js';
 import { PostStudioView } from './components/PostStudioView.js';
+import { AssetHubView } from './components/AssetHubView.js';
 import { useI18n } from './i18n/index.js';
 import {
   IconAlert,
@@ -1233,10 +1233,21 @@ const StudioWorkspace: React.FC = () => {
             onNotify={notify}
           />
         ) : workspaceMode === 'asset-hub' ? (
-          <IpWorkshopPlaceholder
-            mode={workspaceMode}
-            personaName={activePersona?.name}
-            onBack={() => handleNavigateWorkspace('ip-home')}
+          <AssetHubView
+            persona={activePersona}
+            platforms={ipPlatforms}
+            shoots={photoShoots}
+            posts={ipPosts}
+            refreshKey={`${photoShoots.length}-${ipPosts.length}-${videoClips.length}-${avatarStages.length}-${activePersona?.updatedAt || ''}`}
+            theme={theme}
+            onToggleTheme={() =>
+              setTheme((th) => (th === 'atelier-light' ? 'darkroom' : 'atelier-light'))
+            }
+            onNavigate={handleNavigateWorkspace}
+            onShootUpserted={upsertPhotoShoot}
+            onPostUpserted={upsertIpPost}
+            onCreateIp={() => setCreateOpen(true)}
+            onNotify={notify}
           />
         ) : workspaceMode === 'avatar-stage' ? (
           <AvatarStageView

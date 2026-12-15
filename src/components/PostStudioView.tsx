@@ -16,6 +16,11 @@ import {
   renderPostSlideToCanvas,
 } from '../utils/postCanvasRenderer.js';
 import {
+  buildPostPublishPackZip,
+  sanitizeArchiveFilename,
+  triggerBlobDownload,
+} from '../utils/zipPackBuilder.js';
+import {
   IconAlert,
   IconCheck,
   IconDownload,
@@ -317,15 +322,17 @@ export const PostStudioView: React.FC<PostStudioViewProps> = ({
 
   const handleExportAllSlides = async () => {
     if (!draft) return;
-    for (const sl of draft.slides) {
-      await exportPostSlidePng(sl, {
-        aspectRatio: draft.aspectRatio,
-        personaName: draft.personaName,
-        slideTotal: draft.slides.length,
-        filename: `${draft.personaName}-${draft.platformId}-p${sl.index + 1}.png`,
-      });
+    setBusyLabel('正在打包完整发布包 (.zip)…');
+    try {
+      const zipBlob = await buildPostPublishPackZip(draft);
+      const fname = `${sanitizeArchiveFilename(`${draft.personaName}-${draft.platformName}-${draft.title}`)}.zip`;
+      triggerBlobDownload(zipBlob, fname);
+      onNotify(`已打包下载发布包（含文案 + ${draft.slides.length} 张 1080P PNG）`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '打包发布包失败');
+    } finally {
+      setBusyLabel(null);
     }
-    onNotify(`已逐页导出全部 ${draft.slides.length} 张高清 PNG`);
   };
 
   const handleDeletePost = async () => {
@@ -715,15 +722,14 @@ export const PostStudioView: React.FC<PostStudioViewProps> = ({
                     >
                       <IconDownload size={13} /> 导出本页 PNG
                     </button>
-                    {draft.slides.length > 1 && (
-                      <button
-                        type="button"
-                        className="btn-flat"
-                        onClick={() => void handleExportAllSlides()}
-                      >
-                        导出全部 ({draft.slides.length})
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      className="btn-flat"
+                      disabled={Boolean(busyLabel)}
+                      onClick={() => void handleExportAllSlides()}
+                    >
+                      <IconDownload size={13} /> 打包发布包 (.zip)
+                    </button>
                   </div>
 
                   {photoPickerOpen && reusablePhotos.length > 0 && (
