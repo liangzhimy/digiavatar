@@ -18,6 +18,7 @@ import {
 import {
   getVisualStyleOverlayById,
   listPublicIpPlatformCards,
+  listPublicPhotoSceneTemplates,
   listPublicStageActionTemplates,
   listPublicVisualStylePresets,
 } from './skills/skillRegistry.js';
@@ -28,6 +29,15 @@ import {
   resolvePersonaIpStrategy,
   validateIpStrategyCompliance,
 } from './ip/ipStrategy.js';
+import {
+  applyPhotoShootQaFix,
+  createAndGeneratePhotoShoot,
+  deletePhotoShoot,
+  deletePhotoShootCandidate,
+  getPhotoShootById,
+  listPhotoShoots,
+  updatePhotoShoot,
+} from './ip/photoShootService.js';
 import {
   chatAndPlanRefine,
   generateVariantDirectly,
@@ -92,10 +102,12 @@ import { registerAvatarStageLiveRoutes } from './video/stageLiveHub.js';
 import { registerAvatarStageProductionRoutes } from './video/stageBatchQueue.js';
 import { buildDeterministicUgcMeta } from './billing/ugcAttribution.js';
 import type {
+  AspectRatio,
   AvatarStageClipKind,
   AvatarStageEntity,
   CharacterRefinePart,
   CharacterStandardId,
+  IpPhotoShootEntity,
   PersonaEntity,
   PersonaProfile,
   PersonaVariant,
@@ -265,6 +277,44 @@ function sanitizeVisionQaForClient(qa?: VisionQaReview) {
 }
 
 /**
+ * 面向前端用户的场景写真严格脱敏投影：
+ * 彻底剥离摄影导演提示词（directorPrompt）、内容哈希签名、模型名与审图细则路径。
+ */
+export function sanitizePhotoShootForClient(shoot: IpPhotoShootEntity) {
+  return {
+    id: shoot.id,
+    personaId: shoot.personaId,
+    personaName: shoot.personaName,
+    title: shoot.title,
+    sceneId: shoot.sceneId,
+    sceneName: shoot.sceneName,
+    platformId: shoot.platformId,
+    platformName: shoot.platformName,
+    aspectRatio: shoot.aspectRatio,
+    outfitVariantId: shoot.outfitVariantId,
+    outfitNote: shoot.outfitNote,
+    customPromptNote: shoot.customPromptNote,
+    productImageUrl: shoot.productImageUrl,
+    productName: shoot.productName,
+    visualStyle: shoot.visualStyle,
+    directorSummary: shoot.directorSummary,
+    selectedCandidateId: shoot.selectedCandidateId,
+    starred: shoot.starred,
+    generationStatus: shoot.generationStatus,
+    generationError: shoot.generationError,
+    createdAt: shoot.createdAt,
+    updatedAt: shoot.updatedAt,
+    candidates: shoot.candidates.map((c) => ({
+      id: c.id,
+      imageUrl: c.imageUrl,
+      aspectRatio: c.aspectRatio,
+      createdAt: c.createdAt,
+      qaReview: sanitizeVisionQaForClient(c.qaReview),
+    })),
+  };
+}
+
+/**
  * 面向前端用户的数字主播台严格脱敏投影：
  * 彻底剥离内部工程提示词（enginePrompt）、Skill ID、内容哈希、底层视频引擎与模型名称。
  */
@@ -409,6 +459,159 @@ app.get('/api/ip-platforms', (_req, res) => {
   res.json({
     platforms: listPublicIpPlatformCards(),
   });
+});
+
+// ==================== 场景写真工坊 API（热插拔场景模板 + 并发出图 + 异步 QA 黄牌） ====================
+app.get('/api/photo-scenes', (_req, res) => {
+  res.json({
+    scenes: listPublicPhotoSceneTemplates(),
+  });
+});
+
+app.get('/api/photo-shoots', (req, res) => {
+  const personaId = typeof req.query.personaId === 'string' ? req.query.personaId : undefined;
+  const shoots = listPhotoShoots(personaId).map(sanitizePhotoShootForClient);
+  res.json({ shoots });
+});
+
+app.get('/api/photo-shoots/:id', (req, res) => {
+  const shoot = getPhotoShootById(req.params.id);
+  if (!shoot) {
+    res.status(404).json({ error: '场景写真记录不存在' });
+    return;
+  }
+  res.json({ shoot: sanitizePhotoShootForClient(shoot) });
+});
+
+app.post('/api/photo-shoots', async (req, res) => {
+  const user = getRequestUser(req);
+  const body = req.body || {};
+  const rawBatch = Number(body.batchCount || 1);
+  const batchCount: 1 | 2 | 4 = rawBatch === 4 ? 4 : rawBatch === 2 ? 2 : 1;
+
+  const charge = billingService.consumeCredit(user.id, batchCount, '场景写真拍摄');
+  if (!charge.ok) {
+    res.status(402).json({
+      error: '当前生图次数已用完，请使用兑换码充值或开通首月 1 折包月会员',
+      code: 'QUOTA_EXCEEDED',
+    });
+    return;
+  }
+
+  try {
+    const result = await createAndGeneratePhotoShoot({
+      personaId: String(body.personaId || '').trim(),
+      sceneId: typeof body.sceneId === 'string' ? body.sceneId : undefined,
+      platformId: typeof body.platformId === 'string' ? body.platformId : undefined,
+      aspectRatio: typeof body.aspectRatio === 'string' ? (body.aspectRatio as AspectRatio) : undefined,
+      outfitVariantId: typeof body.outfitVariantId === 'string' ? body.outfitVariantId : undefined,
+      outfitNote: typeof body.outfitNote === 'string' ? body.outfitNote : undefined,
+      customPromptNote: typeof body.customPromptNote === 'string' ? body.customPromptNote : undefined,
+      productImageUrl: typeof body.productImageUrl === 'string' ? body.productImageUrl : undefined,
+      productName: typeof body.productName === 'string' ? body.productName : undefined,
+      batchCount,
+    });
+
+    if (result.failedCount > 0) {
+      billingService.refundCredit(
+        user.id,
+        result.failedCount,
+        `场景写真部分出图失败退回 ${result.failedCount} 次`
+      );
+    }
+
+    // 后台异步 QA（不阻塞首屏出图返回）
+    void result.qaPromise;
+
+    res.status(201).json({
+      shoot: sanitizePhotoShootForClient(result.shoot),
+      executedCandidates: result.executedCandidates.map((c) => ({
+        id: c.id,
+        imageUrl: c.imageUrl,
+        aspectRatio: c.aspectRatio,
+        createdAt: c.createdAt,
+        qaReview: sanitizeVisionQaForClient(c.qaReview),
+      })),
+      user: sanitizeUserForClient(billingService.getOrDefaultUser(user.id)),
+    });
+  } catch (err) {
+    billingService.refundCredit(user.id, batchCount, '场景写真拍摄失败自动退回');
+    res.status(500).json({
+      error: err instanceof Error ? err.message : '场景写真拍摄失败',
+      user: sanitizeUserForClient(billingService.getOrDefaultUser(user.id)),
+    });
+  }
+});
+
+app.post('/api/photo-shoots/:id/candidates/:candId/qa-fix', async (req, res) => {
+  const user = getRequestUser(req);
+  const charge = billingService.consumeCredit(user.id, 1, '场景写真质检一键重修');
+  if (!charge.ok) {
+    res.status(402).json({
+      error: '当前生图次数已用完，请使用兑换码充值或开通首月 1 折包月会员',
+      code: 'QUOTA_EXCEEDED',
+    });
+    return;
+  }
+  try {
+    const result = await applyPhotoShootQaFix({
+      shootId: req.params.id,
+      candidateId: req.params.candId,
+      extraInstruction:
+        typeof req.body?.extraInstruction === 'string' ? req.body.extraInstruction : undefined,
+    });
+    void result.qaPromise;
+    res.json({
+      shoot: sanitizePhotoShootForClient(result.shoot),
+      fixedCandidate: {
+        id: result.fixedCandidate.id,
+        imageUrl: result.fixedCandidate.imageUrl,
+        aspectRatio: result.fixedCandidate.aspectRatio,
+        createdAt: result.fixedCandidate.createdAt,
+        qaReview: sanitizeVisionQaForClient(result.fixedCandidate.qaReview),
+      },
+      user: sanitizeUserForClient(billingService.getOrDefaultUser(user.id)),
+    });
+  } catch (err) {
+    billingService.refundCredit(user.id, 1, '场景写真质检重修失败自动退回');
+    res.status(500).json({
+      error: err instanceof Error ? err.message : '质检重修失败',
+      user: sanitizeUserForClient(billingService.getOrDefaultUser(user.id)),
+    });
+  }
+});
+
+app.patch('/api/photo-shoots/:id', (req, res) => {
+  const body = req.body || {};
+  const updated = updatePhotoShoot(req.params.id, {
+    selectedCandidateId:
+      typeof body.selectedCandidateId === 'string' ? body.selectedCandidateId : undefined,
+    starred: typeof body.starred === 'boolean' ? body.starred : undefined,
+    title: typeof body.title === 'string' ? body.title : undefined,
+  });
+  if (!updated) {
+    res.status(404).json({ error: '场景写真记录不存在' });
+    return;
+  }
+  res.json({ shoot: sanitizePhotoShootForClient(updated) });
+});
+
+app.delete('/api/photo-shoots/:id', (req, res) => {
+  const ok = deletePhotoShoot(req.params.id);
+  if (!ok) {
+    res.status(404).json({ error: '场景写真记录不存在' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+app.delete('/api/photo-shoots/:id/candidates/:candId', (req, res) => {
+  const updated = deletePhotoShootCandidate(req.params.id, req.params.candId);
+  if (!updated) {
+    res.status(404).json({ error: '场景写真记录不存在' });
+    return;
+  }
+  res.json({ shoot: sanitizePhotoShootForClient(updated) });
 });
 
 // ==================== 人物 CRUD ====================
@@ -1102,6 +1305,27 @@ app.post('/api/video/clips', (req, res) => {
       : typeof body.personaId === 'string' && body.personaId.trim()
         ? [body.personaId.trim()]
         : [];
+    const rawExtraSlots: unknown[] = Array.isArray(body.extraSlots) ? body.extraSlots : [];
+    const safeExtraSlots: VideoReferenceSlot[] = rawExtraSlots
+      .filter(
+        (s: unknown): s is VideoReferenceSlot =>
+          Boolean(
+            s &&
+              typeof s === 'object' &&
+              typeof (s as VideoReferenceSlot).imageUrl === 'string' &&
+              (s as VideoReferenceSlot).imageUrl.startsWith('/media/')
+          )
+      )
+      .slice(0, 4)
+      .map((s) => ({
+        id: s.id || `slot-${crypto.randomUUID().slice(0, 8)}`,
+        name: String(s.name || '场景参考图').slice(0, 60),
+        imageUrl: s.imageUrl,
+        source: s.source || 'upload',
+        personaId: s.personaId,
+        personaName: s.personaName,
+        roleHint: String(s.roleHint || '首帧场景与人物动作参考').slice(0, 80),
+      }));
     const clip = createVideoClip({
       title: typeof body.title === 'string' ? body.title : undefined,
       synopsis: typeof body.synopsis === 'string' ? body.synopsis : undefined,
@@ -1110,6 +1334,7 @@ app.post('/api/video/clips', (req, res) => {
       durationSec: typeof body.durationSec === 'number' ? body.durationSec : 5,
       resolution,
       visualStyle: body.visualStyle,
+      extraSlots: safeExtraSlots.length > 0 ? safeExtraSlots : undefined,
     });
     res.status(201).json({
       clip: sanitizeVideoClipForClient(clip),

@@ -43,7 +43,7 @@ export const IP_WORKSHOP_ENTRIES: IpWorkshopEntry[] = [
     mode: 'photo-shoot',
     title: '场景写真',
     sub: '咖啡馆、街拍、职场、探店…同一张脸的多场景生活照',
-    status: 'soon',
+    status: 'ready',
     icon: <IconImagePlus size={15} />,
   },
   {

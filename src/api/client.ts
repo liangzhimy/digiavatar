@@ -3,17 +3,20 @@ import type {
   AccountProfile,
   AdminOverviewResponse,
   AdminRedemptionCode,
+  AspectRatio,
   AvatarStageClipKind,
   AvatarStageEntity,
   AvatarStageExportItem,
   CandidateImage,
   CharacterRefinePart,
   CharacterStandardId,
+  IpPhotoShootEntity,
   IpPlatformCardPublic,
   IpStrategy,
   PersonaEntity,
   PersonaProfile,
   PersonaVisualStyle,
+  PhotoSceneTemplatePublic,
   PromoConfig,
   RefineReferenceAttachment,
   StageActionTemplatePublic,
@@ -75,6 +78,80 @@ export const api = {
   listIpPlatforms: () =>
     requestJson<{ platforms: IpPlatformCardPublic[] }>('/api/ip-platforms'),
 
+  // ==================== 场景写真工坊 API ====================
+  listPhotoScenes: () =>
+    requestJson<{ scenes: PhotoSceneTemplatePublic[] }>('/api/photo-scenes'),
+
+  listPhotoShoots: (personaId?: string) =>
+    requestJson<{ shoots: IpPhotoShootEntity[] }>(
+      personaId
+        ? `/api/photo-shoots?personaId=${encodeURIComponent(personaId)}`
+        : '/api/photo-shoots'
+    ),
+
+  getPhotoShoot: (shootId: string) =>
+    requestJson<{ shoot: IpPhotoShootEntity }>(
+      `/api/photo-shoots/${encodeURIComponent(shootId)}`
+    ),
+
+  createPhotoShoot: (payload: {
+    personaId: string;
+    sceneId?: string;
+    platformId?: string;
+    aspectRatio?: AspectRatio;
+    outfitVariantId?: string;
+    outfitNote?: string;
+    customPromptNote?: string;
+    productImageUrl?: string;
+    productName?: string;
+    batchCount?: 1 | 2 | 4;
+  }) =>
+    requestJson<{
+      shoot: IpPhotoShootEntity;
+      executedCandidates: CandidateImage[];
+      user?: AccountProfile;
+    }>('/api/photo-shoots', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  applyPhotoShootQaFix: (
+    shootId: string,
+    candidateId: string,
+    extraInstruction?: string
+  ) =>
+    requestJson<{
+      shoot: IpPhotoShootEntity;
+      fixedCandidate: CandidateImage;
+      user?: AccountProfile;
+    }>(
+      `/api/photo-shoots/${encodeURIComponent(shootId)}/candidates/${encodeURIComponent(candidateId)}/qa-fix`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ extraInstruction }),
+      }
+    ),
+
+  updatePhotoShoot: (
+    shootId: string,
+    patch: { selectedCandidateId?: string; starred?: boolean; title?: string }
+  ) =>
+    requestJson<{ shoot: IpPhotoShootEntity }>(
+      `/api/photo-shoots/${encodeURIComponent(shootId)}`,
+      { method: 'PATCH', body: JSON.stringify(patch) }
+    ),
+
+  deletePhotoShoot: (shootId: string) =>
+    requestJson<{ ok: boolean }>(`/api/photo-shoots/${encodeURIComponent(shootId)}`, {
+      method: 'DELETE',
+    }),
+
+  deletePhotoShootCandidate: (shootId: string, candidateId: string) =>
+    requestJson<{ shoot: IpPhotoShootEntity }>(
+      `/api/photo-shoots/${encodeURIComponent(shootId)}/candidates/${encodeURIComponent(candidateId)}`,
+      { method: 'DELETE' }
+    ),
+
   suggestIpStrategy: (
     personaId: string,
     payload: { platformIds?: string[]; hint?: string; draftStrategy?: Partial<IpStrategy> }
@@ -103,6 +180,7 @@ export const api = {
     durationSec?: number;
     resolution?: VideoResolution;
     visualStyle?: PersonaVisualStyle;
+    extraSlots?: VideoReferenceSlot[];
   }) =>
     requestJson<{ clip: VideoClipEntity; creditCosts: VideoCreditCosts }>(
       '/api/video/clips',

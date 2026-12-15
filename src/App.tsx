@@ -5,9 +5,11 @@ import type {
   AccountProfile,
   AvatarStageEntity,
   CandidateImage,
+  IpPhotoShootEntity,
   IpPlatformCardPublic,
   PersonaEntity,
   PersonaVariant,
+  PhotoSceneTemplatePublic,
   RefineReferenceAttachment,
   VaultCatalogItem,
   VideoClipEntity,
@@ -26,6 +28,7 @@ import {
   IpWorkshopPlaceholder,
   type IpWorkspaceMode,
 } from './components/IpHomeView.js';
+import { PhotoShootView } from './components/PhotoShootView.js';
 import { useI18n } from './i18n/index.js';
 import {
   IconAlert,
@@ -156,6 +159,8 @@ const StudioWorkspace: React.FC = () => {
   const [personas, setPersonas] = useState<PersonaEntity[]>([]);
   const [workspaceMode, setWorkspaceMode] = useState<IpWorkspaceMode>('ip-home');
   const [ipPlatforms, setIpPlatforms] = useState<IpPlatformCardPublic[]>([]);
+  const [photoScenes, setPhotoScenes] = useState<PhotoSceneTemplatePublic[]>([]);
+  const [photoShoots, setPhotoShoots] = useState<IpPhotoShootEntity[]>([]);
   const [videoClips, setVideoClips] = useState<VideoClipEntity[]>([]);
   const [activeVideoClipId, setActiveVideoClipId] = useState<string>('');
   const [avatarStages, setAvatarStages] = useState<AvatarStageEntity[]>([]);
@@ -229,17 +234,22 @@ const StudioWorkspace: React.FC = () => {
   }, []);
 
   const loadAll = useCallback(async () => {
-    const [pRes, vRes, accRes, styleRes, clipRes, stageRes, platformRes] = await Promise.all([
-      api.listPersonas(),
-      api.getVaultCatalog({ limit: 1 }),
-      api.getAccountMe().catch(() => null),
-      api.listVisualStyles().catch(() => ({ styles: [] })),
-      api.listVideoClips().catch(() => null),
-      api.listAvatarStages().catch(() => null),
-      api.listIpPlatforms().catch(() => ({ platforms: [] })),
-    ]);
+    const [pRes, vRes, accRes, styleRes, clipRes, stageRes, platformRes, sceneRes, shootRes] =
+      await Promise.all([
+        api.listPersonas(),
+        api.getVaultCatalog({ limit: 1 }),
+        api.getAccountMe().catch(() => null),
+        api.listVisualStyles().catch(() => ({ styles: [] })),
+        api.listVideoClips().catch(() => null),
+        api.listAvatarStages().catch(() => null),
+        api.listIpPlatforms().catch(() => ({ platforms: [] })),
+        api.listPhotoScenes().catch(() => ({ scenes: [] })),
+        api.listPhotoShoots().catch(() => ({ shoots: [] })),
+      ]);
     setPersonas(pRes.personas);
     setIpPlatforms(platformRes.platforms);
+    setPhotoScenes(sceneRes.scenes);
+    setPhotoShoots(shootRes.shoots);
     setVaultCount(vRes.totalLibraryCount || vRes.counts.all);
     if (accRes) setAccountData(accRes);
     if (styleRes?.styles) setVisualStyles(styleRes.styles);
@@ -303,6 +313,54 @@ const StudioWorkspace: React.FC = () => {
       return next;
     });
   }, []);
+
+  const upsertPhotoShoot = useCallback((updated: IpPhotoShootEntity) => {
+    setPhotoShoots((prev) => {
+      const idx = prev.findIndex((s) => s.id === updated.id);
+      if (idx === -1) return [updated, ...prev];
+      const next = prev.slice();
+      next[idx] = updated;
+      return next;
+    });
+  }, []);
+
+  const removePhotoShoot = useCallback((shootId: string) => {
+    setPhotoShoots((prev) => prev.filter((s) => s.id !== shootId));
+  }, []);
+
+  const handleSendPhotoToVideo = useCallback(
+    async (shoot: IpPhotoShootEntity, candidate: CandidateImage) => {
+      setDrawerMode(null);
+      try {
+        const res = await api.createVideoClip({
+          title: `${shoot.personaName} · ${shoot.sceneName}动态`,
+          synopsis: shoot.directorSummary || `${shoot.sceneName}自然动态镜头，延续原图光影与人物神态`,
+          personaIds: [shoot.personaId],
+          aspectRatio: candidate.aspectRatio,
+          durationSec: 5,
+          resolution: '480p',
+          visualStyle: shoot.visualStyle,
+          extraSlots: [
+            {
+              id: `slot-shoot-${candidate.id}`,
+              name: `${shoot.sceneName}写真（首帧场景参考）`,
+              imageUrl: candidate.imageUrl,
+              source: 'upload',
+              personaId: shoot.personaId,
+              personaName: shoot.personaName,
+              roleHint: '首帧场景构图、光影与人物姿态延续',
+            },
+          ],
+        });
+        upsertVideoClip(res.clip, true);
+        setWorkspaceMode('video');
+        notify(`已将「${shoot.title}」写真带入视频工作台，可直接策划并生成动态视频`);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : '带入视频工作台失败');
+      }
+    },
+    [upsertVideoClip, notify]
+  );
 
   const handleOpenVideoFromPersona = useCallback(
     async (persona: PersonaEntity | null) => {
@@ -921,11 +979,15 @@ const StudioWorkspace: React.FC = () => {
                   ? avatarStages.some((st) => st.clips.some((c) => c.generationStatus === 'generating'))
                   : false;
             const count =
-              entry.mode === 'video'
-                ? videoClips.length
-                : entry.mode === 'avatar-stage'
-                  ? avatarStages.length
-                  : null;
+              entry.mode === 'photo-shoot'
+                ? activePersona
+                  ? photoShoots.filter((s) => s.personaId === activePersona.id).length
+                  : photoShoots.length
+                : entry.mode === 'video'
+                  ? videoClips.length
+                  : entry.mode === 'avatar-stage'
+                    ? avatarStages.length
+                    : null;
             return (
               <button
                 key={entry.mode}
@@ -1093,8 +1155,26 @@ const StudioWorkspace: React.FC = () => {
             onCreateIp={() => setCreateOpen(true)}
             onNotify={notify}
           />
-        ) : workspaceMode === 'photo-shoot' ||
-          workspaceMode === 'post-studio' ||
+        ) : workspaceMode === 'photo-shoot' ? (
+          <PhotoShootView
+            persona={activePersona}
+            platforms={ipPlatforms}
+            scenes={photoScenes}
+            shoots={photoShoots}
+            theme={theme}
+            onToggleTheme={() =>
+              setTheme((th) => (th === 'atelier-light' ? 'darkroom' : 'atelier-light'))
+            }
+            onShootUpserted={upsertPhotoShoot}
+            onShootDeleted={removePhotoShoot}
+            onAccountUpdated={updateAccountUser}
+            onOpenMemberCenter={() => setMemberOpen(true)}
+            onGoToFaceLock={() => handleNavigateWorkspace('persona')}
+            onCreateIp={() => setCreateOpen(true)}
+            onSendToVideo={handleSendPhotoToVideo}
+            onNotify={notify}
+          />
+        ) : workspaceMode === 'post-studio' ||
           workspaceMode === 'asset-hub' ? (
           <IpWorkshopPlaceholder
             mode={workspaceMode}

@@ -110,6 +110,66 @@ export interface IpPlatformCardPublic {
   contentForms: IpContentForm[];
 }
 
+export type PhotoSceneCategory = 'lifestyle' | 'fashion' | 'workplace' | 'commerce' | 'outdoor';
+
+/** 场景写真模板完整元数据（含 .md 正文，仅服务端使用） */
+export interface PhotoSceneTemplateMetadata {
+  id: string;
+  name: string;
+  category: PhotoSceneCategory;
+  tagline: string;
+  order: number;
+  recommendedRatios: AspectRatio[];
+  supportsProductImage?: boolean;
+  tags: string[];
+  filePath: string;
+  contentHash: string;
+  directorNotes: string;
+}
+
+/** 场景写真模板脱敏公开目录（零路径/哈希/正文泄露） */
+export interface PhotoSceneTemplatePublic {
+  id: string;
+  name: string;
+  category: PhotoSceneCategory;
+  tagline: string;
+  order: number;
+  recommendedRatios: AspectRatio[];
+  supportsProductImage?: boolean;
+  tags: string[];
+}
+
+/** 个人 IP 场景写真拍摄记录 */
+export interface IpPhotoShootEntity {
+  id: string;
+  personaId: string;
+  personaName: string;
+  title: string;
+  sceneId: string;
+  sceneName: string;
+  platformId?: string;
+  platformName?: string;
+  aspectRatio: AspectRatio;
+  outfitVariantId?: string;
+  outfitNote?: string;
+  customPromptNote?: string;
+  productImageUrl?: string;
+  productName?: string;
+  visualStyle?: PersonaVisualStyle;
+  /** 仅服务端保存的摄影导演提示词，严禁透传前端 */
+  directorPrompt?: string;
+  /** 场景 + 平台 + 画风 + Overlay 内容哈希签名 */
+  contentSignature?: string;
+  directorSummary?: string;
+  candidates: CandidateImage[];
+  selectedCandidateId?: string;
+  starred?: boolean;
+  generationStatus: 'idle' | 'generating' | 'ready' | 'error';
+  generationError?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface VisionQaIssue {
   category: string;
   severity: 'high' | 'medium' | 'low';
@@ -547,6 +607,7 @@ export interface AppStoreData {
   personas: PersonaEntity[];
   videoClips?: VideoClipEntity[];
   avatarStages?: AvatarStageEntity[];
+  photoShoots?: IpPhotoShootEntity[];
   favoriteYoliokuIds: string[];
   settings: Partial<ProviderSettings>;
   updatedAt: string;

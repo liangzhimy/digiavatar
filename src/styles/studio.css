@@ -9128,3 +9128,434 @@ button {
   background: var(--bg-surface);
   box-shadow: var(--shadow-pill);
 }
+
+/* ==================== 场景写真工坊（PhotoShootView） ==================== */
+.studio-stage.photo-shoot-stage {
+  padding-bottom: 18px;
+}
+
+.ps-ip-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 10px 3px 4px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.ps-ip-pill img {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+}
+
+.ps-workspace-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 380px minmax(0, 1fr);
+  gap: 18px;
+}
+
+@media (max-width: 1080px) {
+  .ps-workspace-grid {
+    grid-template-columns: 320px minmax(0, 1fr);
+  }
+}
+
+.ps-control-rail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-radius: 18px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  overflow: hidden;
+}
+
+.ps-control-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ps-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.ps-card:last-child {
+  border-bottom: none;
+  padding-bottom: 2px;
+}
+
+.ps-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ps-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.ps-ratio-badge {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-surface-soft);
+  color: var(--ink-secondary);
+}
+
+.ps-chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ps-ratio-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ps-ratio-pill {
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface-soft);
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 0.16s var(--ease-silk);
+}
+
+.ps-ratio-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.ps-ratio-pill.active {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
+  border-color: var(--btn-primary-bg);
+  font-weight: 600;
+}
+
+.ps-cat-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ps-cat-tab {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.ps-cat-tab:hover {
+  color: var(--ink-primary);
+}
+
+.ps-cat-tab.active {
+  background: var(--bg-surface-soft);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.ps-scene-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.ps-scene-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  text-align: left;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface-soft);
+  color: var(--ink-primary);
+  cursor: pointer;
+  transition: all 0.18s var(--ease-silk);
+}
+
+.ps-scene-card:hover {
+  border-color: var(--border-strong);
+}
+
+.ps-scene-card.active {
+  background: var(--champagne-card-bg);
+  border-color: var(--champagne-border);
+  box-shadow: var(--shadow-pill);
+}
+
+.ps-scene-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ps-scene-name {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.ps-scene-tagline {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ps-scene-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--ink-muted);
+  margin-top: auto;
+}
+
+.ps-prod-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--sage-soft);
+  color: var(--sage);
+  font-weight: 500;
+}
+
+.ps-product-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ps-product-thumb {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid var(--border-hairline);
+}
+
+.ps-control-footer {
+  padding: 12px 14px;
+  border-top: 1px solid var(--border-hairline);
+  background: var(--bg-glass-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ps-batch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ps-batch-pills {
+  display: flex;
+  gap: 6px;
+}
+
+.ps-shoot-btn {
+  width: 100%;
+  justify-content: center;
+  height: 38px;
+}
+
+/* ---- 右侧成片预览与相册 ---- */
+.ps-gallery-stage {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ps-preview-area {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.ps-preview-frame {
+  position: relative;
+  flex: 1;
+  min-height: 240px;
+  width: 100%;
+  max-height: 100%;
+  border-radius: 20px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-frame);
+}
+
+.ps-preview-frame.portrait {
+  max-width: 460px;
+}
+
+.ps-preview-frame.landscape {
+  max-width: 780px;
+}
+
+.ps-preview-frame.empty-champagne {
+  background: var(--champagne-card-bg);
+  border-color: var(--champagne-border);
+}
+
+.ps-preview-frame > img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.ps-action-bar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.ps-director-summary {
+  flex: 1;
+  min-width: 180px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+}
+
+.ps-action-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ps-history-bar {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.ps-history-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.ps-history-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.ps-history-card {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 10px 6px 6px;
+  border-radius: 12px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.16s var(--ease-silk);
+}
+
+.ps-history-card:hover {
+  border-color: var(--border-strong);
+}
+
+.ps-history-card.active {
+  border-color: var(--ink-primary);
+  box-shadow: var(--shadow-pill);
+}
+
+.ps-history-thumb {
+  width: 40px;
+  height: 48px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-surface-soft);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ps-history-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ps-history-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 140px;
+}
+
+.ps-history-title {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
