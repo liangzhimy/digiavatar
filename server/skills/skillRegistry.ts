@@ -6,6 +6,7 @@ import {
   IP_PLATFORMS_DIR,
   LIBRARY_SKILLS_DIR,
   OVERLAYS_DIR,
+  PHOTO_SCENES_DIR,
   SKILLS_ROOT_DIR,
   STAGE_TEMPLATES_DIR,
   STYLE_OVERLAYS_DIR,
@@ -17,6 +18,9 @@ import type {
   IpPlatformCardMetadata,
   IpPlatformCardPublic,
   OverlayMetadata,
+  PhotoSceneCategory,
+  PhotoSceneTemplateMetadata,
+  PhotoSceneTemplatePublic,
   SkillMetadata,
   SkillStage,
   StageActionTemplateCategory,
@@ -41,7 +45,14 @@ export const VIDEO_MINIMAX_H3_SKILL_ID = 'default_video_h3_skill';
 
 const SUBFILE_DIRS = ['references', 'templates', 'examples'] as const;
 const ALLOWED_SUBFILE_EXT_RE = /\.(?:md|txt|ya?ml|json|csv)$/i;
-const IGNORED_DROPIN_DIRS = new Set(['builtin', 'library', 'overlays', 'stage-templates', 'ip-platforms']);
+const IGNORED_DROPIN_DIRS = new Set([
+  'builtin',
+  'library',
+  'overlays',
+  'stage-templates',
+  'ip-platforms',
+  'photo-scenes',
+]);
 
 interface ParsedFrontmatter {
   fields: Record<string, string | string[] | boolean>;
@@ -843,5 +854,151 @@ export function computeIpPlatformContentSignature(
   for (const ov of scanDiskOverlays({ stage: 'ip', overlayDir: opts?.overlayDir, scopes: ['strategy'] })) {
     h.update(`overlay:${ov.id}:${ov.contentHash}\n`);
   }
+  return h.digest('hex').slice(0, 16);
+}
+
+// ==================== 场景写真模板库（server/skills/photo-scenes/*.md 零白名单热插拔） ====================
+
+const VALID_PHOTO_SCENE_CATEGORIES = new Set<PhotoSceneCategory>([
+  'lifestyle',
+  'fashion',
+  'workplace',
+  'commerce',
+  'outdoor',
+]);
+
+/**
+ * 动态扫描场景写真模板目录：拖入任意新场景 .md 即可热生效，零代码修改。
+ */
+export function scanPhotoSceneTemplates(customDir?: string): PhotoSceneTemplateMetadata[] {
+  const dir = customDir || PHOTO_SCENES_DIR;
+  if (!fs.existsSync(dir)) return [];
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const out: PhotoSceneTemplateMetadata[] = [];
+  for (const ent of entries) {
+    if (!ent.isFile() || ent.name.startsWith('.') || !ent.name.endsWith('.md')) continue;
+    const fp = path.join(dir, ent.name);
+    let raw = '';
+    try {
+      raw = fs.readFileSync(fp, 'utf8');
+    } catch {
+      continue;
+    }
+    const { fields, body } = parseMarkdownFrontmatter(raw);
+    if (fields.enabled === false) continue;
+
+    const id =
+      typeof fields.id === 'string' && fields.id.trim()
+        ? fields.id.trim()
+        : ent.name.replace(/\.md$/i, '');
+    const name = typeof fields.name === 'string' && fields.name.trim() ? fields.name.trim() : id;
+    const rawCat = String(fields.category || 'lifestyle').trim() as PhotoSceneCategory;
+    const category: PhotoSceneCategory = VALID_PHOTO_SCENE_CATEGORIES.has(rawCat)
+      ? rawCat
+      : 'lifestyle';
+    const tagline =
+      typeof fields.tagline === 'string' && fields.tagline.trim() ? fields.tagline.trim() : '';
+    const order = Number(fields.order) || 100;
+    const recommendedRatios = toStringList(fields.recommendedRatios).filter(
+      (r): r is AspectRatio => VALID_ASPECT_RATIOS.has(r as AspectRatio)
+    );
+    const supportsProductImage = fields.supportsProductImage === true;
+    const tags = toStringList(fields.tags);
+
+    out.push({
+      id,
+      name,
+      category,
+      tagline,
+      order,
+      recommendedRatios: recommendedRatios.length > 0 ? recommendedRatios : ['3:4'],
+      supportsProductImage: supportsProductImage || undefined,
+      tags,
+      filePath: fp,
+      contentHash: hashFileList([fp]),
+      directorNotes: body,
+    });
+  }
+
+  return out.sort((a, b) => {
+    if (a.order !== b.order) return a.order - b.order;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+export function getPhotoSceneTemplateById(
+  sceneId: string,
+  customDir?: string
+): PhotoSceneTemplateMetadata | null {
+  const clean = (sceneId || '').trim();
+  if (!clean) return null;
+  const all = scanPhotoSceneTemplates(customDir);
+  return (
+    all.find((s) => s.id === clean) ||
+    all.find((s) => s.id.toLowerCase() === clean.toLowerCase()) ||
+    null
+  );
+}
+
+/** 面向前端的脱敏场景写真模板目录：严禁泄露 filePath、contentHash 与内部摄影指引全文。 */
+export function listPublicPhotoSceneTemplates(customDir?: string): PhotoSceneTemplatePublic[] {
+  return scanPhotoSceneTemplates(customDir).map((s) => ({
+    id: s.id,
+    name: s.name,
+    category: s.category,
+    tagline: s.tagline,
+    order: s.order,
+    recommendedRatios: s.recommendedRatios,
+    supportsProductImage: s.supportsProductImage,
+    tags: s.tags,
+  }));
+}
+
+/**
+ * 场景写真内容哈希签名：绑定当前场景 .md + 目标平台 .md + 画风 .md + photo-shoot 阶段 Overlays .md。
+ * 任一 .md 文件修改即立即改变签名。
+ */
+export function computePhotoShootContentSignature(opts: {
+  sceneId?: string;
+  platformId?: string;
+  stylePresetId?: string;
+  sceneDir?: string;
+  platformDir?: string;
+  overlayDir?: string;
+  styleOverlayDir?: string;
+}): string {
+  const h = crypto.createHash('sha256');
+  const scene = opts.sceneId ? getPhotoSceneTemplateById(opts.sceneId, opts.sceneDir) : null;
+  h.update(`scene:${scene?.id || opts.sceneId || 'custom'}:${scene?.contentHash || 'none'}\n`);
+
+  const platform = opts.platformId
+    ? getIpPlatformCardById(opts.platformId, opts.platformDir)
+    : null;
+  if (platform) {
+    h.update(`platform:${platform.id}:${platform.contentHash}\n`);
+  }
+
+  const style =
+    opts.stylePresetId || opts.styleOverlayDir
+      ? getVisualStyleOverlayById(opts.stylePresetId, opts.styleOverlayDir)
+      : null;
+  if (style) {
+    h.update(`style:${style.id}:${style.contentHash}\n`);
+  }
+
+  for (const ov of scanDiskOverlays({
+    stage: 'photo-shoot',
+    scopes: ['generation', 'qa'],
+    overlayDir: opts.overlayDir,
+  })) {
+    h.update(`overlay:${ov.id}:${ov.contentHash}\n`);
+  }
+
   return h.digest('hex').slice(0, 16);
 }

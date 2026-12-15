@@ -383,6 +383,45 @@ export interface IpPlatformCardPublic {
   contentForms: IpContentForm[];
 }
 
+export type PhotoSceneCategory = 'lifestyle' | 'fashion' | 'workplace' | 'commerce' | 'outdoor';
+
+export interface PhotoSceneTemplatePublic {
+  id: string;
+  name: string;
+  category: PhotoSceneCategory;
+  tagline: string;
+  order: number;
+  recommendedRatios: AspectRatio[];
+  supportsProductImage?: boolean;
+  tags: string[];
+}
+
+export interface IpPhotoShootEntity {
+  id: string;
+  personaId: string;
+  personaName: string;
+  title: string;
+  sceneId: string;
+  sceneName: string;
+  platformId?: string;
+  platformName?: string;
+  aspectRatio: AspectRatio;
+  outfitVariantId?: string;
+  outfitNote?: string;
+  customPromptNote?: string;
+  productImageUrl?: string;
+  productName?: string;
+  visualStyle?: PersonaVisualStyle;
+  directorSummary?: string;
+  selectedCandidateId?: string;
+  starred?: boolean;
+  generationStatus: 'idle' | 'generating' | 'ready' | 'error';
+  generationError?: string;
+  candidates: CandidateImage[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface PersonaProfile {
   archetype: string;
   gender: PersonaGender;

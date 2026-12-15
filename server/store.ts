@@ -217,6 +217,9 @@ export function loadStore(customPath?: string): AppStoreData {
         if (!Array.isArray(parsed.videoClips)) {
           parsed.videoClips = [];
         }
+        if (!Array.isArray(parsed.photoShoots)) {
+          parsed.photoShoots = [];
+        }
         if (!customPath) storeCache = parsed;
         return parsed;
       }
@@ -228,6 +231,7 @@ export function loadStore(customPath?: string): AppStoreData {
     version: 1,
     personas: createSeedPersonas(),
     videoClips: [],
+    photoShoots: [],
     favoriteYoliokuIds: [],
     settings: {},
     updatedAt: new Date().toISOString(),
