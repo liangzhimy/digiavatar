@@ -8580,3 +8580,551 @@ button {
   }
 }
 
+
+/* ==================== 个人 IP 内容工厂（IP 档案室 · 平台定位卡 · 双模式建档） ==================== */
+.brand-stack {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+}
+
+.brand-sub {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  letter-spacing: 0.02em;
+}
+
+.nav-item.compact {
+  padding: 6px 11px;
+  font-size: 13px;
+}
+
+.nav-item.compact .nav-icon-well {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+
+.ip-soon-tag {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px dashed var(--border-strong);
+  color: var(--ink-muted);
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.ip-soon-tag.large {
+  font-size: 12px;
+  padding: 4px 12px;
+}
+
+.ip-muted-note {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.ip-warning-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--amber);
+}
+
+/* ---- IP 档案室 ---- */
+.studio-stage.ip-home {
+  padding-bottom: 18px;
+}
+
+.ip-home-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  padding: 2px 2px 24px;
+}
+
+.ip-identity-badge {
+  flex-shrink: 0;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--bg-surface-soft);
+  color: var(--ink-secondary);
+}
+
+.ip-identity-badge.twin {
+  background: var(--sage-soft);
+  color: var(--sage);
+}
+
+.ip-completeness-pill {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.ip-hero-card {
+  display: flex;
+  gap: 20px;
+  padding: 18px;
+  border-radius: 18px;
+  background: var(--champagne-card-bg);
+  border: 1px solid var(--champagne-border);
+}
+
+.ip-hero-face {
+  width: 112px;
+  height: 148px;
+  flex-shrink: 0;
+  border-radius: 14px;
+  border: none;
+  padding: 0;
+  overflow: hidden;
+  background: var(--bg-glass);
+  box-shadow: var(--shadow-pill);
+  cursor: pointer;
+}
+
+.ip-hero-face img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ip-hero-face.empty {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  border: 1px dashed var(--border-strong);
+}
+
+.ip-hero-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  justify-content: center;
+}
+
+.ip-hero-bio {
+  font-family: var(--font-serif);
+  font-size: 21px;
+  line-height: 1.3;
+  color: var(--ink-primary);
+}
+
+.ip-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.ip-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--bg-glass);
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+
+.ip-chip.strong {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
+  font-weight: 600;
+}
+
+.ip-chip.platform {
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-primary);
+}
+
+.ip-section-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  margin-bottom: 10px;
+}
+
+.ip-workshop-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.ip-workshop-tile {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  text-align: left;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  cursor: pointer;
+  transition: all 0.2s var(--ease-silk);
+}
+
+.ip-workshop-tile:hover {
+  box-shadow: var(--shadow-pill);
+  transform: translateY(-1px);
+}
+
+.ip-workshop-tile.soon {
+  background: transparent;
+  border-style: dashed;
+}
+
+.ip-workshop-icon {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-surface-soft);
+}
+
+.ip-workshop-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ip-workshop-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.ip-workshop-sub {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.ip-strategy-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px;
+  border-radius: 18px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.ip-strategy-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.ip-strategy-head .ip-section-title {
+  margin-bottom: 4px;
+}
+
+.ip-strategy-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.ip-hint-input {
+  width: 300px;
+  max-width: 100%;
+}
+
+.ip-strategy-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ip-field-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+@media (max-width: 900px) {
+  .ip-field-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---- 平台定位卡选择器 ---- */
+.ip-platform-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 8px;
+}
+
+.ip-platform-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface-soft);
+  color: var(--ink-primary);
+  cursor: pointer;
+  transition: all 0.2s var(--ease-silk);
+}
+
+.ip-platform-card:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.ip-platform-card.active {
+  background: var(--bg-surface);
+  border-color: var(--ink-primary);
+  box-shadow: var(--shadow-pill);
+}
+
+.ip-platform-card:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.ip-platform-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.ip-platform-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ip-platform-ratio {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--ink-muted);
+}
+
+.ip-platform-rank {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--lime-check);
+  color: #141311;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.ip-platform-tagline {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ink-secondary);
+}
+
+.ip-platform-forms {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+/* ---- 双模式建档 ---- */
+.ip-identity-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.wizard-modal .wizard-steps {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.ip-identity-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface-soft);
+  color: var(--ink-primary);
+  cursor: pointer;
+  transition: all 0.2s var(--ease-silk);
+}
+
+.ip-identity-card.active {
+  background: var(--champagne-card-bg);
+  border-color: var(--champagne-border);
+  box-shadow: var(--shadow-pill);
+}
+
+.ip-identity-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.ip-identity-sub {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.ip-twin-upload-row {
+  display: flex;
+  gap: 16px;
+  align-items: stretch;
+}
+
+.ip-twin-photo {
+  width: 132px;
+  min-height: 176px;
+  flex-shrink: 0;
+  border-radius: 14px;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-surface-soft);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.ip-twin-photo.has-photo {
+  border-style: solid;
+}
+
+.ip-twin-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ip-twin-photo-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.ip-twin-basic {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ip-consent-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--amber-soft);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+
+.ip-consent-row input {
+  margin-top: 3px;
+}
+
+/* ---- 空状态 / 即将上线 ---- */
+.ip-empty-state {
+  margin: auto;
+  max-width: 520px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  text-align: center;
+}
+
+.ip-placeholder-points {
+  margin: 0;
+  padding: 14px 18px 14px 34px;
+  text-align: left;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--ink-secondary);
+}
+
+/* ---- 侧边栏：矮屏时整栏可滚动，「我的 IP」列表保底高度 ---- */
+.sand-sidebar {
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.sand-sidebar::-webkit-scrollbar {
+  display: none;
+}
+
+.sand-sidebar .sidebar-section {
+  flex-shrink: 0;
+}
+
+.sand-sidebar .sidebar-section.grow {
+  flex-shrink: 1;
+  min-height: 176px;
+}
+
+.sidebar-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sidebar-label-action {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: none;
+  background: var(--bg-well);
+  color: var(--ink-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.sidebar-label-action:hover {
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-pill);
+}

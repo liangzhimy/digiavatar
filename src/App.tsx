@@ -5,6 +5,7 @@ import type {
   AccountProfile,
   AvatarStageEntity,
   CandidateImage,
+  IpPlatformCardPublic,
   PersonaEntity,
   PersonaVariant,
   RefineReferenceAttachment,
@@ -19,6 +20,12 @@ import { AvatarStageView } from './components/AvatarStageView.js';
 import { LanguageSwitcher } from './components/LanguageSwitcher.js';
 import { MemberCenterModal } from './components/MemberCenterModal.js';
 import { VideoWorkbenchView } from './components/VideoWorkbenchView.js';
+import {
+  IP_WORKSHOP_ENTRIES,
+  IpHomeView,
+  IpWorkshopPlaceholder,
+  type IpWorkspaceMode,
+} from './components/IpHomeView.js';
 import { useI18n } from './i18n/index.js';
 import {
   IconAlert,
@@ -147,7 +154,8 @@ export const App: React.FC = () => {
 const StudioWorkspace: React.FC = () => {
   const { t } = useI18n();
   const [personas, setPersonas] = useState<PersonaEntity[]>([]);
-  const [workspaceMode, setWorkspaceMode] = useState<'persona' | 'video' | 'avatar-stage'>('persona');
+  const [workspaceMode, setWorkspaceMode] = useState<IpWorkspaceMode>('ip-home');
+  const [ipPlatforms, setIpPlatforms] = useState<IpPlatformCardPublic[]>([]);
   const [videoClips, setVideoClips] = useState<VideoClipEntity[]>([]);
   const [activeVideoClipId, setActiveVideoClipId] = useState<string>('');
   const [avatarStages, setAvatarStages] = useState<AvatarStageEntity[]>([]);
@@ -221,15 +229,17 @@ const StudioWorkspace: React.FC = () => {
   }, []);
 
   const loadAll = useCallback(async () => {
-    const [pRes, vRes, accRes, styleRes, clipRes, stageRes] = await Promise.all([
+    const [pRes, vRes, accRes, styleRes, clipRes, stageRes, platformRes] = await Promise.all([
       api.listPersonas(),
       api.getVaultCatalog({ limit: 1 }),
       api.getAccountMe().catch(() => null),
       api.listVisualStyles().catch(() => ({ styles: [] })),
       api.listVideoClips().catch(() => null),
       api.listAvatarStages().catch(() => null),
+      api.listIpPlatforms().catch(() => ({ platforms: [] })),
     ]);
     setPersonas(pRes.personas);
+    setIpPlatforms(platformRes.platforms);
     setVaultCount(vRes.totalLibraryCount || vRes.counts.all);
     if (accRes) setAccountData(accRes);
     if (styleRes?.styles) setVisualStyles(styleRes.styles);
@@ -825,13 +835,15 @@ const StudioWorkspace: React.FC = () => {
         name: opts.name || expandedDraft?.name || opts.brief.slice(0, 10) || '新人物',
         tagline: opts.tagline || expandedDraft?.tagline || opts.brief,
         roleBadge: opts.roleBadge || expandedDraft?.roleBadge || '原创人物',
-        profile: mergedProfile,
+        profile: { ...mergedProfile, ipStrategy: opts.ipStrategy },
         initialImageUrl: opts.initialImageUrl,
+        portraitConsent: opts.portraitConsent,
       });
       created = res.persona;
 
       upsertPersona(created);
       setActivePersonaId(created.id);
+      setWorkspaceMode('ip-home');
       setStyleJustChanged(false);
       const firstFace = created.variants.find((v) => v.isFaceLockMaster) || created.variants[0];
       if (firstFace) setActiveVariantId(firstFace.id);
@@ -861,6 +873,14 @@ const StudioWorkspace: React.FC = () => {
   };
 
   const qa = activeCandidate?.qaReview;
+  /** 视频工作台 / 数字主播台自带人物选择，不跟随左侧当前 IP 高亮 */
+  const isGlobalWorkspace = workspaceMode === 'video' || workspaceMode === 'avatar-stage';
+
+  const handleNavigateWorkspace = (mode: IpWorkspaceMode) => {
+    setDrawerMode(null);
+    if (mode === 'persona') setStyleJustChanged(false);
+    setWorkspaceMode(mode);
+  };
 
   return (
     <div className="studio-root">
@@ -870,57 +890,79 @@ const StudioWorkspace: React.FC = () => {
           <div className="brand-emblem">
             <MuseaBrandLogo />
           </div>
-          <span className="brand-name">Musea</span>
+          <span className="brand-stack">
+            <span className="brand-name">Musea</span>
+            <span className="brand-sub">个人 IP 内容工厂</span>
+          </span>
         </div>
 
-        {/* 独立视频工作台入口（可直接生片并随时引用人物） */}
+        {/* 当前 IP 的内容工坊：档案 → 定妆 → 写真 → 图文 → 视频 → 素材库 */}
         <div className="sidebar-section">
-          <div className="sidebar-label">视频创作</div>
+          <div className="sidebar-label">
+            内容工坊{activePersona ? ` · ${activePersona.name}` : ''}
+          </div>
           <button
             type="button"
-            className={`nav-item ${workspaceMode === 'video' ? 'active' : ''}`}
-            onClick={() => {
-              setWorkspaceMode('video');
-              setDrawerMode(null);
-            }}
+            className={`nav-item compact ${workspaceMode === 'ip-home' ? 'active' : ''}`}
+            onClick={() => handleNavigateWorkspace('ip-home')}
           >
             <span className="nav-item-left">
               <span className="nav-icon-well">
-                <IconFilm size={14} />
+                <IconHead size={14} />
               </span>
-              <span>视频工作台</span>
+              <span>IP 档案室</span>
             </span>
-            {videoClips.some((c) => c.generationStatus === 'generating') ? (
-              <span className="vwb-live-dot" title="有视频正在渲染中" />
-            ) : (
-              <span className="count-pill">{videoClips.length}</span>
-            )}
           </button>
-          <button
-            type="button"
-            className={`nav-item ${workspaceMode === 'avatar-stage' ? 'active' : ''}`}
-            onClick={() => {
-              setWorkspaceMode('avatar-stage');
-              setDrawerMode(null);
-            }}
-          >
-            <span className="nav-item-left">
-              <span className="nav-icon-well">
-                <IconSparkles size={14} />
-              </span>
-              <span>数字主播台</span>
-            </span>
-            {avatarStages.some((st) => st.clips.some((c) => c.generationStatus === 'generating')) ? (
-              <span className="vwb-live-dot" title="有主播动作正在渲染中" />
-            ) : (
-              <span className="count-pill">{avatarStages.length}</span>
-            )}
-          </button>
+          {IP_WORKSHOP_ENTRIES.map((entry) => {
+            const isLive =
+              entry.mode === 'video'
+                ? videoClips.some((c) => c.generationStatus === 'generating')
+                : entry.mode === 'avatar-stage'
+                  ? avatarStages.some((st) => st.clips.some((c) => c.generationStatus === 'generating'))
+                  : false;
+            const count =
+              entry.mode === 'video'
+                ? videoClips.length
+                : entry.mode === 'avatar-stage'
+                  ? avatarStages.length
+                  : null;
+            return (
+              <button
+                key={entry.mode}
+                type="button"
+                className={`nav-item compact ${workspaceMode === entry.mode ? 'active' : ''}`}
+                onClick={() => handleNavigateWorkspace(entry.mode)}
+              >
+                <span className="nav-item-left">
+                  <span className="nav-icon-well">{entry.icon}</span>
+                  <span>{entry.title}</span>
+                </span>
+                {entry.status === 'soon' ? (
+                  <span className="ip-soon-tag">即将上线</span>
+                ) : isLive ? (
+                  <span className="vwb-live-dot" title="有内容正在渲染中" />
+                ) : count !== null ? (
+                  <span className="count-pill">{count}</span>
+                ) : null}
+              </button>
+            );
+          })}
         </div>
 
-        {/* 人物列表 */}
+        {/* 我的个人 IP 列表 */}
         <div className="sidebar-section grow">
-          <div className="sidebar-label">{t('nav.personas')}</div>
+          <div className="sidebar-label sidebar-label-row">
+            <span>我的 IP</span>
+            <button
+              type="button"
+              className="sidebar-label-action"
+              title="新建个人 IP"
+              aria-label="新建个人 IP"
+              onClick={() => setCreateOpen(true)}
+            >
+              <IconPlus size={12} />
+            </button>
+          </div>
           <div className="sidebar-scroll">
             {personas.map((p) => {
               const faceV = p.variants.find(
@@ -931,14 +973,16 @@ const StudioWorkspace: React.FC = () => {
                 p.coverImageUrl ||
                 p.variants.find((v) => v.committedImageUrl)?.committedImageUrl;
               const locked = Boolean(faceV?.committedImageUrl);
-              const active = workspaceMode === 'persona' && p.id === activePersona?.id;
+              const active = !isGlobalWorkspace && p.id === activePersona?.id;
+              const isTwin = p.profile.ipStrategy?.identitySource === 'real_twin';
+              const niche = p.profile.ipStrategy?.niche;
               return (
                 <button
                   key={p.id}
                   type="button"
                   className={`nav-item ${active ? 'active' : ''}`}
                   onClick={() => {
-                    setWorkspaceMode('persona');
+                    if (isGlobalWorkspace) setWorkspaceMode('ip-home');
                     setActivePersonaId(p.id);
                     setDrawerMode(null);
                     setStyleJustChanged(false);
@@ -951,11 +995,15 @@ const StudioWorkspace: React.FC = () => {
                     <span className="nav-text-stack">
                       <span className="nav-primary-text">{p.name}</span>
                       <span className="nav-sub-text">
-                        {p.profile.visualStyle?.category === 'cg'
-                          ? `CG · ${p.roleBadge}`
-                          : p.profile.visualStyle?.category === 'comic'
-                            ? `${t('vstyle.shortComicBadge')} · ${p.roleBadge}`
-                            : p.roleBadge}
+                        {isTwin
+                          ? `真人分身${niche ? ` · ${niche}` : ''}`
+                          : niche
+                            ? `虚拟 IP · ${niche}`
+                            : p.profile.visualStyle?.category === 'cg'
+                              ? `CG · ${p.roleBadge}`
+                              : p.profile.visualStyle?.category === 'comic'
+                                ? `${t('vstyle.shortComicBadge')} · ${p.roleBadge}`
+                                : p.roleBadge}
                       </span>
                     </span>
                   </span>
@@ -977,7 +1025,7 @@ const StudioWorkspace: React.FC = () => {
                 <span className="nav-icon-well">
                   <IconPlus size={14} />
                 </span>
-                <span>{t('nav.newPersona')}</span>
+                <span>新建个人 IP</span>
               </span>
             </button>
           </div>
@@ -1032,7 +1080,28 @@ const StudioWorkspace: React.FC = () => {
 
       {/* 右侧纯白瓷圆角大画布面板 */}
       <div className="porcelain-panel">
-        {workspaceMode === 'avatar-stage' ? (
+        {workspaceMode === 'ip-home' ? (
+          <IpHomeView
+            persona={activePersona}
+            platforms={ipPlatforms}
+            theme={theme}
+            onToggleTheme={() =>
+              setTheme((th) => (th === 'atelier-light' ? 'darkroom' : 'atelier-light'))
+            }
+            onNavigate={handleNavigateWorkspace}
+            onPersonaUpdated={upsertPersona}
+            onCreateIp={() => setCreateOpen(true)}
+            onNotify={notify}
+          />
+        ) : workspaceMode === 'photo-shoot' ||
+          workspaceMode === 'post-studio' ||
+          workspaceMode === 'asset-hub' ? (
+          <IpWorkshopPlaceholder
+            mode={workspaceMode}
+            personaName={activePersona?.name}
+            onBack={() => handleNavigateWorkspace('ip-home')}
+          />
+        ) : workspaceMode === 'avatar-stage' ? (
           <AvatarStageView
             stages={avatarStages}
             activeStageId={activeAvatarStageId}
@@ -1543,6 +1612,7 @@ const StudioWorkspace: React.FC = () => {
       <QuickCreateDialog
         open={createOpen}
         visualStyles={visualStyles}
+        platforms={ipPlatforms}
         onClose={() => setCreateOpen(false)}
         onCreate={handleCreatePersona}
       />

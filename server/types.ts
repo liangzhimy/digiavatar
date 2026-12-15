@@ -32,6 +32,37 @@ export interface VisualStyleOverlayMetadata extends VisualStylePresetPublic {
   content: string;
 }
 
+/** 个人 IP 身份来源：真人数字分身 / 从零打造的虚拟主理人 */
+export type IpIdentitySource = 'real_twin' | 'virtual_ip';
+
+/** 平台定位卡可承载的内容形态 */
+export type IpContentForm = 'photo' | 'post' | 'video';
+
+/**
+ * 个人 IP 自媒体运营定位（全部字段可选兼容旧数据，读取时统一走 normalizeIpStrategy）。
+ */
+export interface IpStrategy {
+  identitySource: IpIdentitySource;
+  /** 一句话 IP 简介（主页签名） */
+  bioOneLiner: string;
+  /** 内容赛道，如 职场成长 / 穿搭 / AI 工具 */
+  niche: string;
+  /** 目标受众画像 */
+  targetAudience: string;
+  /** 人设说话口吻 */
+  voiceTone: string;
+  /** 口头禅 / 标志性表达 */
+  catchphrases: string[];
+  /** 内容支柱（3~5 个长期栏目） */
+  contentPillars: string[];
+  /** 主攻平台（平台定位卡 id，来自 server/skills/ip-platforms/*.md 动态扫描） */
+  primaryPlatforms: string[];
+  /** 禁用词 / 不碰的话题 */
+  forbiddenWords: string[];
+  /** 真人数字分身的肖像授权确认时间（real_twin 必填） */
+  portraitConsentAt?: string;
+}
+
 export interface PersonaProfile {
   archetype: string;
   gender: PersonaGender;
@@ -46,6 +77,37 @@ export interface PersonaProfile {
   colorPaletteNotes?: string;
   visualStyle?: PersonaVisualStyle;
   tags: string[];
+  /** 个人 IP 运营定位（旧数据可缺省，默认视为虚拟主理人 IP） */
+  ipStrategy?: IpStrategy;
+}
+
+/** 平台定位卡完整元数据（含 .md 正文，仅服务端使用） */
+export interface IpPlatformCardMetadata {
+  id: string;
+  name: string;
+  shortLabel: string;
+  tagline: string;
+  region: 'domestic' | 'overseas';
+  order: number;
+  defaultAspectRatio: AspectRatio;
+  supportedAspectRatios: AspectRatio[];
+  contentForms: IpContentForm[];
+  filePath: string;
+  contentHash: string;
+  content: string;
+}
+
+/** 平台定位卡脱敏公开信息（零正文 / 文件路径 / 哈希泄露） */
+export interface IpPlatformCardPublic {
+  id: string;
+  name: string;
+  shortLabel: string;
+  tagline: string;
+  region: 'domestic' | 'overseas';
+  order: number;
+  defaultAspectRatio: AspectRatio;
+  supportedAspectRatios: AspectRatio[];
+  contentForms: IpContentForm[];
 }
 
 export interface VisionQaIssue {

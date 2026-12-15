@@ -17,10 +17,17 @@ import {
 } from './skills/characterStandard.js';
 import {
   getVisualStyleOverlayById,
+  listPublicIpPlatformCards,
   listPublicStageActionTemplates,
   listPublicVisualStylePresets,
 } from './skills/skillRegistry.js';
 import { expandPersonaFromBrief } from './agents/personaWriterAgent.js';
+import { suggestIpStrategy } from './agents/ipStrategyAgent.js';
+import {
+  normalizeIpStrategy,
+  resolvePersonaIpStrategy,
+  validateIpStrategyCompliance,
+} from './ip/ipStrategy.js';
 import {
   chatAndPlanRefine,
   generateVariantDirectly,
@@ -397,6 +404,13 @@ app.get('/api/visual-styles', (_req, res) => {
   });
 });
 
+// ==================== 个人 IP 平台定位卡目录（热插拔 .md · 仅返回脱敏元数据） ====================
+app.get('/api/ip-platforms', (_req, res) => {
+  res.json({
+    platforms: listPublicIpPlatformCards(),
+  });
+});
+
 // ==================== 人物 CRUD ====================
 app.get('/api/personas', (_req, res) => {
   const store = loadStore();
@@ -443,6 +457,24 @@ app.post('/api/personas', async (req, res) => {
   try {
     const body = req.body || {};
     let initialImageUrl: string | undefined = body.initialImageUrl;
+    const rawStrategy = normalizeIpStrategy(body.profile?.ipStrategy);
+    const ipStrategy =
+      rawStrategy.identitySource === 'real_twin'
+        ? {
+            ...rawStrategy,
+            // 授权时间只由服务端按用户勾选盖戳，不信任客户端传入的时间
+            portraitConsentAt: body.portraitConsent === true ? new Date().toISOString() : undefined,
+          }
+        : rawStrategy;
+    const complianceError = validateIpStrategyCompliance(ipStrategy);
+    if (complianceError) {
+      res.status(400).json({ error: complianceError, code: 'PORTRAIT_CONSENT_REQUIRED' });
+      return;
+    }
+    if (ipStrategy.identitySource === 'real_twin' && !initialImageUrl) {
+      res.status(400).json({ error: '真人数字分身需要上传一张本人清晰正脸照作为锁脸母版' });
+      return;
+    }
     if (initialImageUrl && initialImageUrl.startsWith('data:image/')) {
       initialImageUrl = await saveDataUrlToMedia(initialImageUrl, 'persona-init');
     }
@@ -450,7 +482,7 @@ app.post('/api/personas', async (req, res) => {
       name: String(body.name || '未命名人物'),
       tagline: body.tagline,
       roleBadge: body.roleBadge,
-      profile: body.profile,
+      profile: { ...(body.profile || {}), ipStrategy },
       initialImageUrl,
       defaultStandard: body.defaultStandard as CharacterStandardId | undefined,
     });
@@ -471,11 +503,30 @@ app.patch('/api/personas/:id', (req, res) => {
     starred?: boolean;
     coverImageUrl?: string;
     profile?: Partial<PersonaProfile>;
+    portraitConsent?: boolean;
   };
   let updated: PersonaEntity | null = null;
+  let rejectReason: string | null = null;
   mutateStore((s) => {
     const p = s.personas.find((x) => x.id === req.params.id);
     if (!p) return;
+    if (body.profile?.ipStrategy) {
+      const current = resolvePersonaIpStrategy(p);
+      const next = normalizeIpStrategy(body.profile.ipStrategy, { fallback: current });
+      if (next.identitySource === 'real_twin') {
+        next.portraitConsentAt =
+          current.identitySource === 'real_twin' && current.portraitConsentAt
+            ? current.portraitConsentAt
+            : body.portraitConsent === true
+              ? new Date().toISOString()
+              : undefined;
+      } else {
+        delete next.portraitConsentAt;
+      }
+      rejectReason = validateIpStrategyCompliance(next);
+      if (rejectReason) return;
+      p.profile = { ...p.profile, ipStrategy: next };
+    }
     if (typeof body.name === 'string' && body.name.trim()) p.name = body.name.trim();
     if (typeof body.tagline === 'string') p.tagline = body.tagline.trim();
     if (typeof body.roleBadge === 'string') p.roleBadge = body.roleBadge.trim();
@@ -483,7 +534,8 @@ app.patch('/api/personas/:id', (req, res) => {
     if (typeof body.coverImageUrl === 'string') p.coverImageUrl = body.coverImageUrl;
     if (body.profile) {
       const prevStyleId = p.profile.visualStyle?.presetId;
-      let nextProfilePatch = { ...body.profile };
+      const { ipStrategy: _ignoredIpStrategy, ...restProfilePatch } = body.profile;
+      let nextProfilePatch = { ...restProfilePatch };
       if (body.profile.visualStyle?.presetId) {
         const resolved = getVisualStyleOverlayById(body.profile.visualStyle.presetId);
         if (resolved) {
@@ -507,11 +559,43 @@ app.patch('/api/personas/:id', (req, res) => {
     p.updatedAt = new Date().toISOString();
     updated = p;
   });
+  if (rejectReason) {
+    res.status(400).json({ error: rejectReason, code: 'PORTRAIT_CONSENT_REQUIRED' });
+    return;
+  }
   if (!updated) {
     res.status(404).json({ error: '人物不存在' });
     return;
   }
   res.json({ persona: sanitizePersonaForClient(updated) });
+});
+
+// ==================== IP 定位智能补全（只返回建议草稿，用户确认后再保存） ====================
+app.post('/api/personas/:id/ip-strategy/suggest', async (req, res) => {
+  const persona = loadStore().personas.find((p) => p.id === req.params.id);
+  if (!persona) {
+    res.status(404).json({ error: '人物不存在' });
+    return;
+  }
+  try {
+    const platformIds = Array.isArray(req.body?.platformIds)
+      ? (req.body.platformIds as unknown[]).filter((v): v is string => typeof v === 'string')
+      : undefined;
+    const draftStrategy = req.body?.draftStrategy
+      ? normalizeIpStrategy(req.body.draftStrategy, { fallback: resolvePersonaIpStrategy(persona) })
+      : undefined;
+    const { strategy } = await suggestIpStrategy({
+      persona: draftStrategy
+        ? { ...persona, profile: { ...persona.profile, ipStrategy: draftStrategy } }
+        : persona,
+      platformIds,
+      userHint: typeof req.body?.hint === 'string' ? req.body.hint : undefined,
+      settings: getEffectiveSettings(),
+    });
+    res.json({ strategy });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : '生成 IP 定位建议失败' });
+  }
 });
 
 app.delete('/api/personas/:id', (req, res) => {
