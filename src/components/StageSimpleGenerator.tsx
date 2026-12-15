@@ -156,12 +156,12 @@ export const StageSimpleGenerator: React.FC<StageSimpleGeneratorProps> = ({
     if (sortedTemplates.length > 0 && prefill.nonce !== appliedTemplateNonceRef.current) {
       appliedTemplateNonceRef.current = prefill.nonce;
       const charCount = prefill.speechScript.replace(/\s+/g, '').length;
+      const talkingTemplates = sortedTemplates.filter((t) => t.kind === 'talking_script');
       const talkTpl =
         (charCount > 70
-          ? sortedTemplates.find((t) => t.id === 'talk-knowledge-30s')
-          : sortedTemplates.find((t) => t.id === 'talk-ecommerce-15s')) ||
-        sortedTemplates.find((t) => t.id === 'talk-knowledge-30s') ||
-        sortedTemplates.find((t) => t.kind === 'talking_script') ||
+          ? talkingTemplates.find((t) => t.durationSec >= 25)
+          : talkingTemplates.find((t) => t.durationSec <= 20)) ||
+        talkingTemplates[0] ||
         sortedTemplates[0];
       if (talkTpl) {
         lastTemplateIdRef.current = talkTpl.id;
