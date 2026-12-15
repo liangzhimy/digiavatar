@@ -1,0 +1,440 @@
+import crypto from 'node:crypto';
+import type {
+  AspectRatio,
+  IpPostEntity,
+  IpPostSlide,
+  PersonaEntity,
+  PostOverlayTemplateId,
+  PostOverlayThemeId,
+  ProviderSettings,
+  VisionQaReview,
+} from '../types.js';
+import { getEffectiveSettings, loadStore, mutateStore } from '../store.js';
+import {
+  computeIpPostContentSignature,
+  getIpPlatformCardById,
+} from '../skills/skillRegistry.js';
+import { planIpPost, type PlannedIpPostDraft } from '../agents/ipPostAgent.js';
+import {
+  buildPhotoShootReferenceSlots,
+  planPhotoShootPrompt,
+  runPhotoShootVisionQa,
+} from '../agents/photoShootAgent.js';
+import {
+  generateImageWithProvider,
+  type GeneratedImageResult,
+} from '../providers/imageProvider.js';
+import { normalizePhotoAspectRatio } from './photoShootService.js';
+
+export interface IpPostDeps {
+  planPostFn?: typeof planIpPost;
+  planSlidePromptFn?: typeof planPhotoShootPrompt;
+  generateImageFn?: typeof generateImageWithProvider;
+  runQaFn?: typeof runPhotoShootVisionQa;
+  customStorePath?: string;
+  settingsOverride?: ProviderSettings;
+}
+
+export function listIpPosts(personaId?: string, customStorePath?: string): IpPostEntity[] {
+  const all = loadStore(customStorePath).ipPosts || [];
+  const cleanId = (personaId || '').trim();
+  const filtered = cleanId ? all.filter((p) => p.personaId === cleanId) : all;
+  return filtered.slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export function getIpPostById(postId: string, customStorePath?: string): IpPostEntity | null {
+  const all = loadStore(customStorePath).ipPosts || [];
+  return all.find((p) => p.id === postId) || null;
+}
+
+function getPersonaFaceLockUrl(persona: PersonaEntity): string | undefined {
+  const faceVariant =
+    persona.variants.find(
+      (v) => v.id === persona.faceLockVariantId || v.isFaceLockMaster
+    ) || null;
+  const url = (
+    faceVariant?.committedImageUrl ||
+    faceVariant?.candidates[0]?.imageUrl ||
+    persona.coverImageUrl ||
+    ''
+  ).trim();
+  return url || undefined;
+}
+
+export interface CreatePlannedIpPostInput {
+  personaId: string;
+  platformId?: string;
+  topic: string;
+  slideCount?: number;
+  aspectRatio?: AspectRatio;
+}
+
+export async function createPlannedIpPost(
+  input: CreatePlannedIpPostInput,
+  deps: IpPostDeps = {}
+): Promise<IpPostEntity> {
+  const store = loadStore(deps.customStorePath);
+  const persona = store.personas.find((p) => p.id === input.personaId);
+  if (!persona) throw new Error('所选个人 IP 不存在');
+
+  const topic = (input.topic || '').trim();
+  if (!topic) throw new Error('请输入图文选题或创作想法');
+
+  const preferredPlatformId =
+    (input.platformId || '').trim() ||
+    persona.profile.ipStrategy?.primaryPlatforms?.[0] ||
+    'xiaohongshu';
+  const platform = getIpPlatformCardById(preferredPlatformId) || getIpPlatformCardById('xiaohongshu');
+  const platformId = platform?.id || preferredPlatformId;
+  const platformName = platform?.name || platformId;
+  const aspectRatio = normalizePhotoAspectRatio(
+    input.aspectRatio,
+    platform?.defaultAspectRatio || '3:4'
+  );
+  const slideCount = Math.max(1, Math.min(6, Math.round(Number(input.slideCount) || 3)));
+
+  const settings = deps.settingsOverride || getEffectiveSettings();
+  const planFn = deps.planPostFn || planIpPost;
+
+  const contentSignature = computeIpPostContentSignature({
+    platformId,
+    stylePresetId: persona.profile.visualStyle?.presetId,
+  });
+
+  const planned: PlannedIpPostDraft = await planFn({
+    persona,
+    platformId,
+    topic,
+    slideCount,
+    aspectRatio,
+    settings,
+  });
+
+  const now = new Date().toISOString();
+  const entity: IpPostEntity = {
+    id: `post-${crypto.randomUUID().slice(0, 8)}`,
+    personaId: persona.id,
+    personaName: persona.name,
+    platformId,
+    platformName,
+    aspectRatio,
+    topic,
+    title: planned.title,
+    titleOptions: planned.titleOptions,
+    body: planned.body,
+    hashtags: planned.hashtags,
+    spokenScript: planned.spokenScript,
+    visualStyle: persona.profile.visualStyle,
+    contentSignature,
+    slides: planned.slides,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  mutateStore((s) => {
+    if (!Array.isArray(s.ipPosts)) s.ipPosts = [];
+    s.ipPosts.unshift(entity);
+  }, deps.customStorePath);
+
+  return entity;
+}
+
+function scheduleAsyncSlideQa(params: {
+  postId: string;
+  slides: Array<{ id: string; imageUrl: string; visualBrief: string }>;
+  faceLockImageUrl?: string;
+  aspectRatio: AspectRatio;
+  visualStyle?: PersonaEntity['profile']['visualStyle'];
+  settings: ProviderSettings;
+  runQaFn: typeof runPhotoShootVisionQa;
+  customStorePath?: string;
+}): Promise<void> {
+  const tasks = params.slides.map(async (sl) => {
+    let review: VisionQaReview;
+    try {
+      review = await params.runQaFn({
+        candidateImageUrl: sl.imageUrl,
+        faceLockImageUrl: params.faceLockImageUrl,
+        sceneName: sl.visualBrief,
+        aspectRatio: params.aspectRatio,
+        visualStyle: params.visualStyle,
+        settings: params.settings,
+      });
+    } catch (err) {
+      review = {
+        status: 'error',
+        summary: `异步视觉质检异常：${err instanceof Error ? err.message : '未知错误'}`,
+        issues: [],
+        checkedAt: new Date().toISOString(),
+        rubricSource: 'ip-photo-qa',
+      };
+    }
+    try {
+      mutateStore((s) => {
+        const post = (s.ipPosts || []).find((p) => p.id === params.postId);
+        if (!post) return;
+        const target = post.slides.find((x) => x.id === sl.id);
+        if (!target) return;
+        target.qaReview = review;
+        post.updatedAt = new Date().toISOString();
+      }, params.customStorePath);
+    } catch {
+      // ignore if deleted
+    }
+  });
+  return Promise.allSettled(tasks).then(() => undefined);
+}
+
+/**
+ * 确定本次需要生成底图的目标页清单（用于先计算精准扣费次数）。
+ */
+export function resolveTargetSlidesForGeneration(
+  post: IpPostEntity,
+  slideIds?: string[]
+): IpPostSlide[] {
+  if (Array.isArray(slideIds) && slideIds.length > 0) {
+    const wanted = new Set(slideIds);
+    return post.slides.filter((s) => wanted.has(s.id));
+  }
+  const missing = post.slides.filter((s) => !s.imageUrl);
+  return missing.length > 0 ? missing : post.slides;
+}
+
+/**
+ * 并发为图文笔记的指定页（或全部待出图页）生成锁脸场景底图：
+ * - 自动绑定 <Picture 1> 锁脸母版；
+ * - 生成后立即落盘返回原图（先展示），后台异步执行 Vision QA 挂黄牌。
+ */
+export async function generateIpPostSlideImages(
+  params: {
+    postId: string;
+    slideIds?: string[];
+  },
+  deps: IpPostDeps = {}
+): Promise<{
+  post: IpPostEntity;
+  generatedSlideIds: string[];
+  succeededCount: number;
+  failedCount: number;
+  qaPromise: Promise<void>;
+}> {
+  const store = loadStore(deps.customStorePath);
+  const post = (store.ipPosts || []).find((p) => p.id === params.postId);
+  if (!post) throw new Error('图文笔记不存在');
+
+  const persona = store.personas.find((p) => p.id === post.personaId);
+  if (!persona) throw new Error('关联的个人 IP 不存在');
+
+  const targets = resolveTargetSlidesForGeneration(post, params.slideIds);
+  if (targets.length === 0) {
+    throw new Error('没有需要生成配图的页面');
+  }
+
+  const settings = deps.settingsOverride || getEffectiveSettings();
+  const genFn = deps.generateImageFn || generateImageWithProvider;
+  const planSlideFn = deps.planSlidePromptFn || planPhotoShootPrompt;
+  const qaFn = deps.runQaFn || runPhotoShootVisionQa;
+
+  const slots = buildPhotoShootReferenceSlots({ persona });
+  const referenceUrls = slots.map((s) => s.imageUrl);
+  const cropRightFaceUrls = new Set(
+    slots.filter((s) => s.cropRightFace).map((s) => s.imageUrl)
+  );
+
+  // 标记生成中
+  mutateStore((s) => {
+    const p = (s.ipPosts || []).find((x) => x.id === params.postId);
+    if (!p) return;
+    const idSet = new Set(targets.map((t) => t.id));
+    for (const sl of p.slides) {
+      if (idSet.has(sl.id)) {
+        sl.generationStatus = 'generating';
+        sl.generationError = undefined;
+      }
+    }
+    p.updatedAt = new Date().toISOString();
+  }, deps.customStorePath);
+
+  const results = await Promise.allSettled<{ slideId: string; image: GeneratedImageResult; prompt: string }>(
+    targets.map(async (slide) => {
+      let prompt = (slide.imagePrompt || '').trim();
+      if (!prompt) {
+        const planned = await planSlideFn({
+          persona,
+          sceneId: slide.sceneId && slide.sceneId !== 'custom' ? slide.sceneId : undefined,
+          platformId: post.platformId,
+          aspectRatio: post.aspectRatio,
+          customPromptNote: slide.visualBrief,
+          slots,
+          settings,
+        });
+        prompt = planned.imagePrompt;
+      }
+      const image = await genFn({
+        prompt,
+        aspectRatio: post.aspectRatio,
+        referenceUrls,
+        cropRightFaceUrls: cropRightFaceUrls.size > 0 ? cropRightFaceUrls : undefined,
+        settings,
+      });
+      return { slideId: slide.id, image, prompt };
+    })
+  );
+
+  const now = new Date().toISOString();
+  const generatedSlideIds: string[] = [];
+  const qaTargets: Array<{ id: string; imageUrl: string; visualBrief: string }> = [];
+  const errors: string[] = [];
+
+  let updatedPost: IpPostEntity = post;
+  mutateStore((s) => {
+    const p = (s.ipPosts || []).find((x) => x.id === params.postId);
+    if (!p) return;
+
+    results.forEach((res, idx) => {
+      const targetId = targets[idx]!.id;
+      const sl = p.slides.find((x) => x.id === targetId);
+      if (!sl) return;
+
+      if (res.status === 'fulfilled') {
+        sl.imageUrl = res.value.image.imageUrl;
+        sl.imagePrompt = res.value.prompt;
+        sl.generationStatus = 'ready';
+        sl.generationError = undefined;
+        sl.qaReview = settings.enableVisionQa
+          ? {
+              status: 'pending',
+              summary: '正在后台执行视觉质检，成图已可立即排版导出…',
+              issues: [],
+              checkedAt: now,
+              rubricSource: 'ip-photo-qa',
+            }
+          : undefined;
+        generatedSlideIds.push(sl.id);
+        qaTargets.push({ id: sl.id, imageUrl: sl.imageUrl, visualBrief: sl.visualBrief });
+      } else {
+        const msg = res.reason instanceof Error ? res.reason.message : '配图生成失败';
+        sl.generationStatus = 'error';
+        sl.generationError = msg;
+        errors.push(msg);
+      }
+    });
+
+    p.updatedAt = now;
+    updatedPost = { ...p, slides: p.slides.map((sl) => ({ ...sl })) };
+  }, deps.customStorePath);
+
+  if (generatedSlideIds.length === 0) {
+    throw new Error(errors[0] || '图文配图生成失败，请稍后重试');
+  }
+
+  const qaPromise =
+    settings.enableVisionQa && qaTargets.length > 0
+      ? scheduleAsyncSlideQa({
+          postId: post.id,
+          slides: qaTargets,
+          faceLockImageUrl: getPersonaFaceLockUrl(persona),
+          aspectRatio: post.aspectRatio,
+          visualStyle: post.visualStyle,
+          settings,
+          runQaFn: qaFn,
+          customStorePath: deps.customStorePath,
+        })
+      : Promise.resolve();
+
+  return {
+    post: updatedPost,
+    generatedSlideIds,
+    succeededCount: generatedSlideIds.length,
+    failedCount: targets.length - generatedSlideIds.length,
+    qaPromise,
+  };
+}
+
+export interface UpdateIpPostSlidePatch {
+  id: string;
+  visualBrief?: string;
+  imageUrl?: string;
+  overlayTemplate?: PostOverlayTemplateId;
+  overlayTheme?: PostOverlayThemeId;
+  overlayPosition?: 'top' | 'bottom' | 'left';
+  overlayBadge?: string;
+  overlayHeadline?: string;
+  overlaySubline?: string;
+  overlayFontScale?: number;
+}
+
+export function updateIpPost(
+  postId: string,
+  patch: {
+    title?: string;
+    body?: string;
+    hashtags?: string[];
+    spokenScript?: string;
+    starred?: boolean;
+    slides?: UpdateIpPostSlidePatch[];
+  },
+  customStorePath?: string
+): IpPostEntity | null {
+  let updated: IpPostEntity | null = null;
+  mutateStore((s) => {
+    const p = (s.ipPosts || []).find((x) => x.id === postId);
+    if (!p) return;
+
+    if (typeof patch.title === 'string') p.title = patch.title.trim().slice(0, 80);
+    if (typeof patch.body === 'string') p.body = patch.body.slice(0, 8000);
+    if (Array.isArray(patch.hashtags)) {
+      p.hashtags = patch.hashtags
+        .map((h) => String(h).trim().replace(/^#+/, '').slice(0, 30))
+        .filter(Boolean)
+        .slice(0, 12);
+    }
+    if (typeof patch.spokenScript === 'string') {
+      p.spokenScript = patch.spokenScript.slice(0, 1200);
+    }
+    if (typeof patch.starred === 'boolean') p.starred = patch.starred;
+
+    if (Array.isArray(patch.slides)) {
+      for (const sp of patch.slides) {
+        const target = p.slides.find((sl) => sl.id === sp.id);
+        if (!target) continue;
+        if (typeof sp.visualBrief === 'string') target.visualBrief = sp.visualBrief.trim().slice(0, 160);
+        if (typeof sp.imageUrl === 'string' && sp.imageUrl.startsWith('/media/')) {
+          target.imageUrl = sp.imageUrl;
+          target.generationStatus = 'ready';
+          target.generationError = undefined;
+        }
+        if (sp.overlayTemplate) target.overlayTemplate = sp.overlayTemplate;
+        if (sp.overlayTheme) target.overlayTheme = sp.overlayTheme;
+        if (sp.overlayPosition) target.overlayPosition = sp.overlayPosition;
+        if (typeof sp.overlayBadge === 'string') target.overlayBadge = sp.overlayBadge.slice(0, 24);
+        if (typeof sp.overlayHeadline === 'string') {
+          target.overlayHeadline = sp.overlayHeadline.slice(0, 48);
+        }
+        if (typeof sp.overlaySubline === 'string') {
+          target.overlaySubline = sp.overlaySubline.slice(0, 96);
+        }
+        if (typeof sp.overlayFontScale === 'number' && Number.isFinite(sp.overlayFontScale)) {
+          target.overlayFontScale = Math.max(0.75, Math.min(1.5, sp.overlayFontScale));
+        }
+      }
+    }
+
+    p.updatedAt = new Date().toISOString();
+    updated = { ...p, slides: p.slides.map((sl) => ({ ...sl })) };
+  }, customStorePath);
+  return updated;
+}
+
+export function deleteIpPost(postId: string, customStorePath?: string): boolean {
+  let deleted = false;
+  mutateStore((s) => {
+    if (!Array.isArray(s.ipPosts)) return;
+    const idx = s.ipPosts.findIndex((x) => x.id === postId);
+    if (idx >= 0) {
+      s.ipPosts.splice(idx, 1);
+      deleted = true;
+    }
+  }, customStorePath);
+  return deleted;
+}

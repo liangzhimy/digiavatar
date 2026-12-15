@@ -7,10 +7,12 @@ import type {
   CandidateImage,
   IpPhotoShootEntity,
   IpPlatformCardPublic,
+  IpPostEntity,
   PersonaEntity,
   PersonaVariant,
   PhotoSceneTemplatePublic,
   RefineReferenceAttachment,
+  StagePrefillHandoff,
   VaultCatalogItem,
   VideoClipEntity,
   VideoCreditCosts,
@@ -29,6 +31,7 @@ import {
   type IpWorkspaceMode,
 } from './components/IpHomeView.js';
 import { PhotoShootView } from './components/PhotoShootView.js';
+import { PostStudioView } from './components/PostStudioView.js';
 import { useI18n } from './i18n/index.js';
 import {
   IconAlert,
@@ -161,6 +164,8 @@ const StudioWorkspace: React.FC = () => {
   const [ipPlatforms, setIpPlatforms] = useState<IpPlatformCardPublic[]>([]);
   const [photoScenes, setPhotoScenes] = useState<PhotoSceneTemplatePublic[]>([]);
   const [photoShoots, setPhotoShoots] = useState<IpPhotoShootEntity[]>([]);
+  const [ipPosts, setIpPosts] = useState<IpPostEntity[]>([]);
+  const [stagePrefill, setStagePrefill] = useState<StagePrefillHandoff | null>(null);
   const [videoClips, setVideoClips] = useState<VideoClipEntity[]>([]);
   const [activeVideoClipId, setActiveVideoClipId] = useState<string>('');
   const [avatarStages, setAvatarStages] = useState<AvatarStageEntity[]>([]);
@@ -234,7 +239,7 @@ const StudioWorkspace: React.FC = () => {
   }, []);
 
   const loadAll = useCallback(async () => {
-    const [pRes, vRes, accRes, styleRes, clipRes, stageRes, platformRes, sceneRes, shootRes] =
+    const [pRes, vRes, accRes, styleRes, clipRes, stageRes, platformRes, sceneRes, shootRes, postRes] =
       await Promise.all([
         api.listPersonas(),
         api.getVaultCatalog({ limit: 1 }),
@@ -245,11 +250,13 @@ const StudioWorkspace: React.FC = () => {
         api.listIpPlatforms().catch(() => ({ platforms: [] })),
         api.listPhotoScenes().catch(() => ({ scenes: [] })),
         api.listPhotoShoots().catch(() => ({ shoots: [] })),
+        api.listIpPosts().catch(() => ({ posts: [] })),
       ]);
     setPersonas(pRes.personas);
     setIpPlatforms(platformRes.platforms);
     setPhotoScenes(sceneRes.scenes);
     setPhotoShoots(shootRes.shoots);
+    setIpPosts(postRes.posts);
     setVaultCount(vRes.totalLibraryCount || vRes.counts.all);
     if (accRes) setAccountData(accRes);
     if (styleRes?.styles) setVisualStyles(styleRes.styles);
@@ -327,6 +334,35 @@ const StudioWorkspace: React.FC = () => {
   const removePhotoShoot = useCallback((shootId: string) => {
     setPhotoShoots((prev) => prev.filter((s) => s.id !== shootId));
   }, []);
+
+  const upsertIpPost = useCallback((updated: IpPostEntity) => {
+    setIpPosts((prev) => {
+      const idx = prev.findIndex((p) => p.id === updated.id);
+      if (idx === -1) return [updated, ...prev];
+      const next = prev.slice();
+      next[idx] = updated;
+      return next;
+    });
+  }, []);
+
+  const removeIpPost = useCallback((postId: string) => {
+    setIpPosts((prev) => prev.filter((p) => p.id !== postId));
+  }, []);
+
+  const handleConvertPostToSpokenVideo = useCallback(
+    (post: IpPostEntity) => {
+      setDrawerMode(null);
+      setStagePrefill({
+        personaId: post.personaId,
+        speechScript: post.spokenScript || post.body.slice(0, 120),
+        title: post.title,
+        nonce: Date.now(),
+      });
+      setWorkspaceMode('avatar-stage');
+      notify(`已将「${post.title}」的口播稿与主角带入数字主播台，点击生成即可拍配套短视频`);
+    },
+    [notify]
+  );
 
   const handleSendPhotoToVideo = useCallback(
     async (shoot: IpPhotoShootEntity, candidate: CandidateImage) => {
@@ -983,11 +1019,15 @@ const StudioWorkspace: React.FC = () => {
                 ? activePersona
                   ? photoShoots.filter((s) => s.personaId === activePersona.id).length
                   : photoShoots.length
-                : entry.mode === 'video'
-                  ? videoClips.length
-                  : entry.mode === 'avatar-stage'
-                    ? avatarStages.length
-                    : null;
+                : entry.mode === 'post-studio'
+                  ? activePersona
+                    ? ipPosts.filter((p) => p.personaId === activePersona.id).length
+                    : ipPosts.length
+                  : entry.mode === 'video'
+                    ? videoClips.length
+                    : entry.mode === 'avatar-stage'
+                      ? avatarStages.length
+                      : null;
             return (
               <button
                 key={entry.mode}
@@ -1174,8 +1214,25 @@ const StudioWorkspace: React.FC = () => {
             onSendToVideo={handleSendPhotoToVideo}
             onNotify={notify}
           />
-        ) : workspaceMode === 'post-studio' ||
-          workspaceMode === 'asset-hub' ? (
+        ) : workspaceMode === 'post-studio' ? (
+          <PostStudioView
+            persona={activePersona}
+            platforms={ipPlatforms}
+            posts={ipPosts}
+            shoots={photoShoots}
+            theme={theme}
+            onToggleTheme={() =>
+              setTheme((th) => (th === 'atelier-light' ? 'darkroom' : 'atelier-light'))
+            }
+            onPostUpserted={upsertIpPost}
+            onPostDeleted={removeIpPost}
+            onAccountUpdated={updateAccountUser}
+            onOpenMemberCenter={() => setMemberOpen(true)}
+            onCreateIp={() => setCreateOpen(true)}
+            onConvertToSpokenVideo={handleConvertPostToSpokenVideo}
+            onNotify={notify}
+          />
+        ) : workspaceMode === 'asset-hub' ? (
           <IpWorkshopPlaceholder
             mode={workspaceMode}
             personaName={activePersona?.name}
@@ -1199,6 +1256,7 @@ const StudioWorkspace: React.FC = () => {
             onRefreshAccount={() => void refreshAccount()}
             onOpenMemberCenter={() => setMemberOpen(true)}
             onNotify={notify}
+            prefill={stagePrefill}
           />
         ) : workspaceMode === 'video' ? (
           <VideoWorkbenchView

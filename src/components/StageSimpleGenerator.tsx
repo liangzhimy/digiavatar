@@ -8,6 +8,7 @@ import type {
   StageActionTemplateCategory,
   StageActionTemplatePublic,
   StageBatchJob,
+  StagePrefillHandoff,
   VideoCreditCosts,
   VisualStylePresetPublic,
 } from '../types.js';
@@ -60,6 +61,7 @@ export interface StageSimpleGeneratorProps {
   onOpenMemberCenter: () => void;
   onEnterProMode: () => void;
   onNotify: (msg: string) => void;
+  prefill?: StagePrefillHandoff | null;
 }
 
 const SIMPLE_CAT_SHORT: Record<StageActionTemplateCategory, string> = {
@@ -93,6 +95,7 @@ export const StageSimpleGenerator: React.FC<StageSimpleGeneratorProps> = ({
   onOpenMemberCenter,
   onEnterProMode,
   onNotify,
+  prefill,
 }) => {
   const sortedTemplates = useMemo(() => sortTemplatesForSimpleMode(templates), [templates]);
 
@@ -134,6 +137,38 @@ export const StageSimpleGenerator: React.FC<StageSimpleGeneratorProps> = ({
   const [scriptText, setScriptText] = useState<string>('');
   const scriptTouchedRef = useRef(false);
   const lastTemplateIdRef = useRef<string>('');
+  const appliedPrefillNonceRef = useRef<number>(0);
+  const appliedTemplateNonceRef = useRef<number>(0);
+
+  // 一鱼多吃联动：从爆款图文工坊一键带入人物与口播稿
+  useEffect(() => {
+    if (!prefill) return;
+    if (prefill.nonce !== appliedPrefillNonceRef.current) {
+      appliedPrefillNonceRef.current = prefill.nonce;
+      if (prefill.personaId) {
+        setSelectedPersonaId(prefill.personaId);
+      }
+      if (prefill.speechScript.trim()) {
+        scriptTouchedRef.current = true;
+        setScriptText(prefill.speechScript.trim());
+      }
+    }
+    if (sortedTemplates.length > 0 && prefill.nonce !== appliedTemplateNonceRef.current) {
+      appliedTemplateNonceRef.current = prefill.nonce;
+      const charCount = prefill.speechScript.replace(/\s+/g, '').length;
+      const talkTpl =
+        (charCount > 70
+          ? sortedTemplates.find((t) => t.id === 'talk-knowledge-30s')
+          : sortedTemplates.find((t) => t.id === 'talk-ecommerce-15s')) ||
+        sortedTemplates.find((t) => t.id === 'talk-knowledge-30s') ||
+        sortedTemplates.find((t) => t.kind === 'talking_script') ||
+        sortedTemplates[0];
+      if (talkTpl) {
+        lastTemplateIdRef.current = talkTpl.id;
+        setSelectedTemplateId(talkTpl.id);
+      }
+    }
+  }, [prefill, sortedTemplates]);
 
   useEffect(() => {
     if (!selectedTemplate) return;

@@ -7,6 +7,7 @@ import type {
   PersonaEntity,
   StageActionTemplatePublic,
   StageFramingPreset,
+  StagePrefillHandoff,
   VideoAspectRatio,
   VideoCreditCosts,
   VideoResolution,
@@ -51,6 +52,7 @@ export interface AvatarStageViewProps {
   onRefreshAccount: () => void;
   onOpenMemberCenter: () => void;
   onNotify: (msg: string) => void;
+  prefill?: StagePrefillHandoff | null;
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -75,6 +77,7 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
   onRefreshAccount,
   onOpenMemberCenter,
   onNotify,
+  prefill,
 }) => {
   const activeStage = useMemo(
     () => stages.find((s) => s.id === activeStageId) || stages[0] || null,
@@ -83,6 +86,12 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
 
   // 默认极简模式（选人物 + 选模板 + 文案生成），全部复杂功能收拢在「高级选项」按钮内可切入完整专业主播台
   const [viewMode, setViewMode] = useState<'simple' | 'pro'>('simple');
+
+  useEffect(() => {
+    if (prefill?.nonce) {
+      setViewMode('simple');
+    }
+  }, [prefill?.nonce]);
 
   // 顶部 1 → 2 → 3 向导步骤状态（含智能默认着陆）
   const [wizardStep, setWizardStep] = useState<StageWizardStep>(() =>
@@ -404,6 +413,7 @@ export const AvatarStageView: React.FC<AvatarStageViewProps> = ({
           onOpenMemberCenter={onOpenMemberCenter}
           onEnterProMode={() => setViewMode('pro')}
           onNotify={onNotify}
+          prefill={prefill}
         />
       </main>
     );

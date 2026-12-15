@@ -170,6 +170,65 @@ export interface IpPhotoShootEntity {
   updatedAt: string;
 }
 
+export type PostOverlayTemplateId =
+  | 'xhs-bold'
+  | 'editorial'
+  | 'minimal-card'
+  | 'wechat-banner'
+  | 'clean-photo';
+
+export type PostOverlayThemeId =
+  | 'warm-ivory'
+  | 'obsidian-gold'
+  | 'editorial-dark'
+  | 'cream-sage';
+
+export type PostSlideRole = 'cover' | 'scene' | 'point' | 'summary';
+
+export interface IpPostSlide {
+  id: string;
+  index: number;
+  role: PostSlideRole;
+  sceneId?: string;
+  visualBrief: string;
+  /** 仅服务端保存的配图摄影提示词，严禁透传前端 */
+  imagePrompt?: string;
+  imageUrl?: string;
+  generationStatus: 'idle' | 'generating' | 'ready' | 'error';
+  generationError?: string;
+  qaReview?: VisionQaReview;
+  overlayTemplate: PostOverlayTemplateId;
+  overlayTheme: PostOverlayThemeId;
+  overlayPosition: 'top' | 'bottom' | 'left';
+  overlayBadge: string;
+  overlayHeadline: string;
+  overlaySubline: string;
+  overlayFontScale: number;
+}
+
+export interface IpPostEntity {
+  id: string;
+  personaId: string;
+  personaName: string;
+  platformId: string;
+  platformName: string;
+  aspectRatio: AspectRatio;
+  topic: string;
+  title: string;
+  titleOptions: string[];
+  body: string;
+  hashtags: string[];
+  /** 一鱼多吃：由本篇图文提炼的 15~30 秒配套口播短视频脚本 */
+  spokenScript: string;
+  visualStyle?: PersonaVisualStyle;
+  /** 平台卡 + 图文策划 Overlay + 画风内容哈希签名，仅服务端留存 */
+  contentSignature?: string;
+  slides: IpPostSlide[];
+  starred?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface VisionQaIssue {
   category: string;
   severity: 'high' | 'medium' | 'low';
@@ -608,6 +667,7 @@ export interface AppStoreData {
   videoClips?: VideoClipEntity[];
   avatarStages?: AvatarStageEntity[];
   photoShoots?: IpPhotoShootEntity[];
+  ipPosts?: IpPostEntity[];
   favoriteYoliokuIds: string[];
   settings: Partial<ProviderSettings>;
   updatedAt: string;

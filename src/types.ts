@@ -422,6 +422,67 @@ export interface IpPhotoShootEntity {
   updatedAt: string;
 }
 
+export type PostOverlayTemplateId =
+  | 'xhs-bold'
+  | 'editorial'
+  | 'minimal-card'
+  | 'wechat-banner'
+  | 'clean-photo';
+
+export type PostOverlayThemeId =
+  | 'warm-ivory'
+  | 'obsidian-gold'
+  | 'editorial-dark'
+  | 'cream-sage';
+
+export type PostSlideRole = 'cover' | 'scene' | 'point' | 'summary';
+
+export interface IpPostSlide {
+  id: string;
+  index: number;
+  role: PostSlideRole;
+  sceneId?: string;
+  visualBrief: string;
+  imageUrl?: string;
+  generationStatus: 'idle' | 'generating' | 'ready' | 'error';
+  generationError?: string;
+  qaReview?: VisionQaReview;
+  overlayTemplate: PostOverlayTemplateId;
+  overlayTheme: PostOverlayThemeId;
+  overlayPosition: 'top' | 'bottom' | 'left';
+  overlayBadge: string;
+  overlayHeadline: string;
+  overlaySubline: string;
+  overlayFontScale: number;
+}
+
+export interface IpPostEntity {
+  id: string;
+  personaId: string;
+  personaName: string;
+  platformId: string;
+  platformName: string;
+  aspectRatio: AspectRatio;
+  topic: string;
+  title: string;
+  titleOptions: string[];
+  body: string;
+  hashtags: string[];
+  spokenScript: string;
+  visualStyle?: PersonaVisualStyle;
+  starred?: boolean;
+  slides: IpPostSlide[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StagePrefillHandoff {
+  personaId: string;
+  speechScript: string;
+  title?: string;
+  nonce: number;
+}
+
 export interface PersonaProfile {
   archetype: string;
   gender: PersonaGender;

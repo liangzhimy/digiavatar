@@ -39,6 +39,15 @@ import {
   updatePhotoShoot,
 } from './ip/photoShootService.js';
 import {
+  createPlannedIpPost,
+  deleteIpPost,
+  generateIpPostSlideImages,
+  getIpPostById,
+  listIpPosts,
+  resolveTargetSlidesForGeneration,
+  updateIpPost,
+} from './ip/ipPostService.js';
+import {
   chatAndPlanRefine,
   generateVariantDirectly,
 } from './refine/refineService.js';
@@ -108,6 +117,7 @@ import type {
   CharacterRefinePart,
   CharacterStandardId,
   IpPhotoShootEntity,
+  IpPostEntity,
   PersonaEntity,
   PersonaProfile,
   PersonaVariant,
@@ -310,6 +320,49 @@ export function sanitizePhotoShootForClient(shoot: IpPhotoShootEntity) {
       aspectRatio: c.aspectRatio,
       createdAt: c.createdAt,
       qaReview: sanitizeVisionQaForClient(c.qaReview),
+    })),
+  };
+}
+
+/**
+ * 面向前端用户的爆款图文严格脱敏投影：
+ * 彻底剥离内部摄影提示词（imagePrompt）与内容哈希签名。
+ */
+export function sanitizeIpPostForClient(post: IpPostEntity) {
+  return {
+    id: post.id,
+    personaId: post.personaId,
+    personaName: post.personaName,
+    platformId: post.platformId,
+    platformName: post.platformName,
+    aspectRatio: post.aspectRatio,
+    topic: post.topic,
+    title: post.title,
+    titleOptions: post.titleOptions,
+    body: post.body,
+    hashtags: post.hashtags,
+    spokenScript: post.spokenScript,
+    visualStyle: post.visualStyle,
+    starred: post.starred,
+    createdAt: post.createdAt,
+    updatedAt: post.updatedAt,
+    slides: post.slides.map((sl) => ({
+      id: sl.id,
+      index: sl.index,
+      role: sl.role,
+      sceneId: sl.sceneId,
+      visualBrief: sl.visualBrief,
+      imageUrl: sl.imageUrl,
+      generationStatus: sl.generationStatus,
+      generationError: sl.generationError,
+      qaReview: sanitizeVisionQaForClient(sl.qaReview),
+      overlayTemplate: sl.overlayTemplate,
+      overlayTheme: sl.overlayTheme,
+      overlayPosition: sl.overlayPosition,
+      overlayBadge: sl.overlayBadge,
+      overlayHeadline: sl.overlayHeadline,
+      overlaySubline: sl.overlaySubline,
+      overlayFontScale: sl.overlayFontScale,
     })),
   };
 }
@@ -612,6 +665,113 @@ app.delete('/api/photo-shoots/:id/candidates/:candId', (req, res) => {
     return;
   }
   res.json({ shoot: sanitizePhotoShootForClient(updated) });
+});
+
+// ==================== 爆款图文工坊 API（选题策划 + 并发配图 + 叠字编辑保存） ====================
+app.get('/api/ip-posts', (req, res) => {
+  const personaId = typeof req.query.personaId === 'string' ? req.query.personaId : undefined;
+  const posts = listIpPosts(personaId).map(sanitizeIpPostForClient);
+  res.json({ posts });
+});
+
+app.get('/api/ip-posts/:id', (req, res) => {
+  const post = getIpPostById(req.params.id);
+  if (!post) {
+    res.status(404).json({ error: '图文笔记不存在' });
+    return;
+  }
+  res.json({ post: sanitizeIpPostForClient(post) });
+});
+
+app.post('/api/ip-posts/plan', async (req, res) => {
+  const body = req.body || {};
+  try {
+    const post = await createPlannedIpPost({
+      personaId: String(body.personaId || '').trim(),
+      platformId: typeof body.platformId === 'string' ? body.platformId : undefined,
+      topic: String(body.topic || '').trim(),
+      slideCount: typeof body.slideCount === 'number' ? body.slideCount : undefined,
+      aspectRatio: typeof body.aspectRatio === 'string' ? (body.aspectRatio as AspectRatio) : undefined,
+    });
+    res.status(201).json({ post: sanitizeIpPostForClient(post) });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : '图文策划生成失败' });
+  }
+});
+
+app.patch('/api/ip-posts/:id', (req, res) => {
+  const body = req.body || {};
+  const updated = updateIpPost(req.params.id, {
+    title: typeof body.title === 'string' ? body.title : undefined,
+    body: typeof body.body === 'string' ? body.body : undefined,
+    hashtags: Array.isArray(body.hashtags) ? body.hashtags : undefined,
+    spokenScript: typeof body.spokenScript === 'string' ? body.spokenScript : undefined,
+    starred: typeof body.starred === 'boolean' ? body.starred : undefined,
+    slides: Array.isArray(body.slides) ? body.slides : undefined,
+  });
+  if (!updated) {
+    res.status(404).json({ error: '图文笔记不存在' });
+    return;
+  }
+  res.json({ post: sanitizeIpPostForClient(updated) });
+});
+
+app.post('/api/ip-posts/:id/generate-images', async (req, res) => {
+  const user = getRequestUser(req);
+  const existing = getIpPostById(req.params.id);
+  if (!existing) {
+    res.status(404).json({ error: '图文笔记不存在' });
+    return;
+  }
+  const slideIds = Array.isArray(req.body?.slideIds)
+    ? (req.body.slideIds as unknown[]).filter((x): x is string => typeof x === 'string')
+    : undefined;
+  const targets = resolveTargetSlidesForGeneration(existing, slideIds);
+  const cost = Math.max(1, targets.length);
+
+  const charge = billingService.consumeCredit(user.id, cost, `爆款图文配图生成（${cost} 张）`);
+  if (!charge.ok) {
+    res.status(402).json({
+      error: '当前生图次数已用完，请使用兑换码充值或开通首月 1 折包月会员',
+      code: 'QUOTA_EXCEEDED',
+    });
+    return;
+  }
+
+  try {
+    const result = await generateIpPostSlideImages({
+      postId: existing.id,
+      slideIds,
+    });
+    if (result.failedCount > 0) {
+      billingService.refundCredit(
+        user.id,
+        result.failedCount,
+        `图文配图部分失败退回 ${result.failedCount} 次`
+      );
+    }
+    void result.qaPromise;
+    res.json({
+      post: sanitizeIpPostForClient(result.post),
+      generatedSlideIds: result.generatedSlideIds,
+      user: sanitizeUserForClient(billingService.getOrDefaultUser(user.id)),
+    });
+  } catch (err) {
+    billingService.refundCredit(user.id, cost, '图文配图生成失败自动退回');
+    res.status(500).json({
+      error: err instanceof Error ? err.message : '图文配图生成失败',
+      user: sanitizeUserForClient(billingService.getOrDefaultUser(user.id)),
+    });
+  }
+});
+
+app.delete('/api/ip-posts/:id', (req, res) => {
+  const ok = deleteIpPost(req.params.id);
+  if (!ok) {
+    res.status(404).json({ error: '图文笔记不存在' });
+    return;
+  }
+  res.json({ ok: true });
 });
 
 // ==================== 人物 CRUD ====================
