@@ -200,6 +200,19 @@ export interface PhotoCampaignIdea {
   createdAt: string;
 }
 
+/** 实拍氛围参考图融图模式：原创重构（默认高原创） vs 贴近氛围（高还原实拍质感） */
+export type PhotoReferenceFusionMode = 'original' | 'close_vibe';
+
+/** 从真实平台参考图提炼的可迁移摄影基因（不含原图人物五官与水印） */
+export interface PhotoReferenceDna {
+  lightingAndColor: string;
+  cameraAndLens: string;
+  environmentTexture: string;
+  poseAndMood: string;
+  sourceRealismRisk?: 'real_candid' | 'polished' | 'ai_or_heavy_filter';
+  sourceRiskNote?: string;
+}
+
 /** 个人 IP 场景写真拍摄记录 */
 export interface IpPhotoShootEntity {
   id: string;
@@ -217,6 +230,10 @@ export interface IpPhotoShootEntity {
   customPromptNote?: string;
   productImageUrl?: string;
   productName?: string;
+  /** 可选：用于去 AI 感双图重构融合的平台实拍氛围参考图 */
+  styleReferenceImageUrl?: string;
+  styleReferenceMode?: PhotoReferenceFusionMode;
+  styleReferenceSummary?: string;
   visualStyle?: PersonaVisualStyle;
   /** 所选去 AI 感摄影 Skill（默认自动启用 isDefault；传 'none' 表示关闭） */
   realismSkillId?: string;

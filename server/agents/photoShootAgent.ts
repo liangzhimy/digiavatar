@@ -9,6 +9,8 @@ import type {
   PhotoCampaignIdea,
   PhotoCampaignShotDraft,
   PhotoRealismSkillMetadata,
+  PhotoReferenceDna,
+  PhotoReferenceFusionMode,
   ProviderSettings,
   VisionQaReview,
 } from '../types.js';
@@ -36,10 +38,16 @@ import { resolvePersonaIpStrategy } from '../ip/ipStrategy.js';
 
 export interface PhotoShootReferenceSlot {
   index: number;
-  kind: 'face_lock' | 'outfit_look' | 'product';
+  kind: 'face_lock' | 'style_ref' | 'outfit_look' | 'product';
   label: string;
   imageUrl: string;
   cropRightFace?: boolean;
+}
+
+export function normalizePhotoReferenceFusionMode(
+  raw: unknown
+): PhotoReferenceFusionMode {
+  return raw === 'close_vibe' ? 'close_vibe' : 'original';
 }
 
 export interface PhotoShootPlanResult {
@@ -84,11 +92,14 @@ function coerceAspectRatio(raw: unknown, fallback: AspectRatio = '9:16'): Aspect
 /**
  * 按确定性槽位顺序装配场景写真参考图：
  * - <Picture 1>：人物锁脸母版（最高优先级，仅提供五官骨相与年龄气质）
- * - <Picture 2>（可选）：用户指定的衣橱/造型参考图（仅提供穿搭款式与发色线索）
- * - <Picture 2/3>（可选）：用户上传的同框商品/道具图
+ * - <Picture 2>（可选）：平台实拍氛围参考图（仅提取真实光线/色温/镜头/空气感，重构全新照片）
+ * - <Picture 2/3>（可选）：用户指定的衣橱/造型参考图（仅提供穿搭款式与发色线索）
+ * - <Picture 2/3/4>（可选）：用户上传的同框商品/道具图
  */
 export function buildPhotoShootReferenceSlots(params: {
   persona: PersonaEntity;
+  styleReferenceImageUrl?: string;
+  styleReferenceMode?: PhotoReferenceFusionMode;
   outfitVariantId?: string;
   productImageUrl?: string;
   productName?: string;
@@ -115,6 +126,21 @@ export function buildPhotoShootReferenceSlots(params: {
       label: `${params.persona.name} 锁脸母版（唯一面部骨相与身份锚点）`,
       imageUrl: faceUrl,
       cropRightFace: Boolean(faceVariant && !faceVariant.isFaceLockMaster),
+    });
+  }
+
+  const cleanStyleRefUrl = (params.styleReferenceImageUrl || '').trim();
+  if (cleanStyleRefUrl && !seenUrls.has(cleanStyleRefUrl)) {
+    seenUrls.add(cleanStyleRefUrl);
+    const mode = normalizePhotoReferenceFusionMode(params.styleReferenceMode);
+    slots.push({
+      index: slots.length + 1,
+      kind: 'style_ref',
+      label:
+        mode === 'close_vibe'
+          ? '实拍氛围参考图（贴近氛围模式：继承光线方向、镜头质感、色温与构图节奏，主体替换为数字人并微调细节，严禁原图换脸或带入水印）'
+          : '实拍氛围参考图（原创重构模式：仅提取真实光线、色温影调、镜头透视与松弛空气感，重新生成新穿搭与新构图，严禁照搬原人物或水印）',
+      imageUrl: cleanStyleRefUrl,
     });
   }
 
@@ -167,6 +193,8 @@ export function buildPhotoShootDirectorContext(params: {
   outfitNote?: string;
   customPromptNote?: string;
   realismSkillId?: string;
+  styleReferenceMode?: PhotoReferenceFusionMode;
+  styleReferenceDna?: PhotoReferenceDna | null;
   slots: PhotoShootReferenceSlot[];
   sceneDir?: string;
   platformDir?: string;
@@ -183,9 +211,10 @@ export function buildPhotoShootDirectorContext(params: {
   realismSkillName?: string;
   realismSkill: PhotoRealismSkillMetadata | null;
 } {
+  const hasStyleRef = params.slots.some((s) => s.kind === 'style_ref');
   const overlays = scanDiskOverlays({
     stage: 'photo-shoot',
-    scopes: ['generation'],
+    scopes: hasStyleRef ? ['generation', 'reference-fusion'] : ['generation'],
     overlayDir: params.overlayDir,
   });
   const scene = params.sceneId
@@ -254,6 +283,12 @@ export function buildPhotoShootDirectorContext(params: {
     },
     outfitNote: (params.outfitNote || '').trim() || undefined,
     customPromptNote: (params.customPromptNote || '').trim() || undefined,
+    styleReferenceFusion: hasStyleRef
+      ? {
+          mode: normalizePhotoReferenceFusionMode(params.styleReferenceMode),
+          dna: params.styleReferenceDna || undefined,
+        }
+      : undefined,
     referenceSlots: params.slots.map((s) => ({
       tag: `<Picture ${s.index}>`,
       kind: s.kind,
@@ -288,6 +323,8 @@ export async function planPhotoShootPrompt(params: {
   outfitNote?: string;
   customPromptNote?: string;
   realismSkillId?: string;
+  styleReferenceMode?: PhotoReferenceFusionMode;
+  styleReferenceDna?: PhotoReferenceDna | null;
   slots: PhotoShootReferenceSlot[];
   settings: ProviderSettings;
   signal?: AbortSignal;
@@ -304,6 +341,8 @@ export async function planPhotoShootPrompt(params: {
     outfitNote: params.outfitNote,
     customPromptNote: params.customPromptNote,
     realismSkillId: params.realismSkillId,
+    styleReferenceMode: params.styleReferenceMode,
+    styleReferenceDna: params.styleReferenceDna,
     slots: params.slots,
   });
 
@@ -643,6 +682,8 @@ export function buildMultiShotPhotoDirectorContext(params: {
   shotCount: number;
   outfitNote?: string;
   realismSkillId?: string;
+  styleReferenceMode?: PhotoReferenceFusionMode;
+  styleReferenceDna?: PhotoReferenceDna | null;
   plannedShots?: PhotoCampaignShotDraft[];
   slots: PhotoShootReferenceSlot[];
   sceneDir?: string;
@@ -660,9 +701,10 @@ export function buildMultiShotPhotoDirectorContext(params: {
   realismSkillName?: string;
   realismSkill: PhotoRealismSkillMetadata | null;
 } {
+  const hasStyleRef = params.slots.some((s) => s.kind === 'style_ref');
   const overlays = scanDiskOverlays({
     stage: 'photo-shoot',
-    scopes: ['multishot'],
+    scopes: hasStyleRef ? ['multishot', 'reference-fusion'] : ['multishot'],
     overlayDir: params.overlayDir,
   });
   const scene = params.sceneId
@@ -727,6 +769,12 @@ export function buildMultiShotPhotoDirectorContext(params: {
       colorPaletteNotes: p.colorPaletteNotes,
     },
     outfitNote: (params.outfitNote || '').trim() || undefined,
+    styleReferenceFusion: hasStyleRef
+      ? {
+          mode: normalizePhotoReferenceFusionMode(params.styleReferenceMode),
+          dna: params.styleReferenceDna || undefined,
+        }
+      : undefined,
     plannedShots:
       effectivePlanned.length > 0
         ? effectivePlanned.map((s, idx) => ({
@@ -785,6 +833,8 @@ export async function planMultiShotPhotoShoot(params: {
   shotCount: number;
   outfitNote?: string;
   realismSkillId?: string;
+  styleReferenceMode?: PhotoReferenceFusionMode;
+  styleReferenceDna?: PhotoReferenceDna | null;
   plannedShots?: PhotoCampaignShotDraft[];
   slots: PhotoShootReferenceSlot[];
   settings: ProviderSettings;
@@ -807,6 +857,8 @@ export async function planMultiShotPhotoShoot(params: {
     shotCount: effectiveShotCount,
     outfitNote: params.outfitNote,
     realismSkillId: params.realismSkillId,
+    styleReferenceMode: params.styleReferenceMode,
+    styleReferenceDna: params.styleReferenceDna,
     plannedShots: params.plannedShots,
     slots: params.slots,
   });
@@ -888,10 +940,139 @@ async function imageUrlToDataUri(imageUrl: string, maxEdge = 1024): Promise<stri
   return `data:image/jpeg;base64,${jpeg.toString('base64')}`;
 }
 
+const REFERENCE_DNA_CACHE_MAX = 48;
+const referenceDnaCache = new Map<string, PhotoReferenceDna>();
+
+export function clearReferencePhotoDnaCache(): void {
+  referenceDnaCache.clear();
+}
+
+export function buildReferencePhotoDnaContext(overlayDir?: string): {
+  promptText: string;
+  overlayHash: string;
+  loadedOverlays: string[];
+} {
+  const overlays = scanDiskOverlays({
+    stage: 'photo-shoot',
+    scopes: ['reference-dna'],
+    overlayDir,
+  });
+  const h = crypto.createHash('sha256');
+  const sections: string[] = [];
+  for (const ov of overlays) {
+    h.update(`${ov.id}:${ov.contentHash}\n`);
+    sections.push(`## ${ov.name}\n${ov.content}`);
+  }
+  return {
+    promptText: sections.join('\n\n'),
+    overlayHash: h.digest('hex').slice(0, 12),
+    loadedOverlays: overlays.map((o) => o.id),
+  };
+}
+
+export function formatReferenceDnaSummary(dna: PhotoReferenceDna | null | undefined): string | undefined {
+  if (!dna) return undefined;
+  const pieces = [dna.lightingAndColor, dna.cameraAndLens]
+    .map((x) => (x || '').trim().split(/[。；;\n]/)[0]?.trim() || '')
+    .filter(Boolean)
+    .slice(0, 2);
+  const base = pieces.join(' · ').slice(0, 72);
+  if (dna.sourceRealismRisk === 'ai_or_heavy_filter' && dna.sourceRiskNote?.trim()) {
+    return `${base ? `${base}｜` : ''}提示：${dna.sourceRiskNote.trim().slice(0, 40)}`;
+  }
+  return base || undefined;
+}
+
+/**
+ * 视觉拆解用户上传的平台实拍参考图：
+ * - 仅提取真实光学、色温、镜头透视、环境杂乱度与松弛感（剥离原图人脸与水印）；
+ * - 按（参考图 URL + .md 内容哈希）做内存 LRU 缓存，多镜连拍与批量企划仅调 1 次；
+ * - 若当前通道不支持视觉识别则优雅降级返回 null，不阻断多图融图主流程。
+ */
+export async function extractReferencePhotoDna(params: {
+  imageUrl: string;
+  settings: ProviderSettings;
+  overlayDir?: string;
+}): Promise<PhotoReferenceDna | null> {
+  const cleanUrl = (params.imageUrl || '').trim();
+  if (!cleanUrl) return null;
+
+  const ctx = buildReferencePhotoDnaContext(params.overlayDir);
+  if (!ctx.promptText.trim()) return null;
+
+  const urlHash = crypto.createHash('sha256').update(cleanUrl).digest('hex').slice(0, 24);
+  const cacheKey = `${urlHash}::${ctx.overlayHash}`;
+  const cached = referenceDnaCache.get(cacheKey);
+  if (cached) {
+    referenceDnaCache.delete(cacheKey);
+    referenceDnaCache.set(cacheKey, cached);
+    return cached;
+  }
+
+  let clientPack;
+  try {
+    clientPack = createOpenAiSdkClient(params.settings);
+  } catch {
+    return null;
+  }
+  if (clientPack.channel.isDeepseekOfficial) {
+    return null;
+  }
+
+  const dataUri = await imageUrlToDataUri(cleanUrl, 896);
+  if (!dataUri) return null;
+
+  try {
+    const completion = await clientPack.client.chat.completions.create({
+      model: clientPack.channel.modelName,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: ctx.promptText },
+            { type: 'image_url', image_url: { url: dataUri } },
+          ],
+        },
+      ],
+      max_tokens: 600,
+    });
+    const raw = completion.choices[0]?.message?.content || '';
+    const parsed = tryParseJsonFromLlm<Partial<PhotoReferenceDna>>(raw);
+    if (!parsed || (!parsed.lightingAndColor && !parsed.cameraAndLens && !parsed.environmentTexture)) {
+      return null;
+    }
+
+    const riskRaw = parsed.sourceRealismRisk;
+    const sourceRealismRisk: PhotoReferenceDna['sourceRealismRisk'] =
+      riskRaw === 'real_candid' || riskRaw === 'polished' || riskRaw === 'ai_or_heavy_filter'
+        ? riskRaw
+        : 'real_candid';
+
+    const dna: PhotoReferenceDna = {
+      lightingAndColor: String(parsed.lightingAndColor || '').trim().slice(0, 140),
+      cameraAndLens: String(parsed.cameraAndLens || '').trim().slice(0, 120),
+      environmentTexture: String(parsed.environmentTexture || '').trim().slice(0, 140),
+      poseAndMood: String(parsed.poseAndMood || '').trim().slice(0, 100),
+      sourceRealismRisk,
+      sourceRiskNote: String(parsed.sourceRiskNote || '').trim().slice(0, 80) || undefined,
+    };
+
+    if (referenceDnaCache.size >= REFERENCE_DNA_CACHE_MAX) {
+      const oldest = referenceDnaCache.keys().next().value;
+      if (oldest !== undefined) referenceDnaCache.delete(oldest);
+    }
+    referenceDnaCache.set(cacheKey, dna);
+    return dna;
+  } catch {
+    return null;
+  }
+}
+
 export function buildPhotoShootQaContext(params: {
   sceneName: string;
   aspectRatio: AspectRatio;
   hasFaceRef: boolean;
+  hasStyleRef?: boolean;
   hasProductRef: boolean;
   visualStyle?: PersonaVisualStyle;
   realismSkillId?: string;
@@ -913,7 +1094,7 @@ export function buildPhotoShootQaContext(params: {
 
   const parts: string[] = [
     `待检图片信息：场景「${params.sceneName}」，目标画幅 ${params.aspectRatio}。`,
-    `附图说明：第 1 张为待检场景写真成片${params.hasFaceRef ? '；随后附有【锁脸母版】供核验五官身份一致' : ''}${params.hasProductRef ? '；并附有【同框商品原图】供核验商品融合度' : ''}。`,
+    `附图说明：第 1 张为待检场景写真成片${params.hasFaceRef ? '；随后附有【锁脸母版】供核验五官身份一致' : ''}${params.hasStyleRef ? '；附有【实拍氛围参考图】供核验光影同源融合度与防过度雷同' : ''}${params.hasProductRef ? '；并附有【同框商品原图】供核验商品融合度' : ''}。`,
   ];
   for (const ov of qaOverlays) {
     parts.push(`=== ${ov.name} (${ov.id}) ===\n${ov.content}`);
@@ -944,6 +1125,7 @@ export function buildPhotoShootQaContext(params: {
 export async function runPhotoShootVisionQa(params: {
   candidateImageUrl: string;
   faceLockImageUrl?: string;
+  styleReferenceImageUrl?: string;
   productImageUrl?: string;
   sceneName: string;
   aspectRatio: AspectRatio;
@@ -956,6 +1138,7 @@ export async function runPhotoShootVisionQa(params: {
     sceneName: params.sceneName,
     aspectRatio: params.aspectRatio,
     hasFaceRef: Boolean(params.faceLockImageUrl),
+    hasStyleRef: Boolean(params.styleReferenceImageUrl),
     hasProductRef: Boolean(params.productImageUrl),
     visualStyle: params.visualStyle,
     realismSkillId: params.realismSkillId,
@@ -1006,6 +1189,10 @@ export async function runPhotoShootVisionQa(params: {
   if (params.faceLockImageUrl) {
     const faceUri = await imageUrlToDataUri(params.faceLockImageUrl, 640);
     if (faceUri) contentParts.push({ type: 'image_url', image_url: { url: faceUri } });
+  }
+  if (params.styleReferenceImageUrl) {
+    const styleUri = await imageUrlToDataUri(params.styleReferenceImageUrl, 640);
+    if (styleUri) contentParts.push({ type: 'image_url', image_url: { url: styleUri } });
   }
   if (params.productImageUrl) {
     const prodUri = await imageUrlToDataUri(params.productImageUrl, 640);

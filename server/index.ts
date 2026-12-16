@@ -137,6 +137,7 @@ import type {
   PersonaEntity,
   PersonaProfile,
   PersonaVariant,
+  PhotoReferenceFusionMode,
   StageFramingPreset,
   VideoAspectRatio,
   VideoClipEntity,
@@ -323,6 +324,9 @@ export function sanitizePhotoShootForClient(shoot: IpPhotoShootEntity) {
     customPromptNote: shoot.customPromptNote,
     productImageUrl: shoot.productImageUrl,
     productName: shoot.productName,
+    styleReferenceImageUrl: shoot.styleReferenceImageUrl,
+    styleReferenceMode: shoot.styleReferenceMode,
+    styleReferenceSummary: shoot.styleReferenceSummary,
     visualStyle: shoot.visualStyle,
     realismSkillId: shoot.realismSkillId,
     realismSkillName: shoot.realismSkillName,
@@ -600,6 +604,12 @@ app.post('/api/photo-shoots/preview-idea', async (req, res) => {
       outfitNote: typeof body.outfitNote === 'string' ? body.outfitNote : undefined,
       shotCount: typeof body.shotCount === 'number' ? body.shotCount : 4,
       realismSkillId: typeof body.realismSkillId === 'string' ? body.realismSkillId : undefined,
+      styleReferenceImageUrl:
+        typeof body.styleReferenceImageUrl === 'string' ? body.styleReferenceImageUrl : undefined,
+      styleReferenceMode:
+        body.styleReferenceMode === 'close_vibe' || body.styleReferenceMode === 'original'
+          ? (body.styleReferenceMode as PhotoReferenceFusionMode)
+          : undefined,
     });
     res.json({ preview });
   } catch (err) {
@@ -661,6 +671,12 @@ app.post('/api/photo-shoots/batch-campaigns', async (req, res) => {
         outfitVariantId: typeof body.outfitVariantId === 'string' ? body.outfitVariantId : undefined,
         productImageUrl: typeof body.productImageUrl === 'string' ? body.productImageUrl : undefined,
         productName: typeof body.productName === 'string' ? body.productName : undefined,
+        styleReferenceImageUrl:
+          typeof body.styleReferenceImageUrl === 'string' ? body.styleReferenceImageUrl : undefined,
+        styleReferenceMode:
+          body.styleReferenceMode === 'close_vibe' || body.styleReferenceMode === 'original'
+            ? (body.styleReferenceMode as PhotoReferenceFusionMode)
+            : undefined,
         realismSkillId: typeof body.realismSkillId === 'string' ? body.realismSkillId : undefined,
         items: rawItems,
       },
@@ -752,6 +768,12 @@ app.post('/api/photo-shoots', async (req, res) => {
       plannedShots,
       productImageUrl: typeof body.productImageUrl === 'string' ? body.productImageUrl : undefined,
       productName: typeof body.productName === 'string' ? body.productName : undefined,
+      styleReferenceImageUrl:
+        typeof body.styleReferenceImageUrl === 'string' ? body.styleReferenceImageUrl : undefined,
+      styleReferenceMode:
+        body.styleReferenceMode === 'close_vibe' || body.styleReferenceMode === 'original'
+          ? (body.styleReferenceMode as PhotoReferenceFusionMode)
+          : undefined,
       realismSkillId: typeof body.realismSkillId === 'string' ? body.realismSkillId : undefined,
       batchCount,
     };

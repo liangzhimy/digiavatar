@@ -7,6 +7,8 @@ import type {
   PhotoCampaignIdea,
   PhotoCampaignShotDraft,
   PhotoDegradePreset,
+  PhotoReferenceDna,
+  PhotoReferenceFusionMode,
   ProviderSettings,
   VisionQaReview,
 } from '../types.js';
@@ -21,6 +23,9 @@ import {
 } from '../skills/skillRegistry.js';
 import {
   buildPhotoShootReferenceSlots,
+  extractReferencePhotoDna,
+  formatReferenceDnaSummary,
+  normalizePhotoReferenceFusionMode,
   planMultiShotPhotoShoot,
   planPhotoCampaignIdeas,
   planPhotoShootPrompt,
@@ -38,6 +43,7 @@ export interface PhotoShootDeps {
   planPromptFn?: typeof planPhotoShootPrompt;
   planMultiShotFn?: typeof planMultiShotPhotoShoot;
   planCampaignsFn?: typeof planPhotoCampaignIdeas;
+  extractReferenceDnaFn?: typeof extractReferencePhotoDna;
   generateImageFn?: typeof generateImageWithProvider;
   runQaFn?: typeof runPhotoShootVisionQa;
   customStorePath?: string;
@@ -207,6 +213,8 @@ export async function previewPhotoIdeaShots(
     outfitNote?: string;
     shotCount?: number;
     realismSkillId?: string;
+    styleReferenceImageUrl?: string;
+    styleReferenceMode?: PhotoReferenceFusionMode;
   },
   deps: PhotoShootDeps = {}
 ): Promise<{
@@ -221,8 +229,12 @@ export async function previewPhotoIdeaShots(
 
   const ideaBrief = (input.ideaBrief || '').trim();
   const scene = input.sceneId ? getPhotoSceneTemplateById(input.sceneId) : null;
-  if (!ideaBrief && !scene) {
-    throw new Error('请输入一句拍摄想法，或选择一个经典场景种子');
+  const styleReferenceImageUrl = (input.styleReferenceImageUrl || '').trim() || undefined;
+  const styleReferenceMode = styleReferenceImageUrl
+    ? normalizePhotoReferenceFusionMode(input.styleReferenceMode)
+    : undefined;
+  if (!ideaBrief && !scene && !styleReferenceImageUrl) {
+    throw new Error('请输入一句拍摄想法、上传实拍参考图，或选择一个经典场景种子');
   }
 
   const platform = input.platformId ? getIpPlatformCardById(input.platformId) : null;
@@ -232,10 +244,18 @@ export async function previewPhotoIdeaShots(
       : '9:16';
   const aspectRatio = normalizePhotoAspectRatio(input.aspectRatio, fallbackRatio);
   const shotCount = normalizePhotoBatchCount(input.shotCount, 4);
-  const slots = buildPhotoShootReferenceSlots({ persona });
+  const slots = buildPhotoShootReferenceSlots({
+    persona,
+    styleReferenceImageUrl,
+    styleReferenceMode,
+  });
 
   const settings = deps.settingsOverride || getEffectiveSettings();
   const multiFn = deps.planMultiShotFn || planMultiShotPhotoShoot;
+  const extractDnaFn = deps.extractReferenceDnaFn || extractReferencePhotoDna;
+  const styleReferenceDna = styleReferenceImageUrl
+    ? await extractDnaFn({ imageUrl: styleReferenceImageUrl, settings })
+    : null;
 
   const planned = await multiFn({
     persona,
@@ -246,6 +266,8 @@ export async function previewPhotoIdeaShots(
     shotCount,
     outfitNote: (input.outfitNote || '').trim() || undefined,
     realismSkillId: input.realismSkillId,
+    styleReferenceMode,
+    styleReferenceDna,
     slots,
     settings,
   });
@@ -283,6 +305,7 @@ function scheduleAsyncPhotoQa(params: {
   shootId: string;
   candidates: CandidateImage[];
   faceLockImageUrl?: string;
+  styleReferenceImageUrl?: string;
   productImageUrl?: string;
   sceneName: string;
   aspectRatio: AspectRatio;
@@ -298,6 +321,7 @@ function scheduleAsyncPhotoQa(params: {
       review = await params.runQaFn({
         candidateImageUrl: cand.imageUrl,
         faceLockImageUrl: params.faceLockImageUrl,
+        styleReferenceImageUrl: params.styleReferenceImageUrl,
         productImageUrl: params.productImageUrl,
         sceneName: cand.shotTitle ? `${params.sceneName} · ${cand.shotTitle}` : params.sceneName,
         aspectRatio: params.aspectRatio,
@@ -345,6 +369,8 @@ export interface CreatePhotoShootInput {
   plannedShots?: PhotoCampaignShotDraft[];
   productImageUrl?: string;
   productName?: string;
+  styleReferenceImageUrl?: string;
+  styleReferenceMode?: PhotoReferenceFusionMode;
   batchCount?: number;
   realismSkillId?: string;
 }
@@ -370,6 +396,9 @@ interface PreparedShootContext {
   outfitNote?: string;
   productImageUrl?: string;
   productName?: string;
+  styleReferenceImageUrl?: string;
+  styleReferenceMode?: PhotoReferenceFusionMode;
+  styleReferenceDna?: PhotoReferenceDna | null;
   realismSkillId?: string;
   realismSkillName?: string;
   realismDegrade?: {
@@ -411,8 +440,23 @@ async function prepareShootContext(
       : existingCampaign?.shots
   );
 
-  if (!scene && !customNote && !campaignTitle && !sceneSetting && plannedShots.length === 0) {
-    throw new Error('请输入拍摄想法、选择一个 Agent 企划，或选择场景模板');
+  let styleReferenceImageUrl = (input.styleReferenceImageUrl || '').trim() || undefined;
+  if (styleReferenceImageUrl && styleReferenceImageUrl.startsWith('data:image/')) {
+    styleReferenceImageUrl = await saveDataUrlToMedia(styleReferenceImageUrl, 'shoot-style-ref');
+  }
+  const styleReferenceMode = styleReferenceImageUrl
+    ? normalizePhotoReferenceFusionMode(input.styleReferenceMode)
+    : undefined;
+
+  if (
+    !scene &&
+    !customNote &&
+    !campaignTitle &&
+    !sceneSetting &&
+    plannedShots.length === 0 &&
+    !styleReferenceImageUrl
+  ) {
+    throw new Error('请输入拍摄想法、上传实拍参考图、选择一个 Agent 企划，或选择场景模板');
   }
 
   const platform = input.platformId
@@ -454,6 +498,8 @@ async function prepareShootContext(
 
   const slots = buildPhotoShootReferenceSlots({
     persona,
+    styleReferenceImageUrl,
+    styleReferenceMode,
     outfitVariantId: input.outfitVariantId,
     productImageUrl,
     productName,
@@ -475,13 +521,19 @@ async function prepareShootContext(
   const sceneName =
     campaignTitle ||
     scene?.name ||
-    (customNote ? customNote.slice(0, 20) : '创意多场景写真');
+    (customNote
+      ? customNote.slice(0, 20)
+      : styleReferenceImageUrl
+        ? '实拍参考图重构'
+        : '创意多场景写真');
   const title = `${sceneName}${platform ? ` · ${platform.shortLabel}` : ''}`;
   const contentSignature = computePhotoShootContentSignature({
     sceneId: scene?.id || (input.campaignId ? 'campaign' : 'custom'),
     platformId: platform?.id,
     stylePresetId: persona.profile.visualStyle?.presetId,
     realismSkillId: effectiveRealismId,
+    hasStyleReference: Boolean(styleReferenceImageUrl),
+    styleReferenceMode,
   });
 
   return {
@@ -497,6 +549,8 @@ async function prepareShootContext(
     outfitNote,
     productImageUrl,
     productName,
+    styleReferenceImageUrl,
+    styleReferenceMode,
     realismSkillId: effectiveRealismId,
     realismSkillName: effectiveRealismName,
     realismDegrade,
@@ -542,6 +596,8 @@ async function resolveShotPlans(
       shotCount: prep.batchCount,
       outfitNote: prep.outfitNote,
       realismSkillId: prep.realismSkillId,
+      styleReferenceMode: prep.styleReferenceMode,
+      styleReferenceDna: prep.styleReferenceDna,
       plannedShots: prep.plannedShots.length > 0 ? prep.plannedShots : undefined,
       slots: prep.slots,
       settings,
@@ -557,6 +613,8 @@ async function resolveShotPlans(
     outfitNote: prep.outfitNote,
     customPromptNote: prep.customNote || undefined,
     realismSkillId: prep.realismSkillId,
+    styleReferenceMode: prep.styleReferenceMode,
+    styleReferenceDna: prep.styleReferenceDna,
     slots: prep.slots,
     settings,
   });
@@ -723,6 +781,8 @@ async function executePlannedShotsStreamingPipeline(params: {
         outfitNote: prep.outfitNote,
         customPromptNote: prep.customNote || undefined,
         realismSkillId: prep.realismSkillId,
+        styleReferenceMode: prep.styleReferenceMode,
+        styleReferenceDna: prep.styleReferenceDna,
         slots: prep.slots,
         settings,
       });
@@ -820,6 +880,15 @@ export async function createAndGeneratePhotoShoot(
   const genFn = deps.generateImageFn || generateImageWithProvider;
   const qaFn = deps.runQaFn || runPhotoShootVisionQa;
   const planSingleFn = deps.planPromptFn || planPhotoShootPrompt;
+  const extractDnaFn = deps.extractReferenceDnaFn || extractReferencePhotoDna;
+
+  if (prep.styleReferenceImageUrl) {
+    prep.styleReferenceDna = await extractDnaFn({
+      imageUrl: prep.styleReferenceImageUrl,
+      settings,
+    });
+  }
+  const styleReferenceSummary = formatReferenceDnaSummary(prep.styleReferenceDna);
 
   const useParallelPipeline = canUseParallelShotPipeline(prep, deps);
   const planned = useParallelPipeline ? null : await resolveShotPlans(prep, settings, deps);
@@ -847,6 +916,9 @@ export async function createAndGeneratePhotoShoot(
     customPromptNote: prep.customNote || prep.sceneSetting || undefined,
     productImageUrl: prep.productImageUrl,
     productName: prep.productName,
+    styleReferenceImageUrl: prep.styleReferenceImageUrl,
+    styleReferenceMode: prep.styleReferenceMode,
+    styleReferenceSummary,
     visualStyle: prep.persona.profile.visualStyle,
     realismSkillId: prep.realismSkillId,
     realismSkillName: prep.realismSkillName,
@@ -945,6 +1017,7 @@ export async function createAndGeneratePhotoShoot(
         shootId,
         candidates: executedCandidates,
         faceLockImageUrl: getPersonaFaceLockUrl(prep.persona),
+        styleReferenceImageUrl: prep.styleReferenceImageUrl,
         productImageUrl: prep.productImageUrl,
         sceneName: prep.sceneName,
         aspectRatio: prep.aspectRatio,
@@ -997,11 +1070,15 @@ export async function startPhotoShootBackgroundJob(
     customPromptNote: prep.customNote || prep.sceneSetting || undefined,
     productImageUrl: prep.productImageUrl,
     productName: prep.productName,
+    styleReferenceImageUrl: prep.styleReferenceImageUrl,
+    styleReferenceMode: prep.styleReferenceMode,
     visualStyle: prep.persona.profile.visualStyle,
     realismSkillId: prep.realismSkillId,
     realismSkillName: prep.realismSkillName,
     contentSignature: prep.contentSignature,
-    directorSummary: `AI 导演正在为「${prep.sceneName}」裂变 ${prep.batchCount} 张差异化场景分镜并并发拍摄…`,
+    directorSummary: prep.styleReferenceImageUrl
+      ? `AI 导演正在解析实拍参考图光影质感，并结合数字人重构 ${prep.batchCount} 张差异化实拍写真…`
+      : `AI 导演正在为「${prep.sceneName}」裂变 ${prep.batchCount} 张差异化场景分镜并并发拍摄…`,
     plannedShotCount: prep.batchCount,
     completedShotCount: 0,
     failedShotCount: 0,
@@ -1025,9 +1102,25 @@ export async function startPhotoShootBackgroundJob(
   const genFn = deps.generateImageFn || generateImageWithProvider;
   const qaFn = deps.runQaFn || runPhotoShootVisionQa;
   const planSingleFn = deps.planPromptFn || planPhotoShootPrompt;
+  const extractDnaFn = deps.extractReferenceDnaFn || extractReferencePhotoDna;
 
   const completionPromise = (async () => {
     try {
+      if (prep.styleReferenceImageUrl) {
+        prep.styleReferenceDna = await extractDnaFn({
+          imageUrl: prep.styleReferenceImageUrl,
+          settings,
+        });
+        const refSummary = formatReferenceDnaSummary(prep.styleReferenceDna);
+        if (refSummary) {
+          mutateStore((s) => {
+            const target = (s.photoShoots || []).find((x) => x.id === shootId);
+            if (!target) return;
+            target.styleReferenceSummary = refSummary;
+            target.updatedAt = new Date().toISOString();
+          }, deps.customStorePath);
+        }
+      }
       let executedCandidates: CandidateImage[];
       let errors: string[];
       let totalShots: number;
@@ -1111,6 +1204,7 @@ export async function startPhotoShootBackgroundJob(
           shootId,
           candidates: executedCandidates,
           faceLockImageUrl: getPersonaFaceLockUrl(prep.persona),
+          styleReferenceImageUrl: prep.styleReferenceImageUrl,
           productImageUrl: prep.productImageUrl,
           sceneName: prep.sceneName,
           aspectRatio: prep.aspectRatio,
@@ -1159,6 +1253,8 @@ export async function startBatchCampaignShoots(
     outfitVariantId?: string;
     productImageUrl?: string;
     productName?: string;
+    styleReferenceImageUrl?: string;
+    styleReferenceMode?: PhotoReferenceFusionMode;
     realismSkillId?: string;
     items: BatchCampaignShootRequestItem[];
   },
@@ -1181,6 +1277,13 @@ export async function startBatchCampaignShoots(
   if (sharedProductUrl && sharedProductUrl.startsWith('data:image/')) {
     sharedProductUrl = await saveDataUrlToMedia(sharedProductUrl, 'shoot-product');
   }
+  let sharedStyleRefUrl = (input.styleReferenceImageUrl || '').trim() || undefined;
+  if (sharedStyleRefUrl && sharedStyleRefUrl.startsWith('data:image/')) {
+    sharedStyleRefUrl = await saveDataUrlToMedia(sharedStyleRefUrl, 'shoot-style-ref');
+  }
+  const sharedStyleRefMode = sharedStyleRefUrl
+    ? normalizePhotoReferenceFusionMode(input.styleReferenceMode)
+    : undefined;
 
   const preparedList: Array<{
     item: BatchCampaignShootRequestItem;
@@ -1205,6 +1308,8 @@ export async function startBatchCampaignShoots(
         plannedShots: item.plannedShots,
         productImageUrl: sharedProductUrl,
         productName: input.productName,
+        styleReferenceImageUrl: sharedStyleRefUrl,
+        styleReferenceMode: sharedStyleRefMode,
         realismSkillId: input.realismSkillId,
         batchCount: item.shotCount,
       },
@@ -1229,6 +1334,8 @@ export async function startBatchCampaignShoots(
       customPromptNote: prep.sceneSetting || undefined,
       productImageUrl: prep.productImageUrl,
       productName: prep.productName,
+      styleReferenceImageUrl: prep.styleReferenceImageUrl,
+      styleReferenceMode: prep.styleReferenceMode,
       visualStyle: prep.persona.profile.visualStyle,
       realismSkillId: prep.realismSkillId,
       realismSkillName: prep.realismSkillName,
@@ -1266,10 +1373,34 @@ export async function startBatchCampaignShoots(
   const genFn = deps.generateImageFn || generateImageWithProvider;
   const qaFn = deps.runQaFn || runPhotoShootVisionQa;
   const planSingleFn = deps.planPromptFn || planPhotoShootPrompt;
+  const extractDnaFn = deps.extractReferenceDnaFn || extractReferencePhotoDna;
 
   const completionPromise = (async () => {
     let totalSucceeded = 0;
     try {
+      // 共享同一张实拍参考图时，仅做 1 次视觉拆解并在全部企划间复用
+      if (sharedStyleRefUrl) {
+        const sharedDna = await extractDnaFn({
+          imageUrl: sharedStyleRefUrl,
+          settings,
+        });
+        const refSummary = formatReferenceDnaSummary(sharedDna);
+        for (const entry of preparedList) {
+          entry.prep.styleReferenceDna = sharedDna;
+        }
+        if (refSummary) {
+          const ids = new Set(preparedList.map((e) => e.shootId));
+          mutateStore((s) => {
+            for (const sh of s.photoShoots || []) {
+              if (ids.has(sh.id)) {
+                sh.styleReferenceSummary = refSummary;
+                sh.updatedAt = new Date().toISOString();
+              }
+            }
+          }, deps.customStorePath);
+        }
+      }
+
       // 逐套执行（套内最多 3 并发），配合全局生图信号量不打爆上游限流且每组快速可见
       for (const entry of preparedList) {
         try {
@@ -1356,6 +1487,7 @@ export async function startBatchCampaignShoots(
               shootId: entry.shootId,
               candidates: executedCandidates,
               faceLockImageUrl: getPersonaFaceLockUrl(entry.prep.persona),
+              styleReferenceImageUrl: entry.prep.styleReferenceImageUrl,
               productImageUrl: entry.prep.productImageUrl,
               sceneName: entry.prep.sceneName,
               aspectRatio: entry.prep.aspectRatio,
@@ -1497,6 +1629,7 @@ export async function applyPhotoShootQaFix(
         shootId: shoot.id,
         candidates: [fixedCandidate],
         faceLockImageUrl: faceUrl,
+        styleReferenceImageUrl: shoot.styleReferenceImageUrl,
         productImageUrl: shoot.productImageUrl,
         sceneName: shoot.sceneName,
         aspectRatio: shoot.aspectRatio,

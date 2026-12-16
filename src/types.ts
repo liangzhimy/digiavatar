@@ -448,6 +448,8 @@ export interface PhotoIdeaPreview {
   shots: PhotoCampaignShotDraft[];
 }
 
+export type PhotoReferenceFusionMode = 'original' | 'close_vibe';
+
 export interface IpPhotoShootEntity {
   id: string;
   personaId: string;
@@ -464,6 +466,9 @@ export interface IpPhotoShootEntity {
   customPromptNote?: string;
   productImageUrl?: string;
   productName?: string;
+  styleReferenceImageUrl?: string;
+  styleReferenceMode?: PhotoReferenceFusionMode;
+  styleReferenceSummary?: string;
   visualStyle?: PersonaVisualStyle;
   realismSkillId?: string;
   realismSkillName?: string;
