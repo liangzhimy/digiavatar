@@ -24,6 +24,7 @@ import type {
   PhotoCampaignShotDraft,
   PhotoIdeaPreview,
   PhotoRealismSkillPublic,
+  PhotoReferenceFusionMode,
   PhotoSceneTemplatePublic,
   PromoConfig,
   RefineReferenceAttachment,
@@ -127,6 +128,8 @@ export const api = {
     outfitNote?: string;
     shotCount?: number;
     realismSkillId?: string;
+    styleReferenceImageUrl?: string;
+    styleReferenceMode?: PhotoReferenceFusionMode;
   }) =>
     requestJson<{ preview: PhotoIdeaPreview }>('/api/photo-shoots/preview-idea', {
       method: 'POST',
@@ -139,6 +142,8 @@ export const api = {
     outfitVariantId?: string;
     productImageUrl?: string;
     productName?: string;
+    styleReferenceImageUrl?: string;
+    styleReferenceMode?: PhotoReferenceFusionMode;
     realismSkillId?: string;
     items: Array<{
       campaignId?: string;
@@ -187,6 +192,8 @@ export const api = {
     plannedShots?: PhotoCampaignShotDraft[];
     productImageUrl?: string;
     productName?: string;
+    styleReferenceImageUrl?: string;
+    styleReferenceMode?: PhotoReferenceFusionMode;
     realismSkillId?: string;
     batchCount?: number;
     async?: boolean;

@@ -1371,6 +1371,8 @@ export function computePhotoShootContentSignature(opts: {
   platformId?: string;
   stylePresetId?: string;
   realismSkillId?: string;
+  hasStyleReference?: boolean;
+  styleReferenceMode?: 'original' | 'close_vibe';
   sceneDir?: string;
   platformDir?: string;
   overlayDir?: string;
@@ -1407,9 +1409,15 @@ export function computePhotoShootContentSignature(opts: {
     h.update(`realism:${PHOTO_REALISM_NONE_ID}\n`);
   }
 
+  const scopes = ['generation', 'qa', 'campaign-plan', 'multishot'];
+  if (opts.hasStyleReference) {
+    h.update(`styleRefMode:${opts.styleReferenceMode || 'original'}\n`);
+    scopes.push('reference-fusion', 'reference-dna');
+  }
+
   for (const ov of scanDiskOverlays({
     stage: 'photo-shoot',
-    scopes: ['generation', 'qa', 'campaign-plan', 'multishot'],
+    scopes,
     overlayDir: opts.overlayDir,
   })) {
     h.update(`overlay:${ov.id}:${ov.contentHash}\n`);

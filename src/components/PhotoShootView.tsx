@@ -10,6 +10,7 @@ import type {
   PhotoCampaignIdea,
   PhotoCampaignShotDraft,
   PhotoRealismSkillPublic,
+  PhotoReferenceFusionMode,
   PhotoSceneCategory,
   PhotoSceneTemplatePublic,
 } from '../types.js';
@@ -126,8 +127,11 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>(DEFAULT_PHOTO_SHOOT_ASPECT_RATIO);
   const [outfitVariantId, setOutfitVariantId] = useState<string>('');
   const [outfitNote, setOutfitNote] = useState<string>('');
+  const [styleReferenceImageUrl, setStyleReferenceImageUrl] = useState<string | undefined>(undefined);
+  const [styleReferenceMode, setStyleReferenceMode] = useState<PhotoReferenceFusionMode>('original');
   const [productImageUrl, setProductImageUrl] = useState<string | undefined>(undefined);
   const [productName, setProductName] = useState<string>('');
+  const productPasteZoneRef = useRef<HTMLDivElement | null>(null);
 
   // 模式 A：Agent 运营企划状态
   const [campaigns, setCampaigns] = useState<PhotoCampaignIdea[]>([]);
@@ -289,7 +293,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     };
   }, [persona?.id, hasAnyGenerating, hasAnyPendingQa, onShootsUpserted]);
 
-  // 支持 ⌘V 直接粘贴同框商品图
+  // 支持 ⌘V 直接粘贴实拍氛围参考图（若焦点在商品区则粘贴为同框商品图）
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
@@ -298,10 +302,22 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         if (item.type.startsWith('image/')) {
           const file = item.getAsFile();
           if (!file) continue;
+          const activeEl = document.activeElement;
+          const isProductZone = Boolean(
+            productPasteZoneRef.current &&
+              activeEl &&
+              productPasteZoneRef.current.contains(activeEl)
+          );
           const reader = new FileReader();
           reader.onload = () => {
-            setProductImageUrl(String(reader.result || ''));
-            onNotify('已粘贴同框商品 / 道具图');
+            const dataUrl = String(reader.result || '');
+            if (isProductZone) {
+              setProductImageUrl(dataUrl);
+              onNotify('已粘贴同框商品 / 道具图');
+            } else {
+              setStyleReferenceImageUrl(dataUrl);
+              onNotify('已粘贴实拍氛围参考图（将结合数字人重构新图）');
+            }
           };
           reader.readAsDataURL(file);
           return;
@@ -353,6 +369,28 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     reader.onload = () => setProductImageUrl(String(reader.result || ''));
     reader.readAsDataURL(file);
     e.target.value = '';
+  };
+
+  const readFileAsStyleRef = (file: File) => {
+    if (!file.type.startsWith('image/')) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setStyleReferenceImageUrl(String(reader.result || ''));
+      onNotify('已载入实拍氛围参考图（将借光影与质感结合数字人重构新图）');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleStyleRefFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) readFileAsStyleRef(file);
+    e.target.value = '';
+  };
+
+  const handleStyleRefDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const file = e.dataTransfer?.files?.[0];
+    if (file) readFileAsStyleRef(file);
   };
 
   // ==================== 模式 A：Agent 运营企划操作 ====================
@@ -443,6 +481,8 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         plannedShots: shots,
         productImageUrl,
         productName: productName.trim() || undefined,
+        styleReferenceImageUrl,
+        styleReferenceMode: styleReferenceImageUrl ? styleReferenceMode : undefined,
         realismSkillId: selectedRealismSkillId || undefined,
         batchCount: count,
         async: true,
@@ -484,6 +524,8 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         outfitVariantId: outfitVariantId || undefined,
         productImageUrl,
         productName: productName.trim() || undefined,
+        styleReferenceImageUrl,
+        styleReferenceMode: styleReferenceImageUrl ? styleReferenceMode : undefined,
         realismSkillId: selectedRealismSkillId || undefined,
         items: picked.map((c) => {
           const shots = getCampaignShots(c).slice(0, batchShotsPerCampaign);
@@ -559,7 +601,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
 
   // ==================== 模式 B：自由想法多图裂变操作 ====================
   const handlePreviewIdeaShots = async () => {
-    if ((!ideaBrief.trim() && !selectedSceneId) || splittingIdea) return;
+    if ((!ideaBrief.trim() && !selectedSceneId && !styleReferenceImageUrl) || splittingIdea) return;
     setSplittingIdea(true);
     try {
       const res = await api.previewPhotoIdeaShots({
@@ -571,6 +613,8 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         outfitNote: outfitNote.trim() || undefined,
         shotCount: ideaShotCount,
         realismSkillId: selectedRealismSkillId || undefined,
+        styleReferenceImageUrl,
+        styleReferenceMode: styleReferenceImageUrl ? styleReferenceMode : undefined,
       });
       setPreviewSeriesTitle(res.preview.seriesTitle);
       setPreviewSummary(res.preview.directorSummary);
@@ -584,7 +628,9 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   };
 
   const handleGenerateFromIdea = async () => {
-    const hasIdea = Boolean(ideaBrief.trim() || selectedSceneId || previewShots.length > 0);
+    const hasIdea = Boolean(
+      ideaBrief.trim() || selectedSceneId || previewShots.length > 0 || styleReferenceImageUrl
+    );
     if (!hasIdea || busyLabel) return;
     const effectiveCount =
       previewShots.length > 0 ? Math.max(1, Math.min(6, previewShots.length)) : ideaShotCount;
@@ -603,6 +649,8 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         plannedShots: previewShots.length > 0 ? previewShots : undefined,
         productImageUrl,
         productName: productName.trim() || undefined,
+        styleReferenceImageUrl,
+        styleReferenceMode: styleReferenceImageUrl ? styleReferenceMode : undefined,
         realismSkillId: selectedRealismSkillId || undefined,
         batchCount: effectiveCount,
         async: true,
@@ -641,6 +689,8 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         customPromptNote: `${shoot.customPromptNote || shoot.title}（请切换全新子场景机位、景别与自然姿态，不要与已有画面雷同）`,
         productImageUrl: shoot.productImageUrl,
         productName: shoot.productName,
+        styleReferenceImageUrl: shoot.styleReferenceImageUrl,
+        styleReferenceMode: shoot.styleReferenceMode,
         realismSkillId: selectedRealismSkillId || shoot.realismSkillId || undefined,
         batchCount: 4,
         async: true,
@@ -846,6 +896,90 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
               onChange={setSelectedRealismSkillId}
               disabled={Boolean(busyLabel)}
             />
+
+            {/* 共用精简栏：实拍氛围参考图（双图重构融图去 AI 感，可选） */}
+            <div
+              className={`ps-card ps-style-ref-card ${styleReferenceImageUrl ? 'has-ref' : ''}`}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={handleStyleRefDrop}
+            >
+              <div className="ps-card-head">
+                <span className="ps-card-title">实拍氛围参考图（去 AI 感融图）</span>
+                {styleReferenceImageUrl ? (
+                  <span className="ps-ref-active-tag">
+                    {styleReferenceMode === 'close_vibe' ? '贴近氛围' : '原创重构'}
+                  </span>
+                ) : (
+                  <span className="ip-muted-note">可选</span>
+                )}
+              </div>
+
+              {styleReferenceImageUrl ? (
+                <div className="ps-style-ref-body">
+                  <img
+                    src={styleReferenceImageUrl}
+                    alt="实拍氛围参考图"
+                    className="ps-style-ref-thumb"
+                  />
+                  <div className="ps-style-ref-controls">
+                    <div className="ps-style-ref-modes">
+                      <button
+                        type="button"
+                        className={`ps-mini-pill ${styleReferenceMode === 'original' ? 'active' : ''}`}
+                        title="仅借真实光线、色温与镜头质感，换穿搭并微调构图，原创度高更安全"
+                        disabled={Boolean(busyLabel)}
+                        onClick={() => setStyleReferenceMode('original')}
+                      >
+                        原创重构
+                      </button>
+                      <button
+                        type="button"
+                        className={`ps-mini-pill ${styleReferenceMode === 'close_vibe' ? 'active' : ''}`}
+                        title="换数字人并微调细节，更贴近参考图的场景氛围、机位与光线节奏"
+                        disabled={Boolean(busyLabel)}
+                        onClick={() => setStyleReferenceMode('close_vibe')}
+                      >
+                        贴近氛围
+                      </button>
+                    </div>
+                    <div className="ps-style-ref-actions">
+                      <label className="wizard-link-btn" style={{ cursor: 'pointer' }}>
+                        更换参考图
+                        <input
+                          type="file"
+                          accept="image/*"
+                          style={{ display: 'none' }}
+                          onChange={handleStyleRefFileChange}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="wizard-link-btn"
+                        disabled={Boolean(busyLabel)}
+                        onClick={() => setStyleReferenceImageUrl(undefined)}
+                      >
+                        移除
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="ps-style-ref-empty">
+                  <label className="btn-flat" style={{ cursor: 'pointer', height: 30, fontSize: 12 }}>
+                    <IconUpload size={13} /> 上传实拍图
+                    <input
+                      type="file"
+                      accept="image/*"
+                      style={{ display: 'none' }}
+                      onChange={handleStyleRefFileChange}
+                    />
+                  </label>
+                  <span className="ip-muted-note">
+                    或从小红书/抖音截图直接 ⌘V 粘贴/拖入，借真拍光影重构新图
+                  </span>
+                </div>
+              )}
+            </div>
 
             {railTab === 'campaigns' ? (
               <>
@@ -1323,8 +1457,8 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                     />
                   </div>
 
-                  <div className="field-group">
-                    <label className="field-label">同框商品 / 道具图（支持上传或 ⌘V 粘贴）</label>
+                  <div className="field-group" ref={productPasteZoneRef}>
+                    <label className="field-label">同框商品 / 道具图（上传或在下方输入框内 ⌘V 粘贴）</label>
                     <div className="ps-product-row">
                       <label className="btn-flat" style={{ cursor: 'pointer', height: 32, fontSize: 12 }}>
                         <IconUpload size={13} /> {productImageUrl ? '更换商品图' : '上传商品图'}
@@ -1493,7 +1627,11 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                     type="button"
                     className="btn-flat"
                     style={{ height: 38, fontSize: 12.5 }}
-                    disabled={(!ideaBrief.trim() && !selectedSceneId) || splittingIdea || Boolean(busyLabel)}
+                    disabled={
+                      (!ideaBrief.trim() && !selectedSceneId && !styleReferenceImageUrl) ||
+                      splittingIdea ||
+                      Boolean(busyLabel)
+                    }
                     onClick={() => void handlePreviewIdeaShots()}
                   >
                     {splittingIdea ? '拆解中…' : '先看多张思路 (0耗)'}
@@ -1503,14 +1641,19 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                     className="btn-flat primary"
                     style={{ flex: 1, height: 38, justifyContent: 'center' }}
                     disabled={
-                      (!ideaBrief.trim() && !selectedSceneId && previewShots.length === 0) ||
+                      (!ideaBrief.trim() &&
+                        !selectedSceneId &&
+                        previewShots.length === 0 &&
+                        !styleReferenceImageUrl) ||
                       Boolean(busyLabel)
                     }
                     onClick={() => void handleGenerateFromIdea()}
                   >
                     <IconSparkles size={14} />
                     {busyLabel ||
-                      `一键生成 ${previewShots.length > 0 ? previewShots.length : ideaShotCount} 张不同画面`}
+                      (styleReferenceImageUrl && !ideaBrief.trim() && !selectedSceneId
+                        ? `按实拍参考图重构 ${previewShots.length > 0 ? previewShots.length : ideaShotCount} 张新图`
+                        : `一键生成 ${previewShots.length > 0 ? previewShots.length : ideaShotCount} 张不同画面`)}
                   </button>
                 </div>
               </>
@@ -1570,6 +1713,23 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                   {activeShoot.realismSkillName && (
                     <span className="micro-pill realism-badge-pill">
                       去 AI 感 · {activeShoot.realismSkillName}
+                    </span>
+                  )}
+                  {activeShoot.styleReferenceImageUrl && (
+                    <span
+                      className="micro-pill ps-ref-badge-pill"
+                      title={
+                        activeShoot.styleReferenceSummary ||
+                        '基于实拍氛围参考图与数字人双图重构生成'
+                      }
+                    >
+                      <img
+                        src={activeShoot.styleReferenceImageUrl}
+                        alt="参考图"
+                        className="ps-ref-badge-thumb"
+                      />
+                      实拍融图 ·{' '}
+                      {activeShoot.styleReferenceMode === 'close_vibe' ? '贴近氛围' : '原创重构'}
                     </span>
                   )}
                   {qa?.status === 'pending' && <span className="micro-pill">视觉质检中…</span>}
@@ -1647,6 +1807,11 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                   <div>
                     {activeCandidate.sceneDetail || activeShoot.directorSummary || activeShoot.title}
                   </div>
+                  {activeShoot.styleReferenceSummary && (
+                    <div className="ps-ref-dna-line">
+                      实拍参考基因：{activeShoot.styleReferenceSummary}
+                    </div>
+                  )}
                 </div>
                 <div className="ps-action-buttons">
                   <button
