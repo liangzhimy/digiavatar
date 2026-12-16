@@ -5,6 +5,8 @@ import { DATA_DIR, MEDIA_DIR, STORE_FILE_PATH } from './paths.js';
 import type {
   AppStoreData,
   CharacterStandardId,
+  ImageChannelConfig,
+  ImageRoutingStrategy,
   PersonaEntity,
   PersonaProfile,
   PersonaVariant,
@@ -25,10 +27,205 @@ function ensureDirs(): void {
   fs.mkdirSync(MEDIA_DIR, { recursive: true });
 }
 
+function normalizeChannelBaseUrlKey(raw: string): string {
+  const trimmed = (raw || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return 'https://api.openai.com/v1';
+  if (/\/v1$/i.test(trimmed)) return trimmed;
+  return `${trimmed}/v1`;
+}
+
+export function deriveImageChannelId(
+  baseUrl: string,
+  index: number,
+  explicitName?: string
+): string {
+  const custom = (explicitName || '').trim();
+  if (custom) return custom;
+  try {
+    const host = new URL(normalizeChannelBaseUrlKey(baseUrl)).hostname;
+    if (host) return `${host}#${index}`;
+  } catch {
+    // ignore URL parse error
+  }
+  return `image-channel-${index}`;
+}
+
+function parseOptionalPositiveInt(raw?: string): number | undefined {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 1) return undefined;
+  return Math.max(1, Math.min(16, Math.round(n)));
+}
+
+function parseOptionalBool(raw?: string): boolean | undefined {
+  const clean = (raw || '').trim().toLowerCase();
+  if (!clean) return undefined;
+  if (clean === 'false' || clean === '0' || clean === 'no' || clean === 'off') {
+    return false;
+  }
+  if (clean === 'true' || clean === '1' || clean === 'yes' || clean === 'on') {
+    return true;
+  }
+  return undefined;
+}
+
+export function parseImageChannelsFromEnv(
+  env: Record<string, string | undefined>,
+  primary: { baseUrl: string; apiKey: string; model: string }
+): ImageChannelConfig[] {
+  const rawList: ImageChannelConfig[] = [];
+  const primaryKey = (primary.apiKey || '').trim();
+  const primaryBase = normalizeChannelBaseUrlKey(primary.baseUrl);
+  const primaryModel = (primary.model || '').trim() || 'gpt-image-2.6';
+
+  if (primaryKey) {
+    rawList.push({
+      id: deriveImageChannelId(primaryBase, 1, env.OPENAI_IMAGE_NAME || env.OPENAI_IMAGE_1_NAME),
+      baseUrl: primaryBase,
+      apiKey: primaryKey,
+      model: primaryModel,
+      maxConcurrency: parseOptionalPositiveInt(
+        env.OPENAI_IMAGE_MAX_CONCURRENCY || env.OPENAI_IMAGE_1_MAX_CONCURRENCY
+      ),
+      supportsInputFidelity: parseOptionalBool(
+        env.OPENAI_IMAGE_SUPPORTS_INPUT_FIDELITY || env.OPENAI_IMAGE_1_SUPPORTS_INPUT_FIDELITY
+      ),
+    });
+  }
+
+  // 支持编号式环境变量：OPENAI_IMAGE_1_* .. OPENAI_IMAGE_10_*
+  for (let i = 1; i <= 10; i++) {
+    const prefix = `OPENAI_IMAGE_${i}_`;
+    const key = (env[`${prefix}API_KEY`] || '').trim();
+    if (!key) continue;
+    const base = normalizeChannelBaseUrlKey(env[`${prefix}BASE_URL`] || primaryBase);
+    const model = (env[`${prefix}MODEL`] || '').trim() || primaryModel;
+    rawList.push({
+      id: deriveImageChannelId(base, i, env[`${prefix}NAME`]),
+      baseUrl: base,
+      apiKey: key,
+      model,
+      maxConcurrency: parseOptionalPositiveInt(env[`${prefix}MAX_CONCURRENCY`]),
+      supportsInputFidelity: parseOptionalBool(env[`${prefix}SUPPORTS_INPUT_FIDELITY`]),
+    });
+  }
+
+  // 支持 JSON 数组式环境变量：OPENAI_IMAGE_CHANNELS
+  const rawJson = (env.OPENAI_IMAGE_CHANNELS || '').trim();
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson) as unknown;
+      if (Array.isArray(parsed)) {
+        parsed.forEach((item, idx) => {
+          if (!item || typeof item !== 'object') return;
+          const rec = item as Record<string, unknown>;
+          const key = typeof rec.apiKey === 'string' ? rec.apiKey.trim() : '';
+          if (!key) return;
+          const base = normalizeChannelBaseUrlKey(
+            typeof rec.baseUrl === 'string' && rec.baseUrl.trim() ? rec.baseUrl : primaryBase
+          );
+          const model =
+            typeof rec.model === 'string' && rec.model.trim()
+              ? rec.model.trim()
+              : primaryModel;
+          const explicitName =
+            typeof rec.id === 'string'
+              ? rec.id
+              : typeof rec.name === 'string'
+                ? rec.name
+                : undefined;
+          const maxConcurrency =
+            typeof rec.maxConcurrency === 'number' && Number.isFinite(rec.maxConcurrency)
+              ? Math.max(1, Math.min(16, Math.round(rec.maxConcurrency)))
+              : undefined;
+          const supportsInputFidelity =
+            typeof rec.supportsInputFidelity === 'boolean'
+              ? rec.supportsInputFidelity
+              : undefined;
+          rawList.push({
+            id: deriveImageChannelId(base, rawList.length + idx + 1, explicitName),
+            baseUrl: base,
+            apiKey: key,
+            model,
+            maxConcurrency,
+            supportsInputFidelity,
+          });
+        });
+      }
+    } catch {
+      // ignore invalid JSON in OPENAI_IMAGE_CHANNELS
+    }
+  }
+
+  // 按 (baseUrl, apiKey, model) 去重，同时保证 id 唯一
+  const deduped: ImageChannelConfig[] = [];
+  const seenSig = new Set<string>();
+  const usedIds = new Set<string>();
+  for (const ch of rawList) {
+    const sig = `${ch.baseUrl}|${ch.apiKey}|${ch.model}`;
+    if (seenSig.has(sig)) continue;
+    seenSig.add(sig);
+    let uniqueId = ch.id;
+    let suffix = 2;
+    while (usedIds.has(uniqueId)) {
+      uniqueId = `${ch.id}-${suffix++}`;
+    }
+    usedIds.add(uniqueId);
+    deduped.push({ ...ch, id: uniqueId });
+  }
+  return deduped;
+}
+
 export function getEffectiveSettings(
   overrides?: Partial<ProviderSettings>
 ): ProviderSettings {
   const saved = overrides ?? loadStore().settings ?? {};
+  const imageBaseUrl =
+    saved.imageBaseUrl ||
+    process.env.OPENAI_IMAGE_BASE_URL ||
+    saved.openaiBaseUrl ||
+    process.env.OPENAI_BASE_URL ||
+    'https://api.openai.com/v1';
+  const imageApiKey =
+    saved.imageApiKey ||
+    process.env.OPENAI_IMAGE_API_KEY ||
+    saved.openaiApiKey ||
+    process.env.OPENAI_API_KEY ||
+    (process.env.OPENAI_API_KEYS || '').split(',')[0]?.trim() ||
+    '';
+  const imageModel =
+    saved.imageModel || process.env.OPENAI_IMAGE_MODEL || 'gpt-image-2.6';
+
+  const hasExplicitSingleOverride = Boolean(
+    overrides && (overrides.imageBaseUrl !== undefined || overrides.imageApiKey !== undefined)
+  );
+  const imageChannels: ImageChannelConfig[] =
+    saved.imageChannels && saved.imageChannels.length > 0
+      ? saved.imageChannels
+      : hasExplicitSingleOverride
+        ? imageApiKey.trim()
+          ? [
+              {
+                id: deriveImageChannelId(imageBaseUrl, 1),
+                baseUrl: normalizeChannelBaseUrlKey(imageBaseUrl),
+                apiKey: imageApiKey.trim(),
+                model: imageModel.trim() || 'gpt-image-2.6',
+              },
+            ]
+          : []
+        : parseImageChannelsFromEnv(process.env, {
+            baseUrl: imageBaseUrl,
+            apiKey: imageApiKey,
+            model: imageModel,
+          });
+
+  const envStrategy = (process.env.OPENAI_IMAGE_ROUTING_STRATEGY || '').trim().toLowerCase();
+  const imageRoutingStrategy: ImageRoutingStrategy =
+    saved.imageRoutingStrategy === 'failover' || saved.imageRoutingStrategy === 'round-robin'
+      ? saved.imageRoutingStrategy
+      : envStrategy === 'failover'
+        ? 'failover'
+        : 'round-robin';
+
   return {
     agentProvider:
       saved.agentProvider ||
@@ -49,21 +246,11 @@ export function getEffectiveSettings(
       'https://api.deepseek.com/v1',
     deepseekApiKey: saved.deepseekApiKey || process.env.DEEPSEEK_API_KEY || '',
     deepseekModel: saved.deepseekModel || process.env.DEEPSEEK_MODEL || 'deepseek-chat',
-    imageBaseUrl:
-      saved.imageBaseUrl ||
-      process.env.OPENAI_IMAGE_BASE_URL ||
-      saved.openaiBaseUrl ||
-      process.env.OPENAI_BASE_URL ||
-      'https://api.openai.com/v1',
-    imageApiKey:
-      saved.imageApiKey ||
-      process.env.OPENAI_IMAGE_API_KEY ||
-      saved.openaiApiKey ||
-      process.env.OPENAI_API_KEY ||
-      (process.env.OPENAI_API_KEYS || '').split(',')[0]?.trim() ||
-      '',
-    imageModel:
-      saved.imageModel || process.env.OPENAI_IMAGE_MODEL || 'gpt-image-2.6',
+    imageBaseUrl,
+    imageApiKey,
+    imageModel,
+    imageChannels,
+    imageRoutingStrategy,
     videoProvider:
       saved.videoProvider ||
       (process.env.VIDEO_PROVIDER === 'minimax-h3' ? 'minimax-h3' : 'volcengine-seedance'),
@@ -114,18 +301,31 @@ export function sanitizeSettingsForClient(settings: ProviderSettings): ProviderS
   openaiConfigured: boolean;
   deepseekConfigured: boolean;
   imageConfigured: boolean;
+  imageChannelCount: number;
   seedanceConfigured: boolean;
   minimaxConfigured: boolean;
 } {
+  const sanitizedChannels = settings.imageChannels?.map((ch) => ({
+    ...ch,
+    apiKey: maskSecret(ch.apiKey),
+  }));
+  const activeChannelCount =
+    settings.imageChannels && settings.imageChannels.length > 0
+      ? settings.imageChannels.filter((ch) => ch.apiKey.trim()).length
+      : settings.imageApiKey.trim()
+        ? 1
+        : 0;
   return {
     ...settings,
     openaiApiKey: maskSecret(settings.openaiApiKey),
     deepseekApiKey: maskSecret(settings.deepseekApiKey),
     imageApiKey: maskSecret(settings.imageApiKey),
+    imageChannels: sanitizedChannels,
     seedanceApiKey: maskSecret(settings.seedanceApiKey),
     openaiConfigured: Boolean(settings.openaiApiKey.trim()),
     deepseekConfigured: Boolean(settings.deepseekApiKey.trim()),
-    imageConfigured: Boolean(settings.imageApiKey.trim()),
+    imageConfigured: activeChannelCount > 0,
+    imageChannelCount: activeChannelCount,
     seedanceConfigured: Boolean(settings.seedanceApiKey.trim()),
     minimaxConfigured: Boolean(settings.minimaxBaseUrl.trim()),
   };

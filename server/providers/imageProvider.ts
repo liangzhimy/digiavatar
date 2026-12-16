@@ -3,7 +3,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import { MEDIA_DIR, YOLIOKU_MEDIA_DIR } from '../paths.js';
-import type { AspectRatio, PhotoDegradePreset, ProviderSettings } from '../types.js';
+import type {
+  AspectRatio,
+  ImageChannelConfig,
+  ImageRoutingStrategy,
+  PhotoDegradePreset,
+  ProviderSettings,
+} from '../types.js';
 import { normalizeBaseUrl } from './llmProvider.js';
 import { ensureYoliokuImageCached } from '../yolioku/yoliokuService.js';
 import { applyRealCaptureDegrade } from '../services/photoDegrade.js';
@@ -12,6 +18,7 @@ export interface GeneratedImageResult {
   imageUrl: string;
   modelLabel: string;
   aspectRatio: AspectRatio;
+  channelId?: string;
 }
 
 export interface PreparedRefImage {
@@ -50,14 +57,39 @@ export function clearRefPrepareCache(): void {
   refPrepareCache.clear();
 }
 
-let imageMaxConcurrencyOverride: number | null = null;
-let imageActiveCount = 0;
-const imageWaitQueue: Array<{
+const CHANNEL_COOLDOWN_AUTH_MS = 10 * 60_000;
+const CHANNEL_COOLDOWN_MODEL_MS = 5 * 60_000;
+const CHANNEL_COOLDOWN_TRANSIENT_MS = 60_000;
+const CHANNEL_COOLDOWN_PARSE_MS = 30_000;
+
+interface SemaphoreWaiter {
   resolve: () => void;
   reject: (err: unknown) => void;
   signal?: AbortSignal;
   onAbort?: () => void;
-}> = [];
+}
+
+interface ChannelSemaphore {
+  active: number;
+  queue: SemaphoreWaiter[];
+}
+
+let imageMaxConcurrencyOverride: number | null = null;
+const GLOBAL_SEMAPHORE_KEY = '__global__';
+const channelSemaphores = new Map<string, ChannelSemaphore>();
+
+let imageRoundRobinCursor = 0;
+const channelCooldownMap = new Map<string, { until: number; reason: string }>();
+const channelNoFidelityHosts = new Set<string>();
+
+function getOrCreateSemaphore(key: string): ChannelSemaphore {
+  let sem = channelSemaphores.get(key);
+  if (!sem) {
+    sem = { active: 0, queue: [] };
+    channelSemaphores.set(key, sem);
+  }
+  return sem;
+}
 
 export function resolveImageMaxConcurrency(): number {
   if (imageMaxConcurrencyOverride !== null) return imageMaxConcurrencyOverride;
@@ -73,22 +105,25 @@ export function setImageMaxConcurrencyOverride(limit: number | null): void {
     limit === null ? null : Math.max(1, Math.min(16, Math.round(limit)));
 }
 
-export function getImageConcurrencyStats(): {
+export function getImageConcurrencyStats(channelKey = GLOBAL_SEMAPHORE_KEY): {
   active: number;
   queued: number;
   limit: number;
 } {
+  const sem = channelSemaphores.get(channelKey);
   return {
-    active: imageActiveCount,
-    queued: imageWaitQueue.length,
+    active: sem?.active ?? 0,
+    queued: sem?.queue.length ?? 0,
     limit: resolveImageMaxConcurrency(),
   };
 }
 
-function releaseImageConcurrencySlot(): void {
-  imageActiveCount = Math.max(0, imageActiveCount - 1);
-  while (imageActiveCount < resolveImageMaxConcurrency() && imageWaitQueue.length > 0) {
-    const next = imageWaitQueue.shift()!;
+function releaseChannelConcurrencySlot(channelKey: string, limit: number): void {
+  const sem = channelSemaphores.get(channelKey);
+  if (!sem) return;
+  sem.active = Math.max(0, sem.active - 1);
+  while (sem.active < limit && sem.queue.length > 0) {
+    const next = sem.queue.shift()!;
     if (next.onAbort && next.signal) {
       next.signal.removeEventListener('abort', next.onAbort);
     }
@@ -96,8 +131,57 @@ function releaseImageConcurrencySlot(): void {
       next.reject(next.signal.reason || new Error('ABORTED'));
       continue;
     }
-    imageActiveCount += 1;
+    sem.active += 1;
     next.resolve();
+  }
+  if (sem.active === 0 && sem.queue.length === 0 && channelKey !== GLOBAL_SEMAPHORE_KEY) {
+    channelSemaphores.delete(channelKey);
+  }
+}
+
+export async function runWithChannelConcurrencySlot<T>(
+  channelKey: string,
+  maxConcurrency: number | undefined,
+  task: () => Promise<T>,
+  signal?: AbortSignal
+): Promise<T> {
+  if (signal?.aborted) {
+    throw signal.reason || new Error('ABORTED');
+  }
+  const limit =
+    imageMaxConcurrencyOverride !== null
+      ? imageMaxConcurrencyOverride
+      : maxConcurrency && Number.isFinite(maxConcurrency) && maxConcurrency >= 1
+        ? Math.max(1, Math.min(16, Math.round(maxConcurrency)))
+        : resolveImageMaxConcurrency();
+  const sem = getOrCreateSemaphore(channelKey);
+  if (sem.active < limit) {
+    sem.active += 1;
+  } else {
+    await new Promise<void>((resolve, reject) => {
+      const entry: SemaphoreWaiter = { resolve, reject, signal };
+      if (signal) {
+        const onAbort = () => {
+          const idx = sem.queue.indexOf(entry);
+          if (idx >= 0) sem.queue.splice(idx, 1);
+          reject(signal.reason || new Error('ABORTED'));
+        };
+        entry.onAbort = onAbort;
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      sem.queue.push(entry);
+    });
+  }
+  try {
+    return await task();
+  } finally {
+    const currentLimit =
+      imageMaxConcurrencyOverride !== null
+        ? imageMaxConcurrencyOverride
+        : maxConcurrency && Number.isFinite(maxConcurrency) && maxConcurrency >= 1
+          ? Math.max(1, Math.min(16, Math.round(maxConcurrency)))
+          : resolveImageMaxConcurrency();
+    releaseChannelConcurrencySlot(channelKey, currentLimit);
   }
 }
 
@@ -105,32 +189,151 @@ export async function runWithImageConcurrencySlot<T>(
   task: () => Promise<T>,
   signal?: AbortSignal
 ): Promise<T> {
-  if (signal?.aborted) {
-    throw signal.reason || new Error('ABORTED');
+  return runWithChannelConcurrencySlot(GLOBAL_SEMAPHORE_KEY, undefined, task, signal);
+}
+
+function buildFallbackChannelId(baseUrl: string, index: number): string {
+  try {
+    const host = new URL(normalizeBaseUrl(baseUrl)).hostname;
+    if (host) return `${host}#${index}`;
+  } catch {
+    // ignore
   }
-  const limit = resolveImageMaxConcurrency();
-  if (imageActiveCount < limit) {
-    imageActiveCount += 1;
-  } else {
-    await new Promise<void>((resolve, reject) => {
-      const entry: (typeof imageWaitQueue)[number] = { resolve, reject, signal };
-      if (signal) {
-        const onAbort = () => {
-          const idx = imageWaitQueue.indexOf(entry);
-          if (idx >= 0) imageWaitQueue.splice(idx, 1);
-          reject(signal.reason || new Error('ABORTED'));
-        };
-        entry.onAbort = onAbort;
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-      imageWaitQueue.push(entry);
+  return `image-channel-${index}`;
+}
+
+export function resolveEffectiveImageChannels(
+  settings: ProviderSettings
+): ImageChannelConfig[] {
+  const defaultModel = settings.imageModel.trim() || 'gpt-image-2.6';
+  const configured = (settings.imageChannels || [])
+    .map((ch, idx) => ({
+      ...ch,
+      id: (ch.id || '').trim() || buildFallbackChannelId(ch.baseUrl, idx + 1),
+      baseUrl: normalizeBaseUrl(ch.baseUrl || settings.imageBaseUrl),
+      apiKey: (ch.apiKey || '').trim(),
+      model: (ch.model || '').trim() || defaultModel,
+    }))
+    .filter((ch) => Boolean(ch.apiKey));
+
+  if (configured.length > 0) {
+    return configured;
+  }
+
+  const singleKey = settings.imageApiKey.trim();
+  if (!singleKey) return [];
+  const baseUrl = normalizeBaseUrl(settings.imageBaseUrl);
+  return [
+    {
+      id: buildFallbackChannelId(baseUrl, 1),
+      baseUrl,
+      apiKey: singleKey,
+      model: defaultModel,
+    },
+  ];
+}
+
+export function markImageChannelCooldown(
+  channelId: string,
+  durationMs: number,
+  reason: string,
+  now = Date.now()
+): void {
+  if (durationMs <= 0) return;
+  channelCooldownMap.set(channelId, {
+    until: now + durationMs,
+    reason: reason.slice(0, 160),
+  });
+}
+
+export function clearImageChannelCooldown(channelId: string): void {
+  channelCooldownMap.delete(channelId);
+}
+
+export function resetImageChannelRouterState(): void {
+  imageRoundRobinCursor = 0;
+  channelCooldownMap.clear();
+  channelNoFidelityHosts.clear();
+}
+
+export function getImageChannelHealthSnapshot(
+  now = Date.now()
+): Array<{ channelId: string; coolingDown: boolean; remainingMs: number; reason: string }> {
+  const out: Array<{
+    channelId: string;
+    coolingDown: boolean;
+    remainingMs: number;
+    reason: string;
+  }> = [];
+  for (const [channelId, info] of channelCooldownMap.entries()) {
+    const remainingMs = Math.max(0, info.until - now);
+    if (remainingMs === 0) {
+      channelCooldownMap.delete(channelId);
+      continue;
+    }
+    out.push({
+      channelId,
+      coolingDown: true,
+      remainingMs,
+      reason: info.reason,
     });
   }
-  try {
-    return await task();
-  } finally {
-    releaseImageConcurrencySlot();
+  return out;
+}
+
+export function orderImageChannelsForAttempt(
+  channels: ImageChannelConfig[],
+  strategy: ImageRoutingStrategy = 'round-robin',
+  now = Date.now()
+): ImageChannelConfig[] {
+  if (channels.length <= 1) return [...channels];
+
+  let ordered: ImageChannelConfig[];
+  if (strategy === 'failover') {
+    ordered = [...channels];
+  } else {
+    const start = imageRoundRobinCursor % channels.length;
+    imageRoundRobinCursor = (imageRoundRobinCursor + 1) % 1_000_000_000;
+    ordered = [...channels.slice(start), ...channels.slice(0, start)];
   }
+
+  const healthy: ImageChannelConfig[] = [];
+  const cooling: Array<{ channel: ImageChannelConfig; until: number }> = [];
+
+  for (const ch of ordered) {
+    const entry = channelCooldownMap.get(ch.id);
+    if (entry && entry.until > now) {
+      cooling.push({ channel: ch, until: entry.until });
+    } else {
+      if (entry) channelCooldownMap.delete(ch.id);
+      healthy.push(ch);
+    }
+  }
+
+  cooling.sort((a, b) => a.until - b.until);
+  return [...healthy, ...cooling.map((x) => x.channel)];
+}
+
+function classifyHttpErrorCooldownMs(status: number, bodyText: string): number {
+  if (status === 401 || status === 402 || status === 403) {
+    return CHANNEL_COOLDOWN_AUTH_MS;
+  }
+  if (
+    status === 404 ||
+    /media_channels_unavailable|model_not_found|no\s+available\s+channel/i.test(bodyText)
+  ) {
+    return CHANNEL_COOLDOWN_MODEL_MS;
+  }
+  if (status === 429 || status >= 500) {
+    return CHANNEL_COOLDOWN_TRANSIENT_MS;
+  }
+  if (status === 400 || status === 422) {
+    if (/content_policy|safety|moderation|nsfw|prohibited/i.test(bodyText)) {
+      return 0;
+    }
+    return CHANNEL_COOLDOWN_PARSE_MS;
+  }
+  return CHANNEL_COOLDOWN_TRANSIENT_MS;
 }
 
 export function resolveImageApiSize(
@@ -337,14 +540,15 @@ export async function prepareRefPngBuffer(
 async function fetchImageEndpoint(
   url: string,
   init: RequestInit,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  fetchImpl: typeof fetch = fetch
 ): Promise<{ ok: boolean; status: number; text: string }> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(new Error('IMAGE_TIMEOUT')), IMAGE_HEADERS_TIMEOUT_MS);
   const onOuter = () => ctrl.abort(signal?.reason);
   signal?.addEventListener('abort', onOuter, { once: true });
   try {
-    const res = await fetch(url, { ...init, signal: ctrl.signal });
+    const res = await fetchImpl(url, { ...init, signal: ctrl.signal });
     const text = await res.text();
     return { ok: res.ok, status: res.status, text };
   } finally {
@@ -354,7 +558,8 @@ async function fetchImageEndpoint(
 }
 
 async function extractImageBufferFromApiResponse(
-  rawText: string
+  rawText: string,
+  fetchImpl: typeof fetch = fetch
 ): Promise<Buffer> {
   const parsed = JSON.parse(rawText) as {
     data?: Array<{ url?: string; b64_json?: string }>;
@@ -368,7 +573,7 @@ async function extractImageBufferFromApiResponse(
     return Buffer.from(first.b64_json, 'base64');
   }
   if (first?.url) {
-    const dl = await fetch(first.url);
+    const dl = await fetchImpl(first.url);
     if (!dl.ok) {
       throw new Error(`下载生成图片失败 (${dl.status})`);
     }
@@ -389,19 +594,16 @@ export async function generateImageWithProvider(params: {
   };
   settings: ProviderSettings;
   signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+  nowMs?: () => number;
 }): Promise<GeneratedImageResult> {
-  const apiKey = params.settings.imageApiKey.trim();
-  if (!apiKey) {
+  const channels = resolveEffectiveImageChannels(params.settings);
+  if (channels.length === 0) {
     throw new Error('尚未配置图片生成 API Key，请先在右上角「设置」中填入生图密钥');
   }
 
-  const baseUrl = normalizeBaseUrl(params.settings.imageBaseUrl);
-  const model = params.settings.imageModel.trim() || 'gpt-image-2.6';
-  const { primarySize, fallbackSize } = resolveImageApiSize(
-    params.aspectRatio,
-    model,
-    baseUrl
-  );
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const nowFn = params.nowMs ?? Date.now;
 
   const refUrls = (params.referenceUrls || []).slice(0, 6);
   const preparedRefsRaw = await Promise.all(
@@ -415,85 +617,167 @@ export async function generateImageWithProvider(params: {
     })
   );
   const preparedRefs = preparedRefsRaw.filter((x): x is PreparedRefImage => Boolean(x));
-
   const isEdit = preparedRefs.length > 0;
-  const endpoint = isEdit ? `${baseUrl}/images/edits` : `${baseUrl}/images/generations`;
 
-  const tryCall = async (size: string, includeFidelity: boolean) => {
-    if (isEdit) {
-      const form = new FormData();
-      form.append('model', model);
-      form.append('prompt', params.prompt);
-      form.append('size', size);
-      form.append('n', '1');
-      if (includeFidelity && params.inputFidelity) {
-        form.append('input_fidelity', params.inputFidelity);
-      }
-      preparedRefs.forEach((ref, idx) => {
-        const blob = new Blob([new Uint8Array(ref.buffer)], { type: ref.mime });
-        form.append(
-          preparedRefs.length === 1 ? 'image' : 'image[]',
-          blob,
-          `ref-${idx + 1}.${ref.ext}`
+  const strategy: ImageRoutingStrategy =
+    params.settings.imageRoutingStrategy === 'failover' ? 'failover' : 'round-robin';
+  const attemptOrder = orderImageChannelsForAttempt(channels, strategy, nowFn());
+  const attemptErrors: string[] = [];
+
+  let outBuf: Buffer | null = null;
+  let usedChannel: ImageChannelConfig | null = null;
+
+  for (const channel of attemptOrder) {
+    if (params.signal?.aborted) {
+      throw params.signal.reason || new Error('ABORTED');
+    }
+
+    const baseUrl = normalizeBaseUrl(channel.baseUrl);
+    const model = channel.model.trim() || 'gpt-image-2.6';
+    const endpoint = isEdit ? `${baseUrl}/images/edits` : `${baseUrl}/images/generations`;
+    const { primarySize, fallbackSize } = resolveImageApiSize(
+      params.aspectRatio,
+      model,
+      baseUrl
+    );
+    const channelAllowsFidelity =
+      channel.supportsInputFidelity !== false && !channelNoFidelityHosts.has(baseUrl);
+    const initialIncludeFidelity = Boolean(isEdit && params.inputFidelity && channelAllowsFidelity);
+
+    const tryCall = async (size: string, includeFidelity: boolean) => {
+      if (isEdit) {
+        const form = new FormData();
+        form.append('model', model);
+        form.append('prompt', params.prompt);
+        form.append('size', size);
+        form.append('n', '1');
+        if (includeFidelity && params.inputFidelity) {
+          form.append('input_fidelity', params.inputFidelity);
+        }
+        preparedRefs.forEach((ref, idx) => {
+          const blob = new Blob([new Uint8Array(ref.buffer)], { type: ref.mime });
+          form.append(
+            preparedRefs.length === 1 ? 'image' : 'image[]',
+            blob,
+            `ref-${idx + 1}.${ref.ext}`
+          );
+        });
+        return fetchImageEndpoint(
+          endpoint,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${channel.apiKey}` },
+            body: form,
+          },
+          params.signal,
+          fetchImpl
         );
-      });
+      }
+
       return fetchImageEndpoint(
         endpoint,
         {
           method: 'POST',
-          headers: { Authorization: `Bearer ${apiKey}` },
-          body: form,
+          headers: {
+            Authorization: `Bearer ${channel.apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model,
+            prompt: params.prompt,
+            size,
+            n: 1,
+          }),
+        },
+        params.signal,
+        fetchImpl
+      );
+    };
+
+    const startedAt = nowFn();
+    const semKey = channels.length === 1 ? GLOBAL_SEMAPHORE_KEY : `ch:${channel.id}`;
+
+    try {
+      const buf = await runWithChannelConcurrencySlot(
+        semKey,
+        channel.maxConcurrency,
+        async () => {
+          let includeFidelity = initialIncludeFidelity;
+          let res = await tryCall(primarySize, includeFidelity);
+
+          if (!res.ok && includeFidelity && (res.status === 400 || res.status === 422)) {
+            const retryWithoutFidelity = await tryCall(primarySize, false);
+            if (retryWithoutFidelity.ok) {
+              channelNoFidelityHosts.add(baseUrl);
+            }
+            res = retryWithoutFidelity;
+            includeFidelity = false;
+          }
+
+          if (
+            !res.ok &&
+            fallbackSize &&
+            (res.status === 400 || res.status === 422) &&
+            /size|dimension|invalid_value|1920x1080|1080x1440|1080x1920/i.test(res.text)
+          ) {
+            res = await tryCall(fallbackSize, false);
+          }
+
+          if (!res.ok) {
+            const snippet = res.text.slice(0, 260);
+            const cooldownMs = classifyHttpErrorCooldownMs(res.status, res.text);
+            const err = new Error(`图片生成接口请求失败 (${res.status})：${snippet}`) as Error & {
+              cooldownMs?: number;
+            };
+            err.cooldownMs = cooldownMs;
+            throw err;
+          }
+
+          return extractImageBufferFromApiResponse(res.text, fetchImpl);
         },
         params.signal
       );
+
+      clearImageChannelCooldown(channel.id);
+      const elapsedSec = ((nowFn() - startedAt) / 1000).toFixed(1);
+      if (channels.length > 1) {
+        console.info(
+          `[imageProvider] ok channel=${channel.id} model=${model} mode=${isEdit ? 'edit' : 'gen'} elapsed=${elapsedSec}s`
+        );
+      }
+      outBuf = buf;
+      usedChannel = channel;
+      break;
+    } catch (err) {
+      if (params.signal?.aborted) {
+        throw err;
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      const explicitCooldown =
+        err && typeof err === 'object' && 'cooldownMs' in err
+          ? Number((err as { cooldownMs?: number }).cooldownMs)
+          : undefined;
+      const cooldownMs =
+        typeof explicitCooldown === 'number' && Number.isFinite(explicitCooldown)
+          ? explicitCooldown
+          : CHANNEL_COOLDOWN_TRANSIENT_MS;
+
+      if (channels.length > 1) {
+        markImageChannelCooldown(channel.id, cooldownMs, message, nowFn());
+        console.warn(
+          `[imageProvider] channel=${channel.id} failed (${cooldownMs > 0 ? `cooldown=${Math.round(cooldownMs / 1000)}s` : 'no-cooldown'}): ${message.slice(0, 180)}`
+        );
+      }
+      attemptErrors.push(`[${channel.id}] ${message}`);
     }
+  }
 
-    return fetchImageEndpoint(
-      endpoint,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model,
-          prompt: params.prompt,
-          size,
-          n: 1,
-        }),
-      },
-      params.signal
-    );
-  };
-
-  const outBuf = await runWithImageConcurrencySlot(async () => {
-    let res = await tryCall(primarySize, Boolean(params.inputFidelity));
-
-    if (
-      !res.ok &&
-      (res.status === 400 || res.status === 422) &&
-      /input_fidelity|unknown\s+param|unsupported/i.test(res.text)
-    ) {
-      res = await tryCall(primarySize, false);
+  if (!outBuf || !usedChannel) {
+    if (attemptErrors.length === 1) {
+      throw new Error(attemptErrors[0]!.replace(/^\[[^\]]+\]\s*/, ''));
     }
-
-    if (
-      !res.ok &&
-      fallbackSize &&
-      (res.status === 400 || res.status === 422) &&
-      /size|dimension|invalid_value|1920x1080|1080x1440|1080x1920/i.test(res.text)
-    ) {
-      res = await tryCall(fallbackSize, false);
-    }
-
-    if (!res.ok) {
-      const snippet = res.text.slice(0, 260);
-      throw new Error(`图片生成接口请求失败 (${res.status})：${snippet}`);
-    }
-
-    return extractImageBufferFromApiResponse(res.text);
-  }, params.signal);
+    throw new Error(`所有生图通道均失败：${attemptErrors.join(' | ')}`);
+  }
 
   let finalBuf = outBuf;
   if (params.realismDegrade && params.realismDegrade.preset !== 'off') {
@@ -504,7 +788,8 @@ export async function generateImageWithProvider(params: {
   const imageUrl = await saveBufferToMedia(finalBuf, 'png', 'persona');
   return {
     imageUrl,
-    modelLabel: model,
+    modelLabel: usedChannel.model.trim() || 'gpt-image-2.6',
     aspectRatio: params.aspectRatio,
+    channelId: usedChannel.id,
   };
 }
