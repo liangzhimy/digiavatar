@@ -10,6 +10,7 @@ import type {
   CandidateImage,
   CharacterRefinePart,
   CharacterStandardId,
+  ColabPhotoRefinerStatus,
   IpAssetHubResponse,
   IpAssetKind,
   IpPhotoShootEntity,
@@ -23,6 +24,7 @@ import type {
   PhotoCampaignIdea,
   PhotoCampaignShotDraft,
   PhotoIdeaPreview,
+  PhotoRealismRefinerStrength,
   PhotoRealismSkillPublic,
   PhotoReferenceFusionMode,
   PhotoSceneTemplatePublic,
@@ -136,6 +138,13 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  getColabPhotoRefinerStatus: (force = false) =>
+    requestJson<{ status: ColabPhotoRefinerStatus }>(
+      force
+        ? '/api/photo-shoots/colab-refiner/status?force=1'
+        : '/api/photo-shoots/colab-refiner/status'
+    ),
+
   startBatchCampaignShoots: (payload: {
     personaId: string;
     platformId?: string;
@@ -145,6 +154,7 @@ export const api = {
     styleReferenceImageUrl?: string;
     styleReferenceMode?: PhotoReferenceFusionMode;
     realismSkillId?: string;
+    colabRefinerStrength?: PhotoRealismRefinerStrength;
     items: Array<{
       campaignId?: string;
       campaignTitle?: string;
@@ -195,6 +205,7 @@ export const api = {
     styleReferenceImageUrl?: string;
     styleReferenceMode?: PhotoReferenceFusionMode;
     realismSkillId?: string;
+    colabRefinerStrength?: PhotoRealismRefinerStrength;
     batchCount?: number;
     async?: boolean;
   }) =>
@@ -221,6 +232,22 @@ export const api = {
       {
         method: 'POST',
         body: JSON.stringify({ extraInstruction }),
+      }
+    ),
+
+  refinePhotoShootCandidateRealism: (
+    shootId: string,
+    candidateId: string,
+    strength: Exclude<PhotoRealismRefinerStrength, 'off'> = 'standard'
+  ) =>
+    requestJson<{
+      shoot: IpPhotoShootEntity;
+      refinedCandidate: CandidateImage;
+    }>(
+      `/api/photo-shoots/${encodeURIComponent(shootId)}/candidates/${encodeURIComponent(candidateId)}/refine-realism`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ strength }),
       }
     ),
 

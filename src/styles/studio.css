@@ -11140,6 +11140,80 @@ button {
   border-color: rgba(59, 130, 246, 0.32);
 }
 
+.ps-colab-refiner-card.active {
+  border-color: rgba(16, 185, 129, 0.38);
+}
+
+.ps-colab-status-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ps-colab-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.ps-colab-pill.online {
+  background: rgba(16, 185, 129, 0.14);
+  color: #059669;
+}
+
+.ps-colab-pill.warn {
+  background: rgba(245, 158, 11, 0.14);
+  color: #d97706;
+}
+
+.ps-colab-pill.offline {
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--ink-muted);
+}
+
+[data-theme='darkroom'] .ps-colab-pill.online {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+}
+
+.ps-colab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.ps-colab-strength-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ps-colab-badge-pill {
+  background: rgba(16, 185, 129, 0.16) !important;
+  color: #047857 !important;
+  border-color: rgba(16, 185, 129, 0.35) !important;
+}
+
+[data-theme='darkroom'] .ps-colab-badge-pill {
+  background: rgba(16, 185, 129, 0.24) !important;
+  color: #6ee7b7 !important;
+}
+
+.ps-colab-refine-btn {
+  border-color: rgba(16, 185, 129, 0.42) !important;
+  color: #047857 !important;
+}
+
+[data-theme='darkroom'] .ps-colab-refine-btn {
+  border-color: rgba(110, 231, 183, 0.4) !important;
+  color: #6ee7b7 !important;
+}
+
 .ps-ref-active-tag {
   font-size: 11px;
   font-weight: 600;
