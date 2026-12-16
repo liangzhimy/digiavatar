@@ -15,11 +15,13 @@ import {
 import type {
   AspectRatio,
   AvatarStageClipKind,
+  ColabPhotoRefinerPresetPublic,
   IpContentForm,
   IpPlatformCardMetadata,
   IpPlatformCardPublic,
   OverlayMetadata,
   PhotoDegradePreset,
+  PhotoRealismRefinerStrength,
   PhotoRealismSkillMetadata,
   PhotoRealismSkillPublic,
   PhotoSceneCategory,
@@ -1362,6 +1364,202 @@ export function listPublicPhotoRealismSkills(
   }));
 }
 
+export interface ColabRefinerPresetConfig extends ColabPhotoRefinerPresetPublic {
+  steps: number;
+  sampler: string;
+  scheduler: string;
+  primaryLoraStrength: number;
+  secondaryLoraStrength: number;
+}
+
+export interface ColabPhotoRefinerOverlayConfig {
+  overlayIds: string[];
+  contentHash: string;
+  presets: Record<Exclude<PhotoRealismRefinerStrength, 'off'>, ColabRefinerPresetConfig>;
+  preferredModels: {
+    checkpoints: string[];
+    primaryLoras: string[];
+    secondaryLoras: string[];
+    maxTotalMegapixels: number;
+  };
+  positivePromptBase: string;
+  negativePromptBase: string;
+}
+
+function extractMarkdownSection(body: string, heading: string): string {
+  const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`^##\\s+${escaped}\\s*\\n([\\s\\S]*?)(?=^##\\s+|\\Z)`, 'im');
+  const m = body.match(re);
+  if (m && m[1]) return m[1].trim();
+  // Fallback: manually split by H2 headings
+  const lines = body.replace(/\r\n?/g, '\n').split('\n');
+  let capturing = false;
+  const buf: string[] = [];
+  for (const line of lines) {
+    const h2 = line.match(/^##\s+(.+?)\s*$/);
+    if (h2) {
+      if (capturing) break;
+      if (h2[1]!.trim().toLowerCase() === heading.trim().toLowerCase()) {
+        capturing = true;
+      }
+      continue;
+    }
+    if (capturing) buf.push(line);
+  }
+  return buf.join('\n').trim();
+}
+
+function extractJsonBlockFromSection(section: string): Record<string, any> | null {
+  if (!section) return null;
+  const fenced = section.match(/```json\s*([\s\S]*?)```/i) || section.match(/```\s*([\s\S]*?)```/);
+  const raw = (fenced ? fenced[1] : section) || '';
+  try {
+    const parsed = JSON.parse(raw.trim());
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, any>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 动态扫描 server/skills/overlays/*.md 中 stage=photo-shoot & scope=colab-refiner 的调优规范。
+ * 所有档位参数、模型优先级与 FLUX 实拍提示词词库均来自磁盘 .md，热编辑立即生效且零硬编码。
+ */
+export function loadColabPhotoRefinerConfig(
+  overlayDir?: string
+): ColabPhotoRefinerOverlayConfig {
+  const overlays = scanDiskOverlays({
+    stage: 'photo-shoot',
+    scopes: ['colab-refiner'],
+    overlayDir,
+  });
+
+  const defaultPreset = (
+    id: Exclude<PhotoRealismRefinerStrength, 'off'>,
+    denoise: number
+  ): ColabRefinerPresetConfig => ({
+    id,
+    label: id,
+    tagline: '',
+    denoise,
+    guidance: 2.2,
+    steps: 20,
+    sampler: 'euler',
+    scheduler: 'simple',
+    primaryLoraStrength: 0.8,
+    secondaryLoraStrength: 0.35,
+  });
+
+  const presets: Record<Exclude<PhotoRealismRefinerStrength, 'off'>, ColabRefinerPresetConfig> = {
+    light: defaultPreset('light', 0.28),
+    standard: defaultPreset('standard', 0.36),
+    deep: defaultPreset('deep', 0.44),
+  };
+
+  let checkpoints: string[] = [];
+  let primaryLoras: string[] = [];
+  let secondaryLoras: string[] = [];
+  let maxTotalMegapixels = 1.35;
+  let positivePromptBase = '';
+  let negativePromptBase = '';
+
+  const h = crypto.createHash('sha256');
+  for (const ov of overlays) {
+    h.update(`overlay:${ov.id}:${ov.contentHash}\n`);
+    const presetJson = extractJsonBlockFromSection(extractMarkdownSection(ov.content, 'Presets'));
+    if (presetJson) {
+      for (const key of ['light', 'standard', 'deep'] as const) {
+        const entry = presetJson[key];
+        if (!entry || typeof entry !== 'object') continue;
+        const cur = presets[key];
+        presets[key] = {
+          id: key,
+          label: typeof entry.label === 'string' && entry.label.trim() ? entry.label.trim() : cur.label,
+          tagline: typeof entry.tagline === 'string' ? entry.tagline.trim() : cur.tagline,
+          denoise: Number.isFinite(Number(entry.denoise))
+            ? Math.max(0.12, Math.min(0.65, Number(entry.denoise)))
+            : cur.denoise,
+          guidance: Number.isFinite(Number(entry.guidance))
+            ? Math.max(1.0, Math.min(5.0, Number(entry.guidance)))
+            : cur.guidance,
+          steps: Number.isFinite(Number(entry.steps))
+            ? Math.max(8, Math.min(40, Math.round(Number(entry.steps))))
+            : cur.steps,
+          sampler:
+            typeof entry.sampler === 'string' && entry.sampler.trim()
+              ? entry.sampler.trim()
+              : cur.sampler,
+          scheduler:
+            typeof entry.scheduler === 'string' && entry.scheduler.trim()
+              ? entry.scheduler.trim()
+              : cur.scheduler,
+          primaryLoraStrength: Number.isFinite(Number(entry.primaryLoraStrength))
+            ? Math.max(0, Math.min(1.5, Number(entry.primaryLoraStrength)))
+            : cur.primaryLoraStrength,
+          secondaryLoraStrength: Number.isFinite(Number(entry.secondaryLoraStrength))
+            ? Math.max(0, Math.min(1.5, Number(entry.secondaryLoraStrength)))
+            : cur.secondaryLoraStrength,
+        };
+      }
+    }
+
+    const modelsJson = extractJsonBlockFromSection(
+      extractMarkdownSection(ov.content, 'Preferred Models')
+    );
+    if (modelsJson) {
+      if (Array.isArray(modelsJson.checkpoints)) {
+        checkpoints = modelsJson.checkpoints.map((x: unknown) => String(x || '').trim()).filter(Boolean);
+      }
+      if (Array.isArray(modelsJson.primaryLoras)) {
+        primaryLoras = modelsJson.primaryLoras.map((x: unknown) => String(x || '').trim()).filter(Boolean);
+      }
+      if (Array.isArray(modelsJson.secondaryLoras)) {
+        secondaryLoras = modelsJson.secondaryLoras
+          .map((x: unknown) => String(x || '').trim())
+          .filter(Boolean);
+      }
+      if (Number.isFinite(Number(modelsJson.maxTotalMegapixels))) {
+        maxTotalMegapixels = Math.max(0.5, Math.min(2.4, Number(modelsJson.maxTotalMegapixels)));
+      }
+    }
+
+    const pos = extractMarkdownSection(ov.content, 'Positive Prompt Base');
+    if (pos) positivePromptBase = pos.replace(/\s+/g, ' ').trim();
+    const neg = extractMarkdownSection(ov.content, 'Negative Prompt Base');
+    if (neg) negativePromptBase = neg.replace(/\s+/g, ' ').trim();
+  }
+
+  return {
+    overlayIds: overlays.map((o) => o.id),
+    contentHash: overlays.length > 0 ? h.digest('hex').slice(0, 16) : 'none',
+    presets,
+    preferredModels: {
+      checkpoints,
+      primaryLoras,
+      secondaryLoras,
+      maxTotalMegapixels,
+    },
+    positivePromptBase,
+    negativePromptBase,
+  };
+}
+
+export function listPublicColabRefinerPresets(
+  overlayDir?: string
+): ColabPhotoRefinerPresetPublic[] {
+  const cfg = loadColabPhotoRefinerConfig(overlayDir);
+  return (['light', 'standard', 'deep'] as const).map((id) => {
+    const p = cfg.presets[id];
+    return {
+      id: p.id,
+      label: p.label,
+      tagline: p.tagline,
+      denoise: p.denoise,
+      guidance: p.guidance,
+    };
+  });
+}
+
 /**
  * 场景写真内容哈希签名：绑定当前场景 .md + 目标平台 .md + 画风 .md + 去 AI 感 Skill .md + photo-shoot 阶段 Overlays .md。
  * 任一 .md 文件修改即立即改变签名。
@@ -1373,6 +1571,7 @@ export function computePhotoShootContentSignature(opts: {
   realismSkillId?: string;
   hasStyleReference?: boolean;
   styleReferenceMode?: 'original' | 'close_vibe';
+  colabRefinerStrength?: PhotoRealismRefinerStrength;
   sceneDir?: string;
   platformDir?: string;
   overlayDir?: string;
@@ -1413,6 +1612,10 @@ export function computePhotoShootContentSignature(opts: {
   if (opts.hasStyleReference) {
     h.update(`styleRefMode:${opts.styleReferenceMode || 'original'}\n`);
     scopes.push('reference-fusion', 'reference-dna');
+  }
+  if (opts.colabRefinerStrength && opts.colabRefinerStrength !== 'off') {
+    h.update(`colabRefiner:${opts.colabRefinerStrength}\n`);
+    scopes.push('colab-refiner');
   }
 
   for (const ov of scanDiskOverlays({

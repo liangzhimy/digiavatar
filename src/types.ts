@@ -472,6 +472,7 @@ export interface IpPhotoShootEntity {
   visualStyle?: PersonaVisualStyle;
   realismSkillId?: string;
   realismSkillName?: string;
+  colabRefinerStrength?: PhotoRealismRefinerStrength;
   directorSummary?: string;
   plannedShotCount?: number;
   completedShotCount?: number;
@@ -617,6 +618,42 @@ export interface VisionQaReview {
   checkedAt: string;
 }
 
+export type PhotoRealismRefinerStrength = 'off' | 'light' | 'standard' | 'deep';
+
+export interface PhotoRealismRefinerMeta {
+  strength: Exclude<PhotoRealismRefinerStrength, 'off'>;
+  denoise: number;
+  guidance: number;
+  steps: number;
+  checkpointName: string;
+  loraNames: string[];
+  sourceCandidateId?: string;
+  elapsedMs?: number;
+  refinedAt: string;
+}
+
+export interface ColabPhotoRefinerPresetPublic {
+  id: Exclude<PhotoRealismRefinerStrength, 'off'>;
+  label: string;
+  tagline: string;
+  denoise: number;
+  guidance: number;
+}
+
+export interface ColabPhotoRefinerStatus {
+  online: boolean;
+  ready: boolean;
+  baseUrl?: string;
+  gpuName?: string;
+  vramGb?: number;
+  checkpointName?: string;
+  availableLoras: string[];
+  missingAssets: string[];
+  presets: ColabPhotoRefinerPresetPublic[];
+  checkedAt: string;
+  error?: string;
+}
+
 export interface CandidateImage {
   id: string;
   imageUrl: string;
@@ -625,6 +662,7 @@ export interface CandidateImage {
   shotType?: string;
   sceneDetail?: string;
   qaReview?: VisionQaReview;
+  realismRefiner?: PhotoRealismRefinerMeta;
   createdAt: string;
 }
 

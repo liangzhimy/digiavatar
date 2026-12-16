@@ -203,6 +203,43 @@ export interface PhotoCampaignIdea {
 /** 实拍氛围参考图融图模式：原创重构（默认高原创） vs 贴近氛围（高还原实拍质感） */
 export type PhotoReferenceFusionMode = 'original' | 'close_vibe';
 
+/** Colab FLUX 二次实拍重绘精修强度档位（由磁盘 overlays/ip-photo-colab-refiner.md 驱动参数） */
+export type PhotoRealismRefinerStrength = 'off' | 'light' | 'standard' | 'deep';
+
+export interface PhotoRealismRefinerMeta {
+  strength: Exclude<PhotoRealismRefinerStrength, 'off'>;
+  denoise: number;
+  guidance: number;
+  steps: number;
+  checkpointName: string;
+  loraNames: string[];
+  sourceCandidateId?: string;
+  elapsedMs?: number;
+  refinedAt: string;
+}
+
+export interface ColabPhotoRefinerPresetPublic {
+  id: Exclude<PhotoRealismRefinerStrength, 'off'>;
+  label: string;
+  tagline: string;
+  denoise: number;
+  guidance: number;
+}
+
+export interface ColabPhotoRefinerStatus {
+  online: boolean;
+  ready: boolean;
+  baseUrl?: string;
+  gpuName?: string;
+  vramGb?: number;
+  checkpointName?: string;
+  availableLoras: string[];
+  missingAssets: string[];
+  presets: ColabPhotoRefinerPresetPublic[];
+  checkedAt: string;
+  error?: string;
+}
+
 /** 从真实平台参考图提炼的可迁移摄影基因（不含原图人物五官与水印） */
 export interface PhotoReferenceDna {
   lightingAndColor: string;
@@ -238,6 +275,8 @@ export interface IpPhotoShootEntity {
   /** 所选去 AI 感摄影 Skill（默认自动启用 isDefault；传 'none' 表示关闭） */
   realismSkillId?: string;
   realismSkillName?: string;
+  /** 可选：启用 Colab FLUX.1 Dev + Amateur LoRA 二次实拍精修档位 */
+  colabRefinerStrength?: PhotoRealismRefinerStrength;
   /** 仅服务端保存的摄影导演提示词，严禁透传前端 */
   directorPrompt?: string;
   /** 场景 + 平台 + 画风 + Overlay 内容哈希签名 */
@@ -386,6 +425,7 @@ export interface CandidateImage {
   shotType?: string;
   sceneDetail?: string;
   qaReview?: VisionQaReview;
+  realismRefiner?: PhotoRealismRefinerMeta;
   createdAt: string;
 }
 

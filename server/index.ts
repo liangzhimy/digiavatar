@@ -42,11 +42,16 @@ import {
   listPhotoShoots,
   normalizePhotoBatchCount,
   previewPhotoIdeaShots,
+  refinePhotoShootCandidateRealism,
   startBatchCampaignShoots,
   startPhotoShootBackgroundJob,
   updatePhotoShoot,
   type BatchCampaignShootRequestItem,
 } from './ip/photoShootService.js';
+import {
+  normalizePhotoRealismRefinerStrength,
+  probeComfyPhotoRefinerStatus,
+} from './providers/comfyPhotoRefiner.js';
 import {
   createIpPostFromPhotoShoot,
   createPlannedIpPost,
@@ -330,6 +335,7 @@ export function sanitizePhotoShootForClient(shoot: IpPhotoShootEntity) {
     visualStyle: shoot.visualStyle,
     realismSkillId: shoot.realismSkillId,
     realismSkillName: shoot.realismSkillName,
+    colabRefinerStrength: shoot.colabRefinerStrength,
     directorSummary: shoot.directorSummary,
     plannedShotCount: shoot.plannedShotCount,
     completedShotCount: shoot.completedShotCount,
@@ -348,6 +354,7 @@ export function sanitizePhotoShootForClient(shoot: IpPhotoShootEntity) {
       shotTitle: c.shotTitle,
       shotType: c.shotType,
       sceneDetail: c.sceneDetail,
+      realismRefiner: c.realismRefiner,
       createdAt: c.createdAt,
       qaReview: sanitizeVisionQaForClient(c.qaReview),
     })),
@@ -592,6 +599,18 @@ app.delete('/api/photo-campaigns/:id', (req, res) => {
   res.json({ ok: true });
 });
 
+app.get('/api/photo-shoots/colab-refiner/status', async (req, res) => {
+  const force = req.query.force === '1' || req.query.force === 'true';
+  try {
+    const status = await probeComfyPhotoRefinerStatus({ force });
+    res.json({ status });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : '检测 Colab 精修算力状态失败',
+    });
+  }
+});
+
 app.post('/api/photo-shoots/preview-idea', async (req, res) => {
   const body = req.body || {};
   try {
@@ -678,6 +697,10 @@ app.post('/api/photo-shoots/batch-campaigns', async (req, res) => {
             ? (body.styleReferenceMode as PhotoReferenceFusionMode)
             : undefined,
         realismSkillId: typeof body.realismSkillId === 'string' ? body.realismSkillId : undefined,
+        colabRefinerStrength:
+          body.colabRefinerStrength !== undefined
+            ? normalizePhotoRealismRefinerStrength(body.colabRefinerStrength, 'off')
+            : undefined,
         items: rawItems,
       },
       {
@@ -775,6 +798,10 @@ app.post('/api/photo-shoots', async (req, res) => {
           ? (body.styleReferenceMode as PhotoReferenceFusionMode)
           : undefined,
       realismSkillId: typeof body.realismSkillId === 'string' ? body.realismSkillId : undefined,
+      colabRefinerStrength:
+        body.colabRefinerStrength !== undefined
+          ? normalizePhotoRealismRefinerStrength(body.colabRefinerStrength, 'off')
+          : undefined,
       batchCount,
     };
 
@@ -869,6 +896,37 @@ app.post('/api/photo-shoots/:id/candidates/:candId/qa-fix', async (req, res) => 
     res.status(500).json({
       error: err instanceof Error ? err.message : '质检重修失败',
       user: sanitizeUserForClient(billingService.getOrDefaultUser(user.id)),
+    });
+  }
+});
+
+app.post('/api/photo-shoots/:id/candidates/:candId/refine-realism', async (req, res) => {
+  try {
+    const rawStrength = normalizePhotoRealismRefinerStrength(req.body?.strength, 'standard');
+    const strength = rawStrength === 'off' ? 'standard' : rawStrength;
+    const result = await refinePhotoShootCandidateRealism({
+      shootId: req.params.id,
+      candidateId: req.params.candId,
+      strength,
+    });
+    void result.qaPromise;
+    res.json({
+      shoot: sanitizePhotoShootForClient(result.shoot),
+      refinedCandidate: {
+        id: result.refinedCandidate.id,
+        imageUrl: result.refinedCandidate.imageUrl,
+        aspectRatio: result.refinedCandidate.aspectRatio,
+        shotTitle: result.refinedCandidate.shotTitle,
+        shotType: result.refinedCandidate.shotType,
+        sceneDetail: result.refinedCandidate.sceneDetail,
+        realismRefiner: result.refinedCandidate.realismRefiner,
+        createdAt: result.refinedCandidate.createdAt,
+        qaReview: sanitizeVisionQaForClient(result.refinedCandidate.qaReview),
+      },
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Colab FLUX 实拍精修失败',
     });
   }
 });

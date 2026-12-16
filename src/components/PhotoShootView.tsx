@@ -4,11 +4,13 @@ import type {
   AccountProfile,
   AspectRatio,
   CandidateImage,
+  ColabPhotoRefinerStatus,
   IpPhotoShootEntity,
   IpPlatformCardPublic,
   PersonaEntity,
   PhotoCampaignIdea,
   PhotoCampaignShotDraft,
+  PhotoRealismRefinerStrength,
   PhotoRealismSkillPublic,
   PhotoReferenceFusionMode,
   PhotoSceneCategory,
@@ -129,6 +131,11 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   const [outfitNote, setOutfitNote] = useState<string>('');
   const [styleReferenceImageUrl, setStyleReferenceImageUrl] = useState<string | undefined>(undefined);
   const [styleReferenceMode, setStyleReferenceMode] = useState<PhotoReferenceFusionMode>('original');
+  const [colabStatus, setColabStatus] = useState<ColabPhotoRefinerStatus | null>(null);
+  const [checkingColab, setCheckingColab] = useState(false);
+  const [colabRefinerStrength, setColabRefinerStrength] =
+    useState<PhotoRealismRefinerStrength>('off');
+  const colabStrengthTouchedRef = useRef(false);
   const [productImageUrl, setProductImageUrl] = useState<string | undefined>(undefined);
   const [productName, setProductName] = useState<string>('');
   const productPasteZoneRef = useRef<HTMLDivElement | null>(null);
@@ -169,6 +176,26 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     if (realismSkills.length === 0) return;
     setSelectedRealismSkillId((prev) => prev || resolveDefaultRealismSkillId(realismSkills));
   }, [realismSkills]);
+
+  // 探测 Colab FLUX 二次实拍精修算力状态（就绪时自动默认开启 standard 档，未连接时保持关闭不阻塞）
+  const refreshColabStatus = async (force = false) => {
+    setCheckingColab(true);
+    try {
+      const res = await api.getColabPhotoRefinerStatus(force);
+      setColabStatus(res.status);
+      if (res.status.ready && !colabStrengthTouchedRef.current) {
+        setColabRefinerStrength('standard');
+      }
+    } catch {
+      setColabStatus(null);
+    } finally {
+      setCheckingColab(false);
+    }
+  };
+
+  useEffect(() => {
+    void refreshColabStatus(false);
+  }, []);
 
   // 切换人物时，自动选中该 IP 主攻平台并加载已缓存的 Agent 企划（不自动消耗 LLM）
   useEffect(() => {
@@ -484,6 +511,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         styleReferenceImageUrl,
         styleReferenceMode: styleReferenceImageUrl ? styleReferenceMode : undefined,
         realismSkillId: selectedRealismSkillId || undefined,
+        colabRefinerStrength: colabRefinerStrength !== 'off' ? colabRefinerStrength : undefined,
         batchCount: count,
         async: true,
       });
@@ -527,6 +555,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         styleReferenceImageUrl,
         styleReferenceMode: styleReferenceImageUrl ? styleReferenceMode : undefined,
         realismSkillId: selectedRealismSkillId || undefined,
+        colabRefinerStrength: colabRefinerStrength !== 'off' ? colabRefinerStrength : undefined,
         items: picked.map((c) => {
           const shots = getCampaignShots(c).slice(0, batchShotsPerCampaign);
           return {
@@ -652,6 +681,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         styleReferenceImageUrl,
         styleReferenceMode: styleReferenceImageUrl ? styleReferenceMode : undefined,
         realismSkillId: selectedRealismSkillId || undefined,
+        colabRefinerStrength: colabRefinerStrength !== 'off' ? colabRefinerStrength : undefined,
         batchCount: effectiveCount,
         async: true,
       });
@@ -692,6 +722,12 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         styleReferenceImageUrl: shoot.styleReferenceImageUrl,
         styleReferenceMode: shoot.styleReferenceMode,
         realismSkillId: selectedRealismSkillId || shoot.realismSkillId || undefined,
+        colabRefinerStrength:
+          colabRefinerStrength !== 'off'
+            ? colabRefinerStrength
+            : shoot.colabRefinerStrength && shoot.colabRefinerStrength !== 'off'
+              ? shoot.colabRefinerStrength
+              : undefined,
         batchCount: 4,
         async: true,
       });
@@ -735,6 +771,38 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         onOpenMemberCenter();
       }
       onNotify(err instanceof Error ? err.message : '一键重修失败');
+    } finally {
+      setBusyLabel(null);
+    }
+  };
+
+  const handleColabRefineCandidate = async (
+    overrideStrength?: Exclude<PhotoRealismRefinerStrength, 'off'>
+  ) => {
+    if (!activeShoot || !activeCandidate || busyLabel) return;
+    const strength: Exclude<PhotoRealismRefinerStrength, 'off'> =
+      overrideStrength || (colabRefinerStrength === 'off' ? 'standard' : colabRefinerStrength);
+    const labelMap = { light: '轻度去塑料感', standard: '标准手机真拍', deep: '深度洗 AI 味' };
+    setQaPopoverOpen(false);
+    setBusyLabel(`Colab FLUX 正在二阶段重绘（${labelMap[strength]}）…`);
+    try {
+      const res = await api.refinePhotoShootCandidateRealism(
+        activeShoot.id,
+        activeCandidate.id,
+        strength
+      );
+      onShootUpserted(res.shoot);
+      setActiveCandidateId(res.refinedCandidate.id);
+      const sec = res.refinedCandidate.realismRefiner?.elapsedMs
+        ? `（${(res.refinedCandidate.realismRefiner.elapsedMs / 1000).toFixed(1)}s）`
+        : '';
+      onNotify(`Colab FLUX 真拍精修完成${sec}，原图已保留在下方缩略条可随时对比`);
+    } catch (err) {
+      onNotify(
+        err instanceof Error
+          ? err.message
+          : 'Colab FLUX 精修失败，请确认 Colab ComfyUI 已启动'
+      );
     } finally {
       setBusyLabel(null);
     }
@@ -979,6 +1047,84 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                   </span>
                 </div>
               )}
+            </div>
+
+            {/* 共用精简栏：Colab FLUX 二阶段真拍重绘（彻底洗掉商业 AI 味） */}
+            <div
+              className={`ps-card ps-colab-refiner-card ${
+                colabRefinerStrength !== 'off' ? 'active' : ''
+              }`}
+            >
+              <div className="ps-card-head">
+                <span className="ps-card-title">Colab FLUX 真拍洗 AI</span>
+                <div className="ps-colab-status-right">
+                  <span
+                    className={`ps-colab-pill ${
+                      colabStatus?.ready
+                        ? 'online'
+                        : colabStatus?.online
+                          ? 'warn'
+                          : 'offline'
+                    }`}
+                    title={
+                      colabStatus?.ready
+                        ? `${colabStatus.gpuName || 'Colab GPU'} · ${colabStatus.checkpointName || ''} · LoRA: ${colabStatus.availableLoras.join(', ') || '无'}`
+                        : colabStatus?.error || '未检测到在线的 Colab ComfyUI 隧道'
+                    }
+                  >
+                    <span className="ps-colab-dot" />
+                    {colabStatus?.ready
+                      ? `已就绪${colabStatus.vramGb ? ` · ${Math.round(colabStatus.vramGb)}G` : ''}`
+                      : colabStatus?.online
+                        ? '缺模型'
+                        : '未连接'}
+                  </span>
+                  <button
+                    type="button"
+                    className="wizard-link-btn"
+                    disabled={checkingColab}
+                    onClick={() => void refreshColabStatus(true)}
+                  >
+                    {checkingColab ? '检测中' : '刷新'}
+                  </button>
+                </div>
+              </div>
+              <div className="ps-colab-strength-row">
+                {(
+                  [
+                    { id: 'off', label: '关闭', tip: '仅第一阶段生图，不走 Colab 二次重绘' },
+                    { id: 'light', label: '轻度', tip: 'denoise 0.28 · 保脸最强，去塑料磨皮' },
+                    { id: 'standard', label: '标准真拍', tip: 'denoise 0.36 · 推荐手机真拍质感' },
+                    { id: 'deep', label: '深度洗AI', tip: 'denoise 0.44 · 强力重构皮肤与光影' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`ps-mini-pill ${colabRefinerStrength === opt.id ? 'active' : ''}`}
+                    title={opt.tip}
+                    disabled={Boolean(busyLabel)}
+                    onClick={() => {
+                      colabStrengthTouchedRef.current = true;
+                      setColabRefinerStrength(opt.id);
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <div className="ip-muted-note" style={{ fontSize: 11.5, lineHeight: 1.45 }}>
+                {colabRefinerStrength === 'off'
+                  ? colabStatus?.ready
+                    ? 'Colab GPU 已在线：开启后每张出图将自动经 FLUX + Amateur LoRA 潜空间洗去 AI 味（0 额外扣费）'
+                    : '启动 Colab ComfyUI 后可一键将写真重绘为手机实拍质感；离线时自动保留原图'
+                  : colabStatus?.ready
+                    ? `出图后自动走 FLUX.1 Dev + ${colabStatus.availableLoras[0] || 'Amateur LoRA'} 低幅度真拍重绘（${
+                        colabStatus.presets.find((p) => p.id === colabRefinerStrength)?.tagline ||
+                        '洗掉塑料感，保住五官与构图'
+                      }）`
+                    : '已选二阶段精修，但当前 Colab 未在线（拍摄时将自动保留一阶段成片，上线后可点右侧按钮补洗）'}
+              </div>
             </div>
 
             {railTab === 'campaigns' ? (
@@ -1715,6 +1861,14 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                       去 AI 感 · {activeShoot.realismSkillName}
                     </span>
                   )}
+                  {activeCandidate?.realismRefiner && (
+                    <span
+                      className="micro-pill ps-colab-badge-pill"
+                      title={`FLUX 精修 · denoise ${activeCandidate.realismRefiner.denoise} · guidance ${activeCandidate.realismRefiner.guidance} · ${activeCandidate.realismRefiner.loraNames.join(' + ')}`}
+                    >
+                      ⚡ FLUX 真拍 · {activeCandidate.realismRefiner.denoise}
+                    </span>
+                  )}
                   {activeShoot.styleReferenceImageUrl && (
                     <span
                       className="micro-pill ps-ref-badge-pill"
@@ -1824,6 +1978,20 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                     {sendingToPost
                       ? '正在配爆款文案…'
                       : `整组带去图文工坊配文案 (${activeShoot.candidates.length}图)`}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-flat ps-colab-refine-btn"
+                    disabled={Boolean(busyLabel)}
+                    title={
+                      colabStatus?.ready
+                        ? '使用 Colab FLUX.1 Dev + Amateur LoRA 二次实拍重绘，洗掉塑料感并保留原图对比（0 额外扣费）'
+                        : '需先连接 Colab ComfyUI 算力，点击可尝试执行真拍重绘'
+                    }
+                    onClick={() => void handleColabRefineCandidate()}
+                  >
+                    <IconSparkles size={13} />
+                    ⚡ Colab 真拍洗 AI
                   </button>
                   <button
                     type="button"

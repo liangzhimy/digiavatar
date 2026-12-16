@@ -7,6 +7,7 @@ import type {
   PhotoCampaignIdea,
   PhotoCampaignShotDraft,
   PhotoDegradePreset,
+  PhotoRealismRefinerStrength,
   PhotoReferenceDna,
   PhotoReferenceFusionMode,
   ProviderSettings,
@@ -38,6 +39,10 @@ import {
   saveDataUrlToMedia,
   type GeneratedImageResult,
 } from '../providers/imageProvider.js';
+import {
+  normalizePhotoRealismRefinerStrength,
+  refinePhotoRealismViaComfy,
+} from '../providers/comfyPhotoRefiner.js';
 
 export interface PhotoShootDeps {
   planPromptFn?: typeof planPhotoShootPrompt;
@@ -45,6 +50,7 @@ export interface PhotoShootDeps {
   planCampaignsFn?: typeof planPhotoCampaignIdeas;
   extractReferenceDnaFn?: typeof extractReferencePhotoDna;
   generateImageFn?: typeof generateImageWithProvider;
+  refineRealismFn?: typeof refinePhotoRealismViaComfy;
   runQaFn?: typeof runPhotoShootVisionQa;
   customStorePath?: string;
   settingsOverride?: ProviderSettings;
@@ -373,6 +379,7 @@ export interface CreatePhotoShootInput {
   styleReferenceMode?: PhotoReferenceFusionMode;
   batchCount?: number;
   realismSkillId?: string;
+  colabRefinerStrength?: PhotoRealismRefinerStrength;
 }
 
 export interface CreatePhotoShootOutput {
@@ -401,6 +408,7 @@ interface PreparedShootContext {
   styleReferenceDna?: PhotoReferenceDna | null;
   realismSkillId?: string;
   realismSkillName?: string;
+  colabRefinerStrength: PhotoRealismRefinerStrength;
   realismDegrade?: {
     preset: PhotoDegradePreset;
     strength?: number;
@@ -513,8 +521,15 @@ async function prepareShootContext(
       ? PHOTO_REALISM_NONE_ID
       : resolvedRealism?.id;
   const effectiveRealismName = resolvedRealism?.shortLabel;
+  const colabRefinerStrength: PhotoRealismRefinerStrength = isRealisticStyle
+    ? normalizePhotoRealismRefinerStrength(input.colabRefinerStrength, 'off')
+    : 'off';
+  // 开启 Colab FLUX 潜空间精修时跳过 Pass 1 物理噪点微降质，避免双重噪点叠加
   const realismDegrade =
-    isRealisticStyle && resolvedRealism && resolvedRealism.degradePreset !== 'off'
+    isRealisticStyle &&
+    colabRefinerStrength === 'off' &&
+    resolvedRealism &&
+    resolvedRealism.degradePreset !== 'off'
       ? { preset: resolvedRealism.degradePreset, strength: resolvedRealism.degradeStrength }
       : undefined;
 
@@ -534,6 +549,7 @@ async function prepareShootContext(
     realismSkillId: effectiveRealismId,
     hasStyleReference: Boolean(styleReferenceImageUrl),
     styleReferenceMode,
+    colabRefinerStrength,
   });
 
   return {
@@ -553,6 +569,7 @@ async function prepareShootContext(
     styleReferenceMode,
     realismSkillId: effectiveRealismId,
     realismSkillName: effectiveRealismName,
+    colabRefinerStrength,
     realismDegrade,
     plannedShots: effectivePlannedShots,
     slots,
@@ -635,6 +652,39 @@ async function resolveShotPlans(
   };
 }
 
+async function maybeApplyPass2ColabRefiner(params: {
+  prep: PreparedShootContext;
+  generated: GeneratedImageResult;
+  sceneCue?: string;
+  refineFn: typeof refinePhotoRealismViaComfy;
+}): Promise<{
+  imageUrl: string;
+  modelLabel: string;
+  realismRefiner?: CandidateImage['realismRefiner'];
+}> {
+  const { prep, generated, sceneCue, refineFn } = params;
+  if (!prep.colabRefinerStrength || prep.colabRefinerStrength === 'off') {
+    return { imageUrl: generated.imageUrl, modelLabel: generated.modelLabel };
+  }
+  try {
+    const refined = await refineFn({
+      sourceImageUrl: generated.imageUrl,
+      strength: prep.colabRefinerStrength,
+      sceneCue,
+    });
+    return {
+      imageUrl: refined.imageUrl,
+      modelLabel: `${generated.modelLabel} + ${refined.modelLabel}`,
+      realismRefiner: refined.meta,
+    };
+  } catch (err) {
+    console.warn(
+      `[PhotoShoot] Colab Pass-2 实拍精修降级保留 Pass-1 原图: ${err instanceof Error ? err.message : String(err)}`
+    );
+    return { imageUrl: generated.imageUrl, modelLabel: generated.modelLabel };
+  }
+}
+
 /**
  * 执行一组多镜头差异化拍摄的核心管线：
  * - 每张使用独立的 imagePrompt 并发出图（受控并发）；
@@ -646,13 +696,14 @@ async function executeShotsWithStreamingPersistence(params: {
   plannedShots: MultiShotPlannedItem[];
   settings: ProviderSettings;
   genFn: typeof generateImageWithProvider;
+  refineFn: typeof refinePhotoRealismViaComfy;
   customStorePath?: string;
   concurrency?: number;
 }): Promise<{
   executedCandidates: CandidateImage[];
   errors: string[];
 }> {
-  const { shootId, prep, plannedShots, settings, genFn, customStorePath } = params;
+  const { shootId, prep, plannedShots, settings, genFn, refineFn, customStorePath } = params;
   const referenceUrls = prep.slots.map((s) => s.imageUrl);
   const cropRightFaceUrls = new Set(
     prep.slots.filter((s) => s.cropRightFace).map((s) => s.imageUrl)
@@ -673,20 +724,28 @@ async function executeShotsWithStreamingPersistence(params: {
         settings,
       });
 
+      const finalVisual = await maybeApplyPass2ColabRefiner({
+        prep,
+        generated,
+        sceneCue: [shot.shotTitle, shot.sceneDetail, shot.poseAndMood].filter(Boolean).join(', '),
+        refineFn,
+      });
+
       const finishedAt = new Date().toISOString();
       const cand: CandidateImage = {
         id: `pcand-${crypto.randomUUID().slice(0, 8)}`,
-        imageUrl: generated.imageUrl,
+        imageUrl: finalVisual.imageUrl,
         prompt: shot.imagePrompt,
         viewSpec: `${shot.shotTitle || prep.sceneName} (${prep.aspectRatio})`,
         aspectRatio: prep.aspectRatio,
         skillIdUsed: `photo-scene:${prep.scene?.id || 'multishot'}`,
         skillHashSignature: prep.contentSignature,
-        modelLabel: generated.modelLabel,
+        modelLabel: finalVisual.modelLabel,
         referenceUrls,
         shotTitle: shot.shotTitle,
         shotType: shot.shotType,
         sceneDetail: shot.sceneDetail,
+        realismRefiner: finalVisual.realismRefiner,
         qaReview: settings.enableVisionQa
           ? {
               status: 'pending',
@@ -746,6 +805,7 @@ async function executePlannedShotsStreamingPipeline(params: {
   settings: ProviderSettings;
   planPromptFn: typeof planPhotoShootPrompt;
   genFn: typeof generateImageWithProvider;
+  refineFn: typeof refinePhotoRealismViaComfy;
   customStorePath?: string;
   concurrency?: number;
 }): Promise<{
@@ -755,7 +815,7 @@ async function executePlannedShotsStreamingPipeline(params: {
   directorPrompt: string;
   totalShots: number;
 }> {
-  const { shootId, prep, settings, planPromptFn, genFn, customStorePath } = params;
+  const { shootId, prep, settings, planPromptFn, genFn, refineFn, customStorePath } = params;
   const drafts = prep.plannedShots;
   const referenceUrls = prep.slots.map((s) => s.imageUrl);
   const cropRightFaceUrls = new Set(
@@ -800,20 +860,28 @@ async function executePlannedShotsStreamingPipeline(params: {
         settings,
       });
 
+      const finalVisual = await maybeApplyPass2ColabRefiner({
+        prep,
+        generated,
+        sceneCue: [draft.shotTitle, draft.sceneDetail, draft.poseAndMood].filter(Boolean).join(', '),
+        refineFn,
+      });
+
       const finishedAt = new Date().toISOString();
       const cand: CandidateImage = {
         id: `pcand-${crypto.randomUUID().slice(0, 8)}`,
-        imageUrl: generated.imageUrl,
+        imageUrl: finalVisual.imageUrl,
         prompt: single.imagePrompt,
         viewSpec: `${draft.shotTitle || prep.sceneName} (${prep.aspectRatio})`,
         aspectRatio: prep.aspectRatio,
         skillIdUsed: `photo-scene:${prep.scene?.id || 'multishot'}`,
         skillHashSignature: prep.contentSignature,
-        modelLabel: generated.modelLabel,
+        modelLabel: finalVisual.modelLabel,
         referenceUrls,
         shotTitle: draft.shotTitle,
         shotType: draft.shotType,
         sceneDetail: draft.sceneDetail,
+        realismRefiner: finalVisual.realismRefiner,
         qaReview: settings.enableVisionQa
           ? {
               status: 'pending',
@@ -878,6 +946,7 @@ export async function createAndGeneratePhotoShoot(
   const prep = await prepareShootContext(input, deps.customStorePath);
   const settings = deps.settingsOverride || getEffectiveSettings();
   const genFn = deps.generateImageFn || generateImageWithProvider;
+  const refineFn = deps.refineRealismFn || refinePhotoRealismViaComfy;
   const qaFn = deps.runQaFn || runPhotoShootVisionQa;
   const planSingleFn = deps.planPromptFn || planPhotoShootPrompt;
   const extractDnaFn = deps.extractReferenceDnaFn || extractReferencePhotoDna;
@@ -922,6 +991,8 @@ export async function createAndGeneratePhotoShoot(
     visualStyle: prep.persona.profile.visualStyle,
     realismSkillId: prep.realismSkillId,
     realismSkillName: prep.realismSkillName,
+    colabRefinerStrength:
+      prep.colabRefinerStrength !== 'off' ? prep.colabRefinerStrength : undefined,
     directorPrompt: planned ? planned.shots.map((s) => s.imagePrompt).join('\n---\n') : undefined,
     contentSignature: prep.contentSignature,
     directorSummary:
@@ -967,6 +1038,7 @@ export async function createAndGeneratePhotoShoot(
       settings,
       planPromptFn: planSingleFn,
       genFn,
+      refineFn,
       customStorePath: deps.customStorePath,
     });
     executedCandidates = res.executedCandidates;
@@ -981,6 +1053,7 @@ export async function createAndGeneratePhotoShoot(
       plannedShots: planned!.shots,
       settings,
       genFn,
+      refineFn,
       customStorePath: deps.customStorePath,
     });
     executedCandidates = res.executedCandidates;
@@ -1075,6 +1148,8 @@ export async function startPhotoShootBackgroundJob(
     visualStyle: prep.persona.profile.visualStyle,
     realismSkillId: prep.realismSkillId,
     realismSkillName: prep.realismSkillName,
+    colabRefinerStrength:
+      prep.colabRefinerStrength !== 'off' ? prep.colabRefinerStrength : undefined,
     contentSignature: prep.contentSignature,
     directorSummary: prep.styleReferenceImageUrl
       ? `AI 导演正在解析实拍参考图光影质感，并结合数字人重构 ${prep.batchCount} 张差异化实拍写真…`
@@ -1100,6 +1175,7 @@ export async function startPhotoShootBackgroundJob(
 
   const settings = deps.settingsOverride || getEffectiveSettings();
   const genFn = deps.generateImageFn || generateImageWithProvider;
+  const refineFn = deps.refineRealismFn || refinePhotoRealismViaComfy;
   const qaFn = deps.runQaFn || runPhotoShootVisionQa;
   const planSingleFn = deps.planPromptFn || planPhotoShootPrompt;
   const extractDnaFn = deps.extractReferenceDnaFn || extractReferencePhotoDna;
@@ -1134,6 +1210,7 @@ export async function startPhotoShootBackgroundJob(
           settings,
           planPromptFn: planSingleFn,
           genFn,
+          refineFn,
           customStorePath: deps.customStorePath,
         });
         executedCandidates = res.executedCandidates;
@@ -1171,6 +1248,7 @@ export async function startPhotoShootBackgroundJob(
           plannedShots: planned.shots,
           settings,
           genFn,
+          refineFn,
           customStorePath: deps.customStorePath,
         });
         executedCandidates = res.executedCandidates;
@@ -1256,6 +1334,7 @@ export async function startBatchCampaignShoots(
     styleReferenceImageUrl?: string;
     styleReferenceMode?: PhotoReferenceFusionMode;
     realismSkillId?: string;
+    colabRefinerStrength?: PhotoRealismRefinerStrength;
     items: BatchCampaignShootRequestItem[];
   },
   hooks: {
@@ -1311,6 +1390,7 @@ export async function startBatchCampaignShoots(
         styleReferenceImageUrl: sharedStyleRefUrl,
         styleReferenceMode: sharedStyleRefMode,
         realismSkillId: input.realismSkillId,
+        colabRefinerStrength: input.colabRefinerStrength,
         batchCount: item.shotCount,
       },
       deps.customStorePath
@@ -1371,6 +1451,7 @@ export async function startBatchCampaignShoots(
 
   const settings = deps.settingsOverride || getEffectiveSettings();
   const genFn = deps.generateImageFn || generateImageWithProvider;
+  const refineFn = deps.refineRealismFn || refinePhotoRealismViaComfy;
   const qaFn = deps.runQaFn || runPhotoShootVisionQa;
   const planSingleFn = deps.planPromptFn || planPhotoShootPrompt;
   const extractDnaFn = deps.extractReferenceDnaFn || extractReferencePhotoDna;
@@ -1417,6 +1498,7 @@ export async function startBatchCampaignShoots(
               settings,
               planPromptFn: planSingleFn,
               genFn,
+              refineFn,
               customStorePath: deps.customStorePath,
               concurrency: MAX_CONCURRENT_IMAGE_GENERATIONS,
             });
@@ -1455,6 +1537,7 @@ export async function startBatchCampaignShoots(
               plannedShots: planned.shots,
               settings,
               genFn,
+              refineFn,
               customStorePath: deps.customStorePath,
               concurrency: MAX_CONCURRENT_IMAGE_GENERATIONS,
             });
@@ -1642,6 +1725,121 @@ export async function applyPhotoShootQaFix(
     : Promise.resolve();
 
   return { shoot: updatedShoot, fixedCandidate, qaPromise };
+}
+
+/**
+ * 一键将指定写真候选图送入 Colab FLUX.1 Dev + Amateur LoRA 做二次潜空间实拍精修：
+ * - 完整保留原候选图，把精修新图前置插入以便并排对比；
+ * - 消耗用户自有 Colab GPU 算力，不消耗商业生图 API 次数。
+ */
+export async function refinePhotoShootCandidateRealism(
+  params: {
+    shootId: string;
+    candidateId: string;
+    strength?: Exclude<PhotoRealismRefinerStrength, 'off'>;
+    customBaseUrl?: string;
+  },
+  deps: PhotoShootDeps = {}
+): Promise<{
+  shoot: IpPhotoShootEntity;
+  refinedCandidate: CandidateImage;
+  qaPromise: Promise<void>;
+}> {
+  const store = loadStore(deps.customStorePath);
+  const shoot = (store.photoShoots || []).find((s) => s.id === params.shootId);
+  if (!shoot) throw new Error('场景写真记录不存在');
+  const targetCand = shoot.candidates.find((c) => c.id === params.candidateId);
+  if (!targetCand) throw new Error('待精修的写真图片不存在');
+
+  const persona = store.personas.find((p) => p.id === shoot.personaId);
+  const normalized = normalizePhotoRealismRefinerStrength(params.strength, 'standard');
+  const effectiveStrength: Exclude<PhotoRealismRefinerStrength, 'off'> =
+    normalized === 'off' ? 'standard' : normalized;
+
+  const settings = deps.settingsOverride || getEffectiveSettings();
+  const refineFn = deps.refineRealismFn || refinePhotoRealismViaComfy;
+  const qaFn = deps.runQaFn || runPhotoShootVisionQa;
+
+  const sceneCue = [targetCand.shotTitle, targetCand.sceneDetail]
+    .filter(Boolean)
+    .join(', ');
+
+  const result = await refineFn({
+    sourceImageUrl: targetCand.imageUrl,
+    strength: effectiveStrength,
+    sceneCue,
+    sourceCandidateId: targetCand.id,
+    customBaseUrl: params.customBaseUrl,
+  });
+
+  const now = new Date().toISOString();
+  const baseShotTitle = (targetCand.shotTitle || shoot.sceneName || '场景写真').replace(
+    /（Colab真拍[^）]*）$/,
+    ''
+  );
+  const strengthLabel =
+    effectiveStrength === 'light'
+      ? '轻度'
+      : effectiveStrength === 'deep'
+        ? '深度'
+        : '真拍';
+  const refinedCandidate: CandidateImage = {
+    id: `pcand-${crypto.randomUUID().slice(0, 8)}`,
+    imageUrl: result.imageUrl,
+    prompt: targetCand.prompt,
+    viewSpec: `${shoot.sceneName} · Colab 真拍精修 (${shoot.aspectRatio})`,
+    aspectRatio: targetCand.aspectRatio || shoot.aspectRatio,
+    skillIdUsed: targetCand.skillIdUsed,
+    skillHashSignature: shoot.contentSignature || targetCand.skillHashSignature,
+    modelLabel: result.modelLabel,
+    referenceUrls: targetCand.referenceUrls || [],
+    shotTitle: `${baseShotTitle}（Colab真拍·${strengthLabel}）`,
+    shotType: targetCand.shotType,
+    sceneDetail: targetCand.sceneDetail,
+    realismRefiner: result.meta,
+    qaReview: settings.enableVisionQa
+      ? {
+          status: 'pending',
+          summary: '正在后台复核 Colab 实拍精修效果…',
+          issues: [],
+          checkedAt: now,
+          rubricSource: 'ip-photo-qa',
+        }
+      : undefined,
+    createdAt: now,
+  };
+
+  let updatedShoot: IpPhotoShootEntity = shoot;
+  mutateStore((s) => {
+    const target = (s.photoShoots || []).find((x) => x.id === params.shootId);
+    if (!target) return;
+    target.candidates = [refinedCandidate, ...target.candidates];
+    target.selectedCandidateId = refinedCandidate.id;
+    target.generationStatus = 'ready';
+    target.generationError = undefined;
+    target.updatedAt = now;
+    updatedShoot = { ...target, candidates: [...target.candidates] };
+  }, deps.customStorePath);
+
+  const faceUrl = persona ? getPersonaFaceLockUrl(persona) : undefined;
+  const qaPromise = settings.enableVisionQa
+    ? scheduleAsyncPhotoQa({
+        shootId: shoot.id,
+        candidates: [refinedCandidate],
+        faceLockImageUrl: faceUrl,
+        styleReferenceImageUrl: shoot.styleReferenceImageUrl,
+        productImageUrl: shoot.productImageUrl,
+        sceneName: shoot.sceneName,
+        aspectRatio: shoot.aspectRatio,
+        visualStyle: shoot.visualStyle,
+        realismSkillId: shoot.realismSkillId,
+        settings,
+        runQaFn: qaFn,
+        customStorePath: deps.customStorePath,
+      })
+    : Promise.resolve();
+
+  return { shoot: updatedShoot, refinedCandidate, qaPromise };
 }
 
 export function updatePhotoShoot(
