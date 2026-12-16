@@ -652,6 +652,17 @@ export interface OverlayMetadata {
   content: string;
 }
 
+export type ImageRoutingStrategy = 'round-robin' | 'failover';
+
+export interface ImageChannelConfig {
+  id: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  maxConcurrency?: number;
+  supportsInputFidelity?: boolean;
+}
+
 export interface ProviderSettings {
   agentProvider: 'openai' | 'deepseek';
   openaiBaseUrl: string;
@@ -663,6 +674,8 @@ export interface ProviderSettings {
   imageBaseUrl: string;
   imageApiKey: string;
   imageModel: string;
+  imageChannels?: ImageChannelConfig[];
+  imageRoutingStrategy?: ImageRoutingStrategy;
   videoProvider: VideoProviderType;
   seedanceBaseUrl: string;
   seedanceApiKey: string;
