@@ -1119,8 +1119,89 @@ export function buildPhotoShootQaContext(params: {
   };
 }
 
+const VisionQaIssueSchema = z.object({
+  category: z.string().trim().min(1).default('画面质感'),
+  severity: z.enum(['high', 'medium', 'low']).default('medium'),
+  description: z.string().trim().min(1),
+  fixHint: z.string().trim().default(''),
+});
+
+const VisionQaModelOutputSchema = z.object({
+  status: z.enum(['pass', 'warning']),
+  summary: z.string().trim().optional(),
+  issues: z.array(VisionQaIssueSchema).default([]),
+  suggestedFixPrompt: z.string().trim().optional(),
+});
+
+/**
+ * 纯函数解析场景写真视觉 QA 模型输出（P0 误报修复）：
+ * - 仅当模型明确返回 status='pass' 且 issues 为空时才返回 pass；
+ * - 若存在有效问题则优先判定为 warning；
+ * - 损坏 JSON、空对象、缺少状态字段、或 status='warning' 却无具体问题描述，一律返回 error（绝不误判 pass）。
+ */
+export function parsePhotoShootVisionQaOutput(
+  raw: string,
+  checkedAt: string,
+  rubricSource: string
+): VisionQaReview {
+  const parsed = tryParseJsonFromLlm<unknown>(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      status: 'error',
+      summary: '视觉质检返回格式无法解析，已标记为质检未完成（请人工复核或重试质检）',
+      issues: [],
+      checkedAt,
+      rubricSource,
+    };
+  }
+
+  const validated = VisionQaModelOutputSchema.safeParse(parsed);
+  if (!validated.success) {
+    return {
+      status: 'error',
+      summary: '视觉质检返回缺少必要字段，已标记为质检未完成（请人工复核或重试质检）',
+      issues: [],
+      checkedAt,
+      rubricSource,
+    };
+  }
+
+  const data = validated.data;
+  const issues = data.issues.slice(0, 6);
+
+  if (data.status === 'warning' && issues.length === 0) {
+    return {
+      status: 'error',
+      summary: '视觉质检标出告警但未给出具体缺陷说明，已标记为质检未完成',
+      issues: [],
+      checkedAt,
+      rubricSource,
+    };
+  }
+
+  if (issues.length > 0) {
+    return {
+      status: 'warning',
+      summary: data.summary || '发现可优化的细节，建议复核或局部重修',
+      issues,
+      suggestedFixPrompt: data.suggestedFixPrompt || undefined,
+      checkedAt,
+      rubricSource,
+    };
+  }
+
+  return {
+    status: 'pass',
+    summary: data.summary || '场景写真质检通过',
+    issues: [],
+    checkedAt,
+    rubricSource,
+  };
+}
+
 /**
  * 场景写真异步视觉质检（先展示原图，发现问题挂黄牌+一键重修建议，绝不静默重画）。
+ * 先有序读取全部附件，区分「未提供」与「已提供但读取失败」，避免锁脸图读取失败时后续商品图错位顶替身份依据。
  */
 export async function runPhotoShootVisionQa(params: {
   candidateImageUrl: string;
@@ -1134,15 +1215,6 @@ export async function runPhotoShootVisionQa(params: {
   settings: ProviderSettings;
 }): Promise<VisionQaReview> {
   const checkedAt = new Date().toISOString();
-  const { promptText, rubricSource } = buildPhotoShootQaContext({
-    sceneName: params.sceneName,
-    aspectRatio: params.aspectRatio,
-    hasFaceRef: Boolean(params.faceLockImageUrl),
-    hasStyleRef: Boolean(params.styleReferenceImageUrl),
-    hasProductRef: Boolean(params.productImageUrl),
-    visualStyle: params.visualStyle,
-    realismSkillId: params.realismSkillId,
-  });
 
   let clientPack;
   try {
@@ -1150,20 +1222,20 @@ export async function runPhotoShootVisionQa(params: {
   } catch {
     return {
       status: 'error',
-      summary: '未配置多模态质检通道，已跳过自动审图',
+      summary: '未配置多模态质检通道，质检未完成',
       issues: [],
       checkedAt,
-      rubricSource,
+      rubricSource: 'ip-photo-qa',
     };
   }
 
   if (clientPack.channel.isDeepseekOfficial) {
     return {
       status: 'error',
-      summary: '当前文本通道不支持视觉审图，已跳过自动质检',
+      summary: '当前文本通道不支持视觉审图，质检未完成',
       issues: [],
       checkedAt,
-      rubricSource,
+      rubricSource: 'ip-photo-qa',
     };
   }
 
@@ -1171,12 +1243,64 @@ export async function runPhotoShootVisionQa(params: {
   if (!candDataUri) {
     return {
       status: 'error',
-      summary: '未能读取写真图片进行质检',
+      summary: '未能读取待检写真图片，质检未完成',
       issues: [],
       checkedAt,
-      rubricSource,
+      rubricSource: 'ip-photo-qa',
     };
   }
+
+  // 先按固定顺序读取已提供的参考图，任一已提供参考图读取失败时严禁跳过并错位编号
+  const orderedRefs: Array<{ kind: 'face' | 'style' | 'product'; dataUri: string }> = [];
+  if (params.faceLockImageUrl) {
+    const faceUri = await imageUrlToDataUri(params.faceLockImageUrl, 640);
+    if (!faceUri) {
+      return {
+        status: 'error',
+        summary: '已提供的锁脸母版读取失败，无法核验人物身份一致，质检未完成',
+        issues: [],
+        checkedAt,
+        rubricSource: 'ip-photo-qa',
+      };
+    }
+    orderedRefs.push({ kind: 'face', dataUri: faceUri });
+  }
+  if (params.styleReferenceImageUrl) {
+    const styleUri = await imageUrlToDataUri(params.styleReferenceImageUrl, 640);
+    if (!styleUri) {
+      return {
+        status: 'error',
+        summary: '已提供的实拍氛围参考图读取失败，质检未完成',
+        issues: [],
+        checkedAt,
+        rubricSource: 'ip-photo-qa',
+      };
+    }
+    orderedRefs.push({ kind: 'style', dataUri: styleUri });
+  }
+  if (params.productImageUrl) {
+    const prodUri = await imageUrlToDataUri(params.productImageUrl, 640);
+    if (!prodUri) {
+      return {
+        status: 'error',
+        summary: '已提供的同框商品参考图读取失败，质检未完成',
+        issues: [],
+        checkedAt,
+        rubricSource: 'ip-photo-qa',
+      };
+    }
+    orderedRefs.push({ kind: 'product', dataUri: prodUri });
+  }
+
+  const { promptText, rubricSource } = buildPhotoShootQaContext({
+    sceneName: params.sceneName,
+    aspectRatio: params.aspectRatio,
+    hasFaceRef: orderedRefs.some((r) => r.kind === 'face'),
+    hasStyleRef: orderedRefs.some((r) => r.kind === 'style'),
+    hasProductRef: orderedRefs.some((r) => r.kind === 'product'),
+    visualStyle: params.visualStyle,
+    realismSkillId: params.realismSkillId,
+  });
 
   const contentParts: Array<
     | { type: 'text'; text: string }
@@ -1184,20 +1308,8 @@ export async function runPhotoShootVisionQa(params: {
   > = [
     { type: 'text', text: promptText },
     { type: 'image_url', image_url: { url: candDataUri } },
+    ...orderedRefs.map((r) => ({ type: 'image_url' as const, image_url: { url: r.dataUri } })),
   ];
-
-  if (params.faceLockImageUrl) {
-    const faceUri = await imageUrlToDataUri(params.faceLockImageUrl, 640);
-    if (faceUri) contentParts.push({ type: 'image_url', image_url: { url: faceUri } });
-  }
-  if (params.styleReferenceImageUrl) {
-    const styleUri = await imageUrlToDataUri(params.styleReferenceImageUrl, 640);
-    if (styleUri) contentParts.push({ type: 'image_url', image_url: { url: styleUri } });
-  }
-  if (params.productImageUrl) {
-    const prodUri = await imageUrlToDataUri(params.productImageUrl, 640);
-    if (prodUri) contentParts.push({ type: 'image_url', image_url: { url: prodUri } });
-  }
 
   try {
     const completion = await clientPack.client.chat.completions.create({
@@ -1206,46 +1318,7 @@ export async function runPhotoShootVisionQa(params: {
       max_tokens: 900,
     });
     const raw = completion.choices[0]?.message?.content || '';
-    const parsed = tryParseJsonFromLlm<{
-      status?: 'pass' | 'warning';
-      summary?: string;
-      issues?: Array<{
-        category?: string;
-        severity?: 'high' | 'medium' | 'low';
-        description?: string;
-        fixHint?: string;
-      }>;
-      suggestedFixPrompt?: string;
-    }>(raw);
-
-    if (!parsed) {
-      return {
-        status: 'pass',
-        summary: '场景写真质检未检出阻断项',
-        issues: [],
-        checkedAt,
-        rubricSource,
-      };
-    }
-
-    const issues = (parsed.issues || [])
-      .filter((x) => x?.description)
-      .slice(0, 4)
-      .map((x) => ({
-        category: x.category || '画面质感',
-        severity: x.severity || 'medium',
-        description: x.description || '',
-        fixHint: x.fixHint || '',
-      }));
-
-    return {
-      status: issues.length > 0 || parsed.status === 'warning' ? 'warning' : 'pass',
-      summary: parsed.summary || (issues.length > 0 ? '发现可优化的细节，建议一键重修' : '场景写真质检通过'),
-      issues,
-      suggestedFixPrompt: parsed.suggestedFixPrompt?.trim() || undefined,
-      checkedAt,
-      rubricSource,
-    };
+    return parsePhotoShootVisionQaOutput(raw, checkedAt, rubricSource);
   } catch (err) {
     return {
       status: 'error',
