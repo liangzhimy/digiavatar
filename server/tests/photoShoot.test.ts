@@ -300,6 +300,9 @@ test('场景写真 4：并发出图先展示原图 + 后台异步 QA 挂黄牌 +
         customStorePath: tmpStore,
         settingsOverride: MOCK_SETTINGS,
         generateImageFn: async (args) => {
+          assert.equal(args.requireAllReferences, true);
+          assert.equal(args.inputFidelity, 'high');
+          assert.equal(args.realismDegrade, undefined);
           assert.equal(args.referenceUrls?.[0], refreshed.candidates[0]!.imageUrl);
           assert.ok(args.referenceUrls?.includes('/media/su-face.png'));
           assert.ok(args.referenceUrls?.includes('/media/serum.png'));
@@ -429,6 +432,8 @@ test('场景写真 6：非阻塞后台拍摄任务立即返回 generating 状态
         }),
         generateImageFn: async (args) => {
           assert.equal(args.inputFidelity, 'high');
+          assert.equal(args.requireAllReferences, true);
+          assert.equal(args.realismDegrade, undefined);
           return {
             imageUrl: '/media/bg-cafe.png',
             modelLabel: 'test',

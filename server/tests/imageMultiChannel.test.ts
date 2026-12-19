@@ -436,3 +436,21 @@ test('多通道路由 5：支持透传 quality 参数，并在旧中转站拒绝
     resetImageChannelRouterState();
   }
 });
+
+test('写真缺失首张参考图时停止请求，防止商品被当成锁脸图', async () => {
+  const settings = makeBaseSettings([]);
+  settings.imageApiKey = 'test';
+  let requested = false;
+  await assert.rejects(generateImageWithProvider({
+    settings,
+    aspectRatio: '3:4',
+    prompt: 'Keep identity from <Picture 1> and product from <Picture 2>',
+    requireAllReferences: true,
+    referenceUrls: ['/media/missing-face-test.png', 'data:image/png;base64,' + await makeTinyPngBase64()],
+    fetchImpl: async () => {
+      requested = true;
+      throw new Error('unexpected request');
+    },
+  }), /写真参考图读取不完整/);
+  assert.equal(requested, false);
+});

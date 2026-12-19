@@ -959,7 +959,11 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
 
             {/* 共用精简栏：去 AI 感摄影 Skill（默认推荐，支持切换或关闭对比） */}
             <RealismSkillPicker
-              skills={realismSkills}
+              skills={realismSkills.map((skill) =>
+                skill.id === 'photorealistic-prompt'
+                  ? { ...skill, degradePreset: 'off' as const }
+                  : skill
+              )}
               value={selectedRealismSkillId}
               onChange={setSelectedRealismSkillId}
               disabled={Boolean(busyLabel)}
