@@ -237,3 +237,158 @@ export interface OperationGlobalState {
   updatedBy: string | null;
   updatedAt: string;
 }
+
+// ==================== Stage 1: Memory, Life, Content Plan ====================
+
+export type OperationMemoryKind =
+  | 'identity'
+  | 'experience'
+  | 'relationship'
+  | 'item'
+  | 'place'
+  | 'operation'
+  | 'unfinished_promise'
+  | 'user_intervention';
+
+export type OperationMemoryFactClass =
+  | 'locked_setting'
+  | 'fictional_story'
+  | 'verified_fact'
+  | 'operation_observation';
+
+export type OperationMemoryVisibility = 'private' | 'public';
+
+export interface OperationMemoryRecord {
+  id: string;
+  ownerUserId: string;
+  personaId: string;
+  kind: OperationMemoryKind;
+  factClass: OperationMemoryFactClass;
+  title: string;
+  content: string;
+  sourceType: string;
+  sourceId: string | null;
+  eventDate: string | null;
+  participants: string[];
+  items: string[];
+  places: string[];
+  tags: string[];
+  validFrom: string | null;
+  validTo: string | null;
+  visibility: OperationMemoryVisibility;
+  isLocked: boolean;
+  supersedesId: string | null;
+  supersededById: string | null;
+  deletedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type LifeEventState = 'planned' | 'completed' | 'cancelled' | 'skipped';
+
+export interface OperationDailyStateRecord {
+  id: string;
+  ownerUserId: string;
+  personaId: string;
+  runId: string | null;
+  localDate: string;
+  mood: string;
+  energy: number;
+  weather: string;
+  statusSummary: string;
+  isRestDay: boolean;
+  restReason: string | null;
+  activeGoal: string;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OperationLifeEventRecord {
+  id: string;
+  ownerUserId: string;
+  personaId: string;
+  runId: string | null;
+  localDate: string;
+  startTime: string;
+  endTime: string;
+  title: string;
+  category: string;
+  location: string;
+  participants: string[];
+  props: string[];
+  actionSummary: string;
+  moodImpact: number;
+  energyImpact: number;
+  state: LifeEventState;
+  dependsOnEventId: string | null;
+  arcId: string | null;
+  arcTitle: string | null;
+  isLocked: boolean;
+  isRandomEvent: boolean;
+  randomTrigger: string | null;
+  outcome: string | null;
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ContentLayoutMode = 'life_album' | 'knowledge_card';
+
+export interface TopicScoreBreakdown {
+  personaFit: number;
+  audienceValue: number;
+  storyContinuity: number;
+  visualDiversity: number;
+  budgetEfficiency: number;
+  total: number;
+}
+
+export interface ContentTopicCandidate {
+  candidateKey: string;
+  eventId: string;
+  pillar: string;
+  angle: string;
+  title: string;
+  cameraSignature: string;
+  layoutMode: ContentLayoutMode;
+  rationale: string;
+  scores: TopicScoreBreakdown;
+  riskFlags: string[];
+  rejectedReason?: string;
+}
+
+export type ContentPlanStatus = 'planned' | 'selected' | 'skipped' | 'produced' | 'superseded';
+
+export interface OperationContentPlanRecord {
+  id: string;
+  ownerUserId: string;
+  personaId: string;
+  runId: string | null;
+  localDate: string;
+  eventId: string | null;
+  revision: number;
+  status: ContentPlanStatus;
+  platformId: string;
+  pillar: string;
+  angle: string;
+  title: string;
+  layoutMode: ContentLayoutMode;
+  seriesId: string | null;
+  selectedReason: string | null;
+  skipReason: string | null;
+  scoreBreakdown: TopicScoreBreakdown | null;
+  candidates: ContentTopicCandidate[];
+  cameraSignature: string;
+  estimatedUnits: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OperationCalendarDay {
+  localDate: string;
+  dailyState: OperationDailyStateRecord | null;
+  events: OperationLifeEventRecord[];
+  contentPlans: OperationContentPlanRecord[];
+  jobs: OperationJobRecord[];
+}
