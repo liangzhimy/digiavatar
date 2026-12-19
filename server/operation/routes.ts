@@ -69,6 +69,24 @@ import {
   sanitizeOperationPayloadForClient,
 } from './reportService.js';
 import { registerAutonomousPipelineHandlers } from './autonomousPipeline.js';
+import {
+  appendSeriesEpisode,
+  approveOperationVideoDraft,
+  buildRetrospectiveAlbumSummary,
+  createOperationRelationship,
+  createOperationSeries,
+  createOperationSpace,
+  createOperationVideoDraftFromWork,
+  createWardrobeItem,
+  listOperationRelationships,
+  listOperationSeries,
+  listOperationSpaces,
+  listOperationVideoDrafts,
+  listWardrobeItems,
+  revokeRelationshipAuthorization,
+  revokeSeriesEpisode,
+  updateWardrobeItemStatus,
+} from './worldAndVideoService.js';
 import type { OperationMemoryFactClass, OperationMemoryKind } from './types.js';
 
 export interface RegisterOperationRoutesDeps {
@@ -963,6 +981,195 @@ export function registerOperationRoutes(
       limit: 200,
     });
     res.json({ summary, reservations });
+  });
+
+  // ==================== B 阶段：衣橱/物品、空间/关系、连载相册、短视频草稿 ====================
+
+  app.get('/api/personas/:id/operations/world', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    res.json({
+      wardrobe: listWardrobeItems(db, user.id, persona.id),
+      spaces: listOperationSpaces(db, user.id, persona.id),
+      relationships: listOperationRelationships(db, user.id, persona.id),
+      series: listOperationSeries(db, user.id, persona.id),
+      videoDrafts: listOperationVideoDrafts(db, user.id, persona.id),
+    });
+  });
+
+  app.post('/api/personas/:id/operations/world/wardrobe', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    try {
+      const item = createWardrobeItem(
+        db,
+        { ownerUserId: user.id, personaId: persona.id, ...(req.body || {}) },
+        clock
+      );
+      res.status(201).json({ item });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '创建物品失败' });
+    }
+  });
+
+  app.patch('/api/personas/:id/operations/world/wardrobe/:itemId', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    const item = updateWardrobeItemStatus(
+      db,
+      user.id,
+      persona.id,
+      req.params.itemId,
+      req.body || {},
+      clock
+    );
+    if (!item) {
+      res.status(404).json({ error: '衣橱物品不存在' });
+      return;
+    }
+    res.json({ item });
+  });
+
+  app.post('/api/personas/:id/operations/world/spaces', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    try {
+      const space = createOperationSpace(
+        db,
+        { ownerUserId: user.id, personaId: persona.id, ...(req.body || {}) },
+        clock
+      );
+      res.status(201).json({ space });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '创建空间档案失败' });
+    }
+  });
+
+  app.post('/api/personas/:id/operations/world/relationships', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    try {
+      const relationship = createOperationRelationship(
+        db,
+        { ownerUserId: user.id, personaId: persona.id, ...(req.body || {}) },
+        clock
+      );
+      res.status(201).json({ relationship });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '创建关系档案失败' });
+    }
+  });
+
+  app.post('/api/personas/:id/operations/world/relationships/:relId/revoke', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    const relationship = revokeRelationshipAuthorization(
+      db,
+      user.id,
+      persona.id,
+      req.params.relId,
+      clock
+    );
+    if (!relationship) {
+      res.status(404).json({ error: '关系档案不存在' });
+      return;
+    }
+    res.json({ relationship });
+  });
+
+  app.post('/api/personas/:id/operations/series', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    try {
+      const series = createOperationSeries(
+        db,
+        { ownerUserId: user.id, personaId: persona.id, ...(req.body || {}) },
+        clock
+      );
+      res.status(201).json({ series });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '创建连载栏目失败' });
+    }
+  });
+
+  app.post('/api/personas/:id/operations/series/:seriesId/episodes', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    try {
+      const episode = appendSeriesEpisode(
+        db,
+        { ownerUserId: user.id, personaId: persona.id, seriesId: req.params.seriesId, ...(req.body || {}) },
+        clock
+      );
+      res.status(201).json({ episode });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '新增连载期数失败' });
+    }
+  });
+
+  app.post('/api/personas/:id/operations/series/episodes/:episodeId/revoke', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    try {
+      const out = revokeSeriesEpisode(db, user.id, persona.id, req.params.episodeId, clock);
+      res.json(out);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '撤销连载期数失败' });
+    }
+  });
+
+  app.get('/api/personas/:id/operations/retrospective', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : '2026-01-01';
+    const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : '2099-12-31';
+    res.json({
+      retrospective: buildRetrospectiveAlbumSummary(db, user.id, persona.id, startDate, endDate),
+    });
+  });
+
+  app.post('/api/personas/:id/operations/video-drafts', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    try {
+      const draft = createOperationVideoDraftFromWork(
+        db,
+        {
+          ownerUserId: user.id,
+          personaId: persona.id,
+          workId: String(req.body?.workId || ''),
+          voiceAuthorized: Boolean(req.body?.voiceAuthorized),
+          voiceAssetId: typeof req.body?.voiceAssetId === 'string' ? req.body.voiceAssetId : undefined,
+        },
+        clock
+      );
+      res.status(201).json({ draft });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '生成短视频预览草稿失败' });
+    }
+  });
+
+  app.post('/api/personas/:id/operations/video-drafts/:draftId/approve', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    try {
+      const draft = approveOperationVideoDraft(db, user.id, persona.id, req.params.draftId, clock);
+      res.json({ draft });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '批准短视频草稿失败' });
+    }
   });
 
   return { runner };

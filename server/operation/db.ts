@@ -386,6 +386,113 @@ const MIGRATIONS: OperationMigration[] = [
         ON operation_review_logs (work_id, created_at);
     `,
   },
+  {
+    version: 5,
+    name: 'phase_b_world_series_and_video',
+    upSql: `
+      CREATE TABLE IF NOT EXISTS operation_wardrobe_items (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'outfit',
+        color TEXT NOT NULL DEFAULT '',
+        material TEXT NOT NULL DEFAULT '',
+        seasons_json TEXT NOT NULL DEFAULT '[]',
+        reference_urls_json TEXT NOT NULL DEFAULT '[]',
+        ownership TEXT NOT NULL DEFAULT 'owned',
+        is_locked INTEGER NOT NULL DEFAULT 0,
+        active INTEGER NOT NULL DEFAULT 1,
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_op_wardrobe_scope
+        ON operation_wardrobe_items (owner_user_id, persona_id, active);
+
+      CREATE TABLE IF NOT EXISTS operation_spaces (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        layout_note TEXT NOT NULL,
+        angle_refs_json TEXT NOT NULL DEFAULT '[]',
+        fixed_items_json TEXT NOT NULL DEFAULT '[]',
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS operation_relationships (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'friend',
+        relationship_stage TEXT NOT NULL DEFAULT '熟悉',
+        appearance_scope TEXT NOT NULL DEFAULT '背景或合拍',
+        authorized INTEGER NOT NULL DEFAULT 1,
+        revoked_at TEXT,
+        reference_image_url TEXT,
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS operation_series (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        theme TEXT NOT NULL,
+        open_threads_json TEXT NOT NULL DEFAULT '[]',
+        last_summary TEXT NOT NULL DEFAULT '',
+        episode_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS operation_series_episodes (
+        id TEXT PRIMARY KEY,
+        series_id TEXT NOT NULL REFERENCES operation_series(id),
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        episode_number INTEGER NOT NULL,
+        work_id TEXT,
+        event_id TEXT,
+        local_date TEXT NOT NULL,
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        is_retrospective INTEGER NOT NULL DEFAULT 0,
+        source_event_ids_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'active',
+        revision_warning TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS operation_video_drafts (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        work_id TEXT,
+        event_id TEXT,
+        title TEXT NOT NULL,
+        duration_sec INTEGER NOT NULL DEFAULT 20,
+        aspect_ratio TEXT NOT NULL DEFAULT '9:16',
+        voice_authorized INTEGER NOT NULL DEFAULT 0,
+        voice_asset_id TEXT,
+        disclosure_text TEXT NOT NULL,
+        segments_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'preview',
+        approved_at TEXT,
+        linked_video_clip_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `,
+  },
 ];
 
 export class OperationDatabase {
