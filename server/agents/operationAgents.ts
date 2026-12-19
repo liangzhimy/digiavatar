@@ -117,6 +117,7 @@ export const PhotographyMethodIdSchema = z.enum([
   'fixed_camera',
   'life_fragment',
   'video_frame_style',
+  'group_photo',
 ]);
 
 export const PlannedAlbumShotSchema = z.object({

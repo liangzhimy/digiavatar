@@ -414,7 +414,8 @@ export type PhotographyMethodId =
   | 'pet_photo'
   | 'fixed_camera'
   | 'life_fragment'
-  | 'video_frame_style';
+  | 'video_frame_style'
+  | 'group_photo';
 
 export type PhotoStyleTag = 'natural' | 'film' | 'video_frame' | 'polaroid';
 

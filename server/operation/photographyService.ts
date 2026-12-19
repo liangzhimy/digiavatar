@@ -240,6 +240,16 @@ export const PHOTOGRAPHY_METHODS_CATALOG: PhotographyMethodSpec[] = [
     requiresSupportDevice: true,
     description: '带轻微电影感动态与抓拍质感的 Vlog 截帧风格画面',
   },
+  {
+    id: 'group_photo',
+    label: '多人合照',
+    category: 'third_person',
+    defaultRequiresPerson: true,
+    defaultRequiresFaceLock: true,
+    requiresCompanion: true,
+    requiresSupportDevice: false,
+    description: '与已授权同行朋友的轻松合拍，需核验所有同行角色授权状态',
+  },
 ];
 
 export const PHOTOGRAPHY_METHOD_BY_ID = new Map<PhotographyMethodId, PhotographyMethodSpec>(
