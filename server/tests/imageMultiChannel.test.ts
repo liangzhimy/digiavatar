@@ -11,6 +11,7 @@ import {
   setImageMaxConcurrencyOverride,
 } from '../providers/imageProvider.js';
 import { parseImageChannelsFromEnv, sanitizeSettingsForClient } from '../store.js';
+import { buildDryRunSummary, parseEvalCliArgs } from '../../scripts/eval-photo-realism.js';
 import type { ImageChannelConfig, ProviderSettings } from '../types.js';
 
 async function makeTinyPngBase64(): Promise<string> {
@@ -453,4 +454,88 @@ test('写真缺失首张参考图时停止请求，防止商品被当成锁脸�
     },
   }), /写真参考图读取不完整/);
   assert.equal(requested, false);
+});
+
+test('生图诊断记录（P0 Task 02）：完整记录模型、尺寸、质量/保真发送状态、重试次数、耗时与未知上游执行', async () => {
+  resetImageChannelRouterState();
+  const tinyB64 = await makeTinyPngBase64();
+  const createdUrls: string[] = [];
+  let fakeNow = 50_000;
+  let callNum = 0;
+
+  const mockFetch: typeof fetch = async () => {
+    callNum += 1;
+    fakeNow += 250;
+    if (callNum === 1) {
+      return new Response(
+        JSON.stringify({ error: { message: 'unsupported parameter: input_fidelity' } }),
+        { status: 400 }
+      );
+    }
+    if (callNum === 2) {
+      return new Response(
+        JSON.stringify({ error: { message: 'invalid_value: size 1152x1536' } }),
+        { status: 400 }
+      );
+    }
+    return new Response(JSON.stringify({ data: [{ b64_json: tinyB64 }] }), { status: 200 });
+  };
+
+  const settings = makeBaseSettings([
+    {
+      id: 'diag-ch',
+      baseUrl: 'https://diag-relay.example.com/v1',
+      apiKey: 'sk-diag',
+      model: 'gpt-image-2.6-sunburst',
+    },
+  ]);
+
+  try {
+    const out = await generateImageWithProvider({
+      prompt: 'Edit <Picture 1>',
+      aspectRatio: '3:4',
+      referenceUrls: [`data:image/png;base64,${tinyB64}`],
+      inputFidelity: 'high',
+      quality: 'high',
+      settings,
+      fetchImpl: mockFetch,
+      nowMs: () => fakeNow,
+    });
+    createdUrls.push(out.imageUrl);
+    assert.ok(out.diagnostics);
+    assert.equal(out.diagnostics.channelId, 'diag-ch');
+    assert.equal(out.diagnostics.model, 'gpt-image-2.6-sunburst');
+    assert.equal(out.diagnostics.mode, 'edit');
+    assert.equal(out.diagnostics.requestedSize, '1152x1536');
+    assert.equal(out.diagnostics.actualRequestSize, '1024x1536');
+    assert.equal(out.diagnostics.sizeFallbackUsed, true);
+    assert.equal(out.diagnostics.qualitySent, true);
+    assert.equal(out.diagnostics.inputFidelitySent, false);
+    assert.equal(out.diagnostics.upstreamExecutionConfirmed, 'unknown');
+    assert.equal(out.diagnostics.retries, 2);
+    assert.equal(out.diagnostics.failedChannelAttempts, 0);
+    assert.equal(out.diagnostics.elapsedMs, 750);
+  } finally {
+    await Promise.all(createdUrls.map(cleanupMediaUrl));
+    resetImageChannelRouterState();
+  }
+});
+
+test('同条件对照脚本（P0 Task 02）：默认 dry-run 零外部请求，准确输出 6 场景 12 首图与待确认单价', () => {
+  const opts = parseEvalCliArgs([]);
+  assert.equal(opts.dryRun, true);
+  assert.equal(opts.live, false);
+  const summary = buildDryRunSummary(opts);
+  assert.equal(summary.mode, 'dry-run');
+  assert.equal(summary.scenarioCount, 6);
+  assert.equal(summary.plannedRequests.firstPassImages, 12);
+  assert.equal(summary.plannedRequests.directorCalls, 12);
+  assert.equal(summary.estimatedCostUsd, '待确认单价');
+  assert.ok(summary.outputDir.includes('eval-runs'));
+
+  const priced = buildDryRunSummary(
+    parseEvalCliArgs(['--unit-price-image', '0.08', '--unit-price-llm', '0.01', '--enable-qa', '--unit-price-qa', '0.01'])
+  );
+  assert.equal(priced.plannedRequests.qaCalls, 12);
+  assert.equal(priced.estimatedCostUsd, 1.2);
 });

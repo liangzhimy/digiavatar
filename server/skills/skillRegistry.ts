@@ -28,6 +28,7 @@ import type {
   PhotoSceneCategory,
   PhotoSceneTemplateMetadata,
   PhotoSceneTemplatePublic,
+  PhotoShootDirectorStrategy,
   SkillMetadata,
   SkillStage,
   StageActionTemplateCategory,
@@ -1345,25 +1346,64 @@ export function resolvePhotoRealismSkill(
   return all.find((s) => s.isDefault) || all[0] || null;
 }
 
+/**
+ * 统一解析场景写真工坊实际生效的后处理方式（唯一真相源：服务端计算并下发，前端只展示）。
+ * - 旗舰 `photorealistic-prompt` 在场景写真默认保留模型原图，跳过额外加噪与 JPEG 往返；
+ * - 图文工坊（ipPostService）与非写实画风继续沿用各自原有逻辑，不受此函数影响。
+ */
+export function resolvePhotoShootEffectiveFinish(
+  skill: Pick<PhotoRealismSkillMetadata, 'id' | 'degradePreset' | 'degradeStrength'> | null | undefined
+): {
+  mode: 'original' | 'degrade';
+  degradePreset: PhotoDegradePreset;
+  degradeStrength?: number;
+  realismDegrade?: {
+    preset: PhotoDegradePreset;
+    strength?: number;
+  };
+} {
+  if (!skill || skill.id === 'photorealistic-prompt' || skill.degradePreset === 'off') {
+    return {
+      mode: 'original',
+      degradePreset: 'off',
+    };
+  }
+  return {
+    mode: 'degrade',
+    degradePreset: skill.degradePreset,
+    degradeStrength: skill.degradeStrength,
+    realismDegrade: {
+      preset: skill.degradePreset,
+      strength: skill.degradeStrength,
+    },
+  };
+}
+
 export function listPublicPhotoRealismSkills(
   customDir?: string,
   overlayDir?: string
 ): PhotoRealismSkillPublic[] {
-  return scanPhotoRealismSkills(customDir, overlayDir).map((s) => ({
-    id: s.id,
-    name: s.name,
-    shortLabel: s.shortLabel,
-    tagline: s.tagline,
-    sourceLabel: s.sourceLabel,
-    sourceUrl: s.sourceUrl,
-    recommendedFor: s.recommendedFor,
-    order: s.order,
-    isDefault: s.isDefault,
-    packageFormat: s.packageFormat,
-    subfileCount: s.subfileCount,
-    degradePreset: s.degradePreset,
-    degradeStrength: s.degradeStrength,
-  }));
+  return scanPhotoRealismSkills(customDir, overlayDir).map((s) => {
+    const shootFinish = resolvePhotoShootEffectiveFinish(s);
+    return {
+      id: s.id,
+      name: s.name,
+      shortLabel: s.shortLabel,
+      tagline: s.tagline,
+      sourceLabel: s.sourceLabel,
+      sourceUrl: s.sourceUrl,
+      recommendedFor: s.recommendedFor,
+      order: s.order,
+      isDefault: s.isDefault,
+      packageFormat: s.packageFormat,
+      subfileCount: s.subfileCount,
+      degradePreset: s.degradePreset,
+      degradeStrength: s.degradeStrength,
+      photoShootDegradePreset: shootFinish.degradePreset,
+      photoShootDegradeStrength: shootFinish.degradeStrength,
+      photoShootFinishMode: shootFinish.mode,
+    };
+  });
 }
 
 export interface ColabRefinerPresetConfig extends ColabPhotoRefinerPresetPublic {
@@ -1571,6 +1611,7 @@ export function computePhotoShootContentSignature(opts: {
   platformId?: string;
   stylePresetId?: string;
   realismSkillId?: string;
+  directorStrategy?: PhotoShootDirectorStrategy;
   hasStyleReference?: boolean;
   styleReferenceMode?: 'original' | 'close_vibe';
   colabRefinerStrength?: PhotoRealismRefinerStrength;
@@ -1611,6 +1652,10 @@ export function computePhotoShootContentSignature(opts: {
   }
 
   const scopes = ['generation', 'qa', 'campaign-plan', 'multishot'];
+  if (opts.directorStrategy === 'structured_plan') {
+    h.update(`directorStrategy:${opts.directorStrategy}\n`);
+    scopes.push('shot-plan');
+  }
   if (opts.hasStyleReference) {
     h.update(`styleRefMode:${opts.styleReferenceMode || 'original'}\n`);
     scopes.push('reference-fusion', 'reference-dna');

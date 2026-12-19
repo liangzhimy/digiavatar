@@ -10,6 +10,8 @@ import type {
   PhotoRealismRefinerStrength,
   PhotoReferenceDna,
   PhotoReferenceFusionMode,
+  PhotoShootDirectorStrategy,
+  PhotoShootShotPlan,
   ProviderSettings,
   VisionQaReview,
 } from '../types.js';
@@ -21,6 +23,7 @@ import {
   getVisualStyleOverlayById,
   PHOTO_REALISM_NONE_ID,
   resolvePhotoRealismSkill,
+  resolvePhotoShootEffectiveFinish,
 } from '../skills/skillRegistry.js';
 import {
   buildPhotoShootReferenceSlots,
@@ -30,8 +33,14 @@ import {
   planMultiShotPhotoShoot,
   planPhotoCampaignIdeas,
   planPhotoShootPrompt,
+  rebindQaFixPromptReferences,
+  resolvePhotoShootDirectorStrategy,
   runPhotoShootVisionQa,
+  sanitizeQaErrorInfo,
+  validatePromptReferenceTagsAgainstSlots,
   type MultiShotPlannedItem,
+  type PhotoShootQaPriorFixContext,
+  type PhotoShootQaReferenceKind,
   type PhotoShootReferenceSlot,
 } from '../agents/photoShootAgent.js';
 import {
@@ -307,6 +316,12 @@ function getPersonaFaceLockUrl(persona: PersonaEntity): string | undefined {
   return url || undefined;
 }
 
+const inFlightQaRuns = new Map<string, Promise<void>>();
+
+function qaInFlightKey(shootId: string, candidateId: string): string {
+  return `${shootId}:${candidateId}`;
+}
+
 function scheduleAsyncPhotoQa(params: {
   shootId: string;
   candidates: CandidateImage[];
@@ -315,49 +330,190 @@ function scheduleAsyncPhotoQa(params: {
   productImageUrl?: string;
   sceneName: string;
   aspectRatio: AspectRatio;
+  plannedShots?: PhotoCampaignShotDraft[];
+  priorFixContext?: PhotoShootQaPriorFixContext;
+  expectedRunVersions?: Map<string, number>;
   visualStyle?: PersonaEntity['profile']['visualStyle'];
   realismSkillId?: string;
   settings: ProviderSettings;
   runQaFn: typeof runPhotoShootVisionQa;
   customStorePath?: string;
 }): Promise<void> {
-  const tasks = params.candidates.map(async (cand) => {
-    let review: VisionQaReview;
-    try {
-      review = await params.runQaFn({
-        candidateImageUrl: cand.imageUrl,
-        faceLockImageUrl: params.faceLockImageUrl,
-        styleReferenceImageUrl: params.styleReferenceImageUrl,
-        productImageUrl: params.productImageUrl,
-        sceneName: cand.shotTitle ? `${params.sceneName} · ${cand.shotTitle}` : params.sceneName,
-        aspectRatio: params.aspectRatio,
-        visualStyle: params.visualStyle,
-        realismSkillId: params.realismSkillId,
-        settings: params.settings,
-      });
-    } catch (err) {
-      review = {
-        status: 'error',
-        summary: `异步视觉质检异常：${err instanceof Error ? err.message : '未知错误'}`,
-        issues: [],
-        checkedAt: new Date().toISOString(),
-        rubricSource: 'ip-photo-qa',
-      };
-    }
-    try {
-      mutateStore((store) => {
-        const shoot = (store.photoShoots || []).find((s) => s.id === params.shootId);
-        if (!shoot) return;
-        const target = shoot.candidates.find((c) => c.id === cand.id);
-        if (!target) return;
-        target.qaReview = review;
-        shoot.updatedAt = new Date().toISOString();
-      }, params.customStorePath);
-    } catch {
-      // ignore if shoot was deleted before QA finished
-    }
+  const tasks = params.candidates.map((cand) => {
+    const key = qaInFlightKey(params.shootId, cand.id);
+    const expectedVersion =
+      params.expectedRunVersions?.get(cand.id) ?? cand.qaReview?.runVersion ?? 1;
+    const matchedDraft = params.plannedShots?.find(
+      (s) => s.shotTitle && cand.shotTitle && s.shotTitle === cand.shotTitle
+    );
+    const shotBrief =
+      cand.shotTitle || cand.shotType || cand.sceneDetail || matchedDraft
+        ? {
+            shotTitle: cand.shotTitle || matchedDraft?.shotTitle,
+            shotType: cand.shotType || matchedDraft?.shotType,
+            sceneDetail: cand.sceneDetail || matchedDraft?.sceneDetail,
+            poseAndMood: matchedDraft?.poseAndMood,
+          }
+        : undefined;
+
+    const runPromise = (async () => {
+      let review: VisionQaReview;
+      try {
+        review = await params.runQaFn({
+          candidateImageUrl: cand.imageUrl,
+          faceLockImageUrl: params.faceLockImageUrl,
+          styleReferenceImageUrl: params.styleReferenceImageUrl,
+          productImageUrl: params.productImageUrl,
+          sceneName: cand.shotTitle ? `${params.sceneName} · ${cand.shotTitle}` : params.sceneName,
+          aspectRatio: params.aspectRatio,
+          shotPlan: cand.shotPlan,
+          shotBrief,
+          priorFixContext: params.priorFixContext,
+          visualStyle: params.visualStyle,
+          realismSkillId: params.realismSkillId,
+          settings: params.settings,
+        });
+      } catch (err) {
+        const safeErr = sanitizeQaErrorInfo(err);
+        review = {
+          status: 'error',
+          summary: safeErr.summary,
+          issues: [],
+          errorCode: safeErr.errorCode,
+          retryable: true,
+          checkedAt: new Date().toISOString(),
+          rubricSource: 'ip-photo-qa',
+        };
+      }
+      try {
+        mutateStore((store) => {
+          const shoot = (store.photoShoots || []).find((s) => s.id === params.shootId);
+          if (!shoot) return;
+          const target = shoot.candidates.find((c) => c.id === cand.id);
+          if (!target) return;
+          const currentVersion = target.qaReview?.runVersion ?? 0;
+          if (currentVersion > expectedVersion) {
+            // 过期异步回调不得覆盖最新版本的质检结果
+            return;
+          }
+          target.qaReview = {
+            ...review,
+            runVersion: expectedVersion,
+          };
+          shoot.updatedAt = new Date().toISOString();
+        }, params.customStorePath);
+      } catch {
+        // ignore if shoot or store was removed before QA finished
+      }
+    })().finally(() => {
+      if (inFlightQaRuns.get(key) === runPromise) {
+        inFlightQaRuns.delete(key);
+      }
+    });
+
+    inFlightQaRuns.set(key, runPromise);
+    return runPromise;
   });
+
   return Promise.allSettled(tasks).then(() => undefined);
+}
+
+/**
+ * 仅重新执行单张写真候选图的视觉质检：
+ * - 不消耗生图额度，不调用生图或重修接口；
+ * - 同一候选图正在质检时自动防重复点击（deduped=true）；
+ * - 使用单调递增 runVersion 保证过期回调无法覆盖最新质检状态。
+ */
+export async function retryPhotoShootCandidateQa(
+  params: {
+    shootId: string;
+    candidateId: string;
+  },
+  deps: PhotoShootDeps = {}
+): Promise<{
+  shoot: IpPhotoShootEntity;
+  candidate: CandidateImage;
+  deduped: boolean;
+  qaPromise: Promise<void>;
+}> {
+  const store = loadStore(deps.customStorePath);
+  const shoot = (store.photoShoots || []).find((s) => s.id === params.shootId);
+  if (!shoot) throw new Error('场景写真记录不存在');
+  const targetCand = shoot.candidates.find((c) => c.id === params.candidateId);
+  if (!targetCand) throw new Error('待重新质检的写真图片不存在');
+
+  const key = qaInFlightKey(shoot.id, targetCand.id);
+  const existingRun = inFlightQaRuns.get(key);
+  if (existingRun) {
+    return {
+      shoot,
+      candidate: targetCand,
+      deduped: true,
+      qaPromise: existingRun,
+    };
+  }
+
+  const persona = store.personas.find((p) => p.id === shoot.personaId);
+  const settings = deps.settingsOverride || getEffectiveSettings();
+  const qaFn = deps.runQaFn || runPhotoShootVisionQa;
+  const now = new Date().toISOString();
+  const nextVersion = (targetCand.qaReview?.runVersion || 0) + 1;
+
+  let updatedShoot: IpPhotoShootEntity = shoot;
+  let updatedCandidate: CandidateImage = targetCand;
+  mutateStore((s) => {
+    const sh = (s.photoShoots || []).find((x) => x.id === params.shootId);
+    if (!sh) return;
+    const cand = sh.candidates.find((c) => c.id === params.candidateId);
+    if (!cand) return;
+    cand.qaReview = {
+      status: 'pending',
+      summary: '正在重新执行视觉质检，原图已可直接使用…',
+      issues: [],
+      checkedAt: now,
+      rubricSource: 'ip-photo-qa',
+      runVersion: nextVersion,
+    };
+    sh.updatedAt = now;
+    updatedShoot = { ...sh, candidates: [...sh.candidates] };
+    updatedCandidate = { ...cand };
+  }, deps.customStorePath);
+
+  const parentCand = targetCand.parentCandidateId
+    ? shoot.candidates.find((c) => c.id === targetCand.parentCandidateId)
+    : undefined;
+  const priorFixContext: PhotoShootQaPriorFixContext | undefined =
+    parentCand && parentCand.qaReview?.issues && parentCand.qaReview.issues.length > 0
+      ? {
+          editScope: targetCand.editScope || 'whole_image_constrained',
+          originalIssues: parentCand.qaReview.issues,
+        }
+      : undefined;
+
+  const qaPromise = scheduleAsyncPhotoQa({
+    shootId: shoot.id,
+    candidates: [updatedCandidate],
+    faceLockImageUrl: persona ? getPersonaFaceLockUrl(persona) : undefined,
+    styleReferenceImageUrl: shoot.styleReferenceImageUrl,
+    productImageUrl: shoot.productImageUrl,
+    sceneName: shoot.sceneName,
+    aspectRatio: updatedCandidate.aspectRatio || shoot.aspectRatio,
+    plannedShots: shoot.plannedShots,
+    priorFixContext,
+    expectedRunVersions: new Map([[updatedCandidate.id, nextVersion]]),
+    visualStyle: shoot.visualStyle,
+    realismSkillId: shoot.realismSkillId,
+    settings,
+    runQaFn: qaFn,
+    customStorePath: deps.customStorePath,
+  });
+
+  return {
+    shoot: updatedShoot,
+    candidate: updatedCandidate,
+    deduped: false,
+    qaPromise,
+  };
 }
 
 export interface CreatePhotoShootInput {
@@ -379,7 +535,9 @@ export interface CreatePhotoShootInput {
   styleReferenceMode?: PhotoReferenceFusionMode;
   batchCount?: number;
   realismSkillId?: string;
+  directorStrategy?: PhotoShootDirectorStrategy;
   colabRefinerStrength?: PhotoRealismRefinerStrength;
+  signal?: AbortSignal;
 }
 
 export interface CreatePhotoShootOutput {
@@ -408,6 +566,8 @@ interface PreparedShootContext {
   styleReferenceDna?: PhotoReferenceDna | null;
   realismSkillId?: string;
   realismSkillName?: string;
+  directorStrategy: PhotoShootDirectorStrategy;
+  effectiveFinishMode: 'original' | 'degrade' | 'colab_refiner';
   isRealisticStyle: boolean;
   colabRefinerStrength: PhotoRealismRefinerStrength;
   realismDegrade?: {
@@ -419,14 +579,7 @@ interface PreparedShootContext {
   sceneName: string;
   title: string;
   contentSignature: string;
-}
-
-// 默认写真保留模型原图，避免在暗部和细纹上重复加噪、进行有损 JPEG 编码。
-function photoFinish(skill: ReturnType<typeof resolvePhotoRealismSkill>) {
-  if (!skill || skill.id === 'photorealistic-prompt' || skill.degradePreset === 'off') {
-    return undefined;
-  }
-  return { preset: skill.degradePreset, strength: skill.degradeStrength };
+  signal?: AbortSignal;
 }
 
 async function prepareShootContext(
@@ -533,9 +686,17 @@ async function prepareShootContext(
   const colabRefinerStrength: PhotoRealismRefinerStrength = isRealisticStyle
     ? normalizePhotoRealismRefinerStrength(input.colabRefinerStrength, 'off')
     : 'off';
+  const directorStrategy = resolvePhotoShootDirectorStrategy(input.directorStrategy);
+  const resolvedFinish = resolvePhotoShootEffectiveFinish(resolvedRealism);
   // 开启 Colab FLUX 潜空间精修时跳过 Pass 1 物理噪点微降质，避免双重噪点叠加
   const realismDegrade =
-    isRealisticStyle && colabRefinerStrength === 'off' ? photoFinish(resolvedRealism) : undefined;
+    isRealisticStyle && colabRefinerStrength === 'off' ? resolvedFinish.realismDegrade : undefined;
+  const effectiveFinishMode: PreparedShootContext['effectiveFinishMode'] =
+    colabRefinerStrength !== 'off'
+      ? 'colab_refiner'
+      : realismDegrade
+        ? 'degrade'
+        : 'original';
 
   const sceneName =
     campaignTitle ||
@@ -551,6 +712,7 @@ async function prepareShootContext(
     platformId: platform?.id,
     stylePresetId: persona.profile.visualStyle?.presetId,
     realismSkillId: effectiveRealismId,
+    directorStrategy,
     hasStyleReference: Boolean(styleReferenceImageUrl),
     styleReferenceMode,
     colabRefinerStrength,
@@ -573,6 +735,8 @@ async function prepareShootContext(
     styleReferenceMode,
     realismSkillId: effectiveRealismId,
     realismSkillName: effectiveRealismName,
+    directorStrategy,
+    effectiveFinishMode,
     isRealisticStyle,
     colabRefinerStrength,
     realismDegrade,
@@ -581,6 +745,7 @@ async function prepareShootContext(
     sceneName,
     title,
     contentSignature,
+    signal: input.signal,
   };
 }
 
@@ -618,11 +783,13 @@ async function resolveShotPlans(
       shotCount: prep.batchCount,
       outfitNote: prep.outfitNote,
       realismSkillId: prep.realismSkillId,
+      directorStrategy: prep.directorStrategy,
       styleReferenceMode: prep.styleReferenceMode,
       styleReferenceDna: prep.styleReferenceDna,
       plannedShots: prep.plannedShots.length > 0 ? prep.plannedShots : undefined,
       slots: prep.slots,
       settings,
+      signal: prep.signal,
     });
   }
 
@@ -635,10 +802,12 @@ async function resolveShotPlans(
     outfitNote: prep.outfitNote,
     customPromptNote: prep.customNote || undefined,
     realismSkillId: prep.realismSkillId,
+    directorStrategy: prep.directorStrategy,
     styleReferenceMode: prep.styleReferenceMode,
     styleReferenceDna: prep.styleReferenceDna,
     slots: prep.slots,
     settings,
+    signal: prep.signal,
   });
 
   const shots: MultiShotPlannedItem[] = Array.from({ length: prep.batchCount }, (_, idx) => ({
@@ -648,6 +817,7 @@ async function resolveShotPlans(
     sceneDetail: single.directorSummary,
     poseAndMood: '自然松弛的生活状态',
     imagePrompt: single.imagePrompt,
+    shotPlan: single.shotPlan,
   }));
 
   return {
@@ -691,6 +861,119 @@ async function maybeApplyPass2ColabRefiner(params: {
 }
 
 /**
+ * 统一构造单镜生图请求并校验参考图标签（同步、后台、批量、预编排流式共用同一套逻辑）。
+ */
+export function buildPhotoShootImageRequest(params: {
+  prep: Pick<
+    PreparedShootContext,
+    'aspectRatio' | 'isRealisticStyle' | 'realismDegrade' | 'slots' | 'signal'
+  >;
+  prompt: string;
+  settings: ProviderSettings;
+}): Parameters<typeof generateImageWithProvider>[0] {
+  const tagCheck = validatePromptReferenceTagsAgainstSlots(params.prompt, params.prep.slots);
+  if (!tagCheck.valid) {
+    throw new Error(
+      `摄影方案引用了未挂载的参考图编号（${tagCheck.invalidTags.join(', ')}，当前仅挂载 ${tagCheck.slotCount} 张），请重新确认参考图后重试`
+    );
+  }
+  const referenceUrls = params.prep.slots.map((s) => s.imageUrl);
+  const cropRightFaceUrls = new Set(
+    params.prep.slots.filter((s) => s.cropRightFace).map((s) => s.imageUrl)
+  );
+  return {
+    requireAllReferences: true,
+    prompt: params.prompt,
+    aspectRatio: params.prep.aspectRatio,
+    referenceUrls,
+    cropRightFaceUrls: cropRightFaceUrls.size > 0 ? cropRightFaceUrls : undefined,
+    inputFidelity: referenceUrls.length > 0 ? 'high' : undefined,
+    quality: params.prep.isRealisticStyle ? 'high' : undefined,
+    realismDegrade: params.prep.realismDegrade,
+    settings: params.settings,
+    signal: params.prep.signal,
+  };
+}
+
+async function executeSingleShotRequestAndPersist(params: {
+  shootId: string;
+  prep: PreparedShootContext;
+  shot: {
+    shotTitle?: string;
+    shotType?: string;
+    sceneDetail?: string;
+    poseAndMood?: string;
+    imagePrompt: string;
+    shotPlan?: PhotoShootShotPlan;
+  };
+  settings: ProviderSettings;
+  genFn: typeof generateImageWithProvider;
+  refineFn: typeof refinePhotoRealismViaComfy;
+  customStorePath?: string;
+  onPersisted?: (target: IpPhotoShootEntity) => void;
+}): Promise<CandidateImage> {
+  const { shootId, prep, shot, settings, genFn, refineFn, customStorePath } = params;
+  const req = buildPhotoShootImageRequest({
+    prep,
+    prompt: shot.imagePrompt,
+    settings,
+  });
+  const generated: GeneratedImageResult = await genFn(req);
+
+  const finalVisual = await maybeApplyPass2ColabRefiner({
+    prep,
+    generated,
+    sceneCue: [shot.shotTitle, shot.sceneDetail, shot.poseAndMood].filter(Boolean).join(', '),
+    refineFn,
+  });
+
+  const finishedAt = new Date().toISOString();
+  const cand: CandidateImage = {
+    id: `pcand-${crypto.randomUUID().slice(0, 8)}`,
+    imageUrl: finalVisual.imageUrl,
+    prompt: shot.imagePrompt,
+    viewSpec: `${shot.shotTitle || prep.sceneName} (${prep.aspectRatio})`,
+    aspectRatio: prep.aspectRatio,
+    skillIdUsed: `photo-scene:${prep.scene?.id || 'multishot'}`,
+    skillHashSignature: prep.contentSignature,
+    modelLabel: finalVisual.modelLabel,
+    referenceUrls: req.referenceUrls || [],
+    shotTitle: shot.shotTitle,
+    shotType: shot.shotType,
+    sceneDetail: shot.sceneDetail,
+    shotPlan: shot.shotPlan,
+    generationDiagnostics: generated.diagnostics,
+    realismRefiner: finalVisual.realismRefiner,
+    qaReview: settings.enableVisionQa
+      ? {
+          status: 'pending',
+          summary: '正在后台执行视觉质检，原图已可直接使用…',
+          issues: [],
+          runVersion: 1,
+          checkedAt: finishedAt,
+          rubricSource: 'ip-photo-qa',
+        }
+      : undefined,
+    createdAt: finishedAt,
+  };
+
+  // 单张完成即实时落盘，前端轮询立即可见，不必等最后一张
+  mutateStore((s) => {
+    const target = (s.photoShoots || []).find((x) => x.id === shootId);
+    if (!target) return;
+    target.candidates.push(cand);
+    if (!target.selectedCandidateId) {
+      target.selectedCandidateId = cand.id;
+    }
+    target.completedShotCount = (target.completedShotCount || 0) + 1;
+    params.onPersisted?.(target);
+    target.updatedAt = finishedAt;
+  }, customStorePath);
+
+  return cand;
+}
+
+/**
  * 执行一组多镜头差异化拍摄的核心管线：
  * - 每张使用独立的 imagePrompt 并发出图（受控并发）；
  * - 每完成 1 张立刻落盘写回 store，让前端逐张实时刷出成片。
@@ -709,74 +992,25 @@ async function executeShotsWithStreamingPersistence(params: {
   errors: string[];
 }> {
   const { shootId, prep, plannedShots, settings, genFn, refineFn, customStorePath } = params;
-  const referenceUrls = prep.slots.map((s) => s.imageUrl);
-  const cropRightFaceUrls = new Set(
-    prep.slots.filter((s) => s.cropRightFace).map((s) => s.imageUrl)
-  );
-
   const orderedResults: Array<CandidateImage | null> = new Array(plannedShots.length).fill(null);
   const errors: string[] = [];
 
   const tasks = plannedShots.map((shot, idx) => async () => {
+    if (prep.signal?.aborted) {
+      errors.push('拍摄任务已取消');
+      return;
+    }
     try {
-      const generated: GeneratedImageResult = await genFn({
-        requireAllReferences: true,
-        prompt: shot.imagePrompt,
-        aspectRatio: prep.aspectRatio,
-        referenceUrls,
-        cropRightFaceUrls: cropRightFaceUrls.size > 0 ? cropRightFaceUrls : undefined,
-        inputFidelity: referenceUrls.length > 0 ? 'high' : undefined,
-        quality: prep.isRealisticStyle ? 'high' : undefined,
-        realismDegrade: prep.realismDegrade,
-        settings,
-      });
-
-      const finalVisual = await maybeApplyPass2ColabRefiner({
+      const cand = await executeSingleShotRequestAndPersist({
+        shootId,
         prep,
-        generated,
-        sceneCue: [shot.shotTitle, shot.sceneDetail, shot.poseAndMood].filter(Boolean).join(', '),
+        shot,
+        settings,
+        genFn,
         refineFn,
+        customStorePath,
       });
-
-      const finishedAt = new Date().toISOString();
-      const cand: CandidateImage = {
-        id: `pcand-${crypto.randomUUID().slice(0, 8)}`,
-        imageUrl: finalVisual.imageUrl,
-        prompt: shot.imagePrompt,
-        viewSpec: `${shot.shotTitle || prep.sceneName} (${prep.aspectRatio})`,
-        aspectRatio: prep.aspectRatio,
-        skillIdUsed: `photo-scene:${prep.scene?.id || 'multishot'}`,
-        skillHashSignature: prep.contentSignature,
-        modelLabel: finalVisual.modelLabel,
-        referenceUrls,
-        shotTitle: shot.shotTitle,
-        shotType: shot.shotType,
-        sceneDetail: shot.sceneDetail,
-        realismRefiner: finalVisual.realismRefiner,
-        qaReview: settings.enableVisionQa
-          ? {
-              status: 'pending',
-              summary: '正在后台执行视觉质检，原图已可直接使用…',
-              issues: [],
-              checkedAt: finishedAt,
-              rubricSource: 'ip-photo-qa',
-            }
-          : undefined,
-        createdAt: finishedAt,
-      };
       orderedResults[idx] = cand;
-
-      // 单张完成即实时落盘，前端轮询立即可见，不必等最后一张
-      mutateStore((s) => {
-        const target = (s.photoShoots || []).find((x) => x.id === shootId);
-        if (!target) return;
-        target.candidates.push(cand);
-        if (!target.selectedCandidateId) {
-          target.selectedCandidateId = cand.id;
-        }
-        target.completedShotCount = (target.completedShotCount || 0) + 1;
-        target.updatedAt = finishedAt;
-      }, customStorePath);
     } catch (err) {
       errors.push(err instanceof Error ? err.message : '生图失败');
       mutateStore((s) => {
@@ -804,7 +1038,7 @@ function canUseParallelShotPipeline(
 /**
  * 已具备差异化分镜草稿时的极速流水线：
  * - 每张分镜并行扩写单镜摄影提示词（无需串行等待整组 ~35s 吐完全部 JSON）；
- * - 任一镜头出词后立即进入图生图并逐张落盘，大幅缩短首图出现时间。
+ * - 任一镜头出词后立即走统一请求构造与校验进入图生图并逐张落盘。
  */
 async function executePlannedShotsStreamingPipeline(params: {
   shootId: string;
@@ -824,10 +1058,6 @@ async function executePlannedShotsStreamingPipeline(params: {
 }> {
   const { shootId, prep, settings, planPromptFn, genFn, refineFn, customStorePath } = params;
   const drafts = prep.plannedShots;
-  const referenceUrls = prep.slots.map((s) => s.imageUrl);
-  const cropRightFaceUrls = new Set(
-    prep.slots.filter((s) => s.cropRightFace).map((s) => s.imageUrl)
-  );
 
   const orderedResults: Array<CandidateImage | null> = new Array(drafts.length).fill(null);
   const orderedPrompts: Array<string | null> = new Array(drafts.length).fill(null);
@@ -835,6 +1065,10 @@ async function executePlannedShotsStreamingPipeline(params: {
   const errors: string[] = [];
 
   const tasks = drafts.map((draft, idx) => async () => {
+    if (prep.signal?.aborted) {
+      errors.push('拍摄任务已取消');
+      return;
+    }
     try {
       const single = await planPromptFn({
         persona: prep.persona,
@@ -848,73 +1082,37 @@ async function executePlannedShotsStreamingPipeline(params: {
         outfitNote: prep.outfitNote,
         customPromptNote: prep.customNote || undefined,
         realismSkillId: prep.realismSkillId,
+        directorStrategy: prep.directorStrategy,
         styleReferenceMode: prep.styleReferenceMode,
         styleReferenceDna: prep.styleReferenceDna,
         slots: prep.slots,
         settings,
+        signal: prep.signal,
       });
 
       orderedPrompts[idx] = single.imagePrompt;
       orderedSummaries[idx] = single.directorSummary;
 
-      const generated: GeneratedImageResult = await genFn({
-        requireAllReferences: true,
-        prompt: single.imagePrompt,
-        aspectRatio: prep.aspectRatio,
-        referenceUrls,
-        cropRightFaceUrls: cropRightFaceUrls.size > 0 ? cropRightFaceUrls : undefined,
-        inputFidelity: referenceUrls.length > 0 ? 'high' : undefined,
-        quality: prep.isRealisticStyle ? 'high' : undefined,
-        realismDegrade: prep.realismDegrade,
-        settings,
-      });
-
-      const finalVisual = await maybeApplyPass2ColabRefiner({
+      const cand = await executeSingleShotRequestAndPersist({
+        shootId,
         prep,
-        generated,
-        sceneCue: [draft.shotTitle, draft.sceneDetail, draft.poseAndMood].filter(Boolean).join(', '),
+        shot: {
+          shotTitle: draft.shotTitle,
+          shotType: draft.shotType,
+          sceneDetail: draft.sceneDetail,
+          poseAndMood: draft.poseAndMood,
+          imagePrompt: single.imagePrompt,
+          shotPlan: single.shotPlan,
+        },
+        settings,
+        genFn,
         refineFn,
+        customStorePath,
+        onPersisted: (target) => {
+          target.directorPrompt = orderedPrompts.filter((p): p is string => Boolean(p)).join('\n---\n');
+        },
       });
-
-      const finishedAt = new Date().toISOString();
-      const cand: CandidateImage = {
-        id: `pcand-${crypto.randomUUID().slice(0, 8)}`,
-        imageUrl: finalVisual.imageUrl,
-        prompt: single.imagePrompt,
-        viewSpec: `${draft.shotTitle || prep.sceneName} (${prep.aspectRatio})`,
-        aspectRatio: prep.aspectRatio,
-        skillIdUsed: `photo-scene:${prep.scene?.id || 'multishot'}`,
-        skillHashSignature: prep.contentSignature,
-        modelLabel: finalVisual.modelLabel,
-        referenceUrls,
-        shotTitle: draft.shotTitle,
-        shotType: draft.shotType,
-        sceneDetail: draft.sceneDetail,
-        realismRefiner: finalVisual.realismRefiner,
-        qaReview: settings.enableVisionQa
-          ? {
-              status: 'pending',
-              summary: '正在后台执行视觉质检，原图已可直接使用…',
-              issues: [],
-              checkedAt: finishedAt,
-              rubricSource: 'ip-photo-qa',
-            }
-          : undefined,
-        createdAt: finishedAt,
-      };
       orderedResults[idx] = cand;
-
-      mutateStore((s) => {
-        const target = (s.photoShoots || []).find((x) => x.id === shootId);
-        if (!target) return;
-        target.candidates.push(cand);
-        if (!target.selectedCandidateId) {
-          target.selectedCandidateId = cand.id;
-        }
-        target.completedShotCount = (target.completedShotCount || 0) + 1;
-        target.directorPrompt = orderedPrompts.filter((p): p is string => Boolean(p)).join('\n---\n');
-        target.updatedAt = finishedAt;
-      }, customStorePath);
     } catch (err) {
       errors.push(err instanceof Error ? err.message : '生图失败');
       mutateStore((s) => {
@@ -1000,6 +1198,8 @@ export async function createAndGeneratePhotoShoot(
     visualStyle: prep.persona.profile.visualStyle,
     realismSkillId: prep.realismSkillId,
     realismSkillName: prep.realismSkillName,
+    directorStrategy: prep.directorStrategy,
+    effectiveFinishMode: prep.effectiveFinishMode,
     colabRefinerStrength:
       prep.colabRefinerStrength !== 'off' ? prep.colabRefinerStrength : undefined,
     directorPrompt: planned ? planned.shots.map((s) => s.imagePrompt).join('\n---\n') : undefined,
@@ -1103,6 +1303,7 @@ export async function createAndGeneratePhotoShoot(
         productImageUrl: prep.productImageUrl,
         sceneName: prep.sceneName,
         aspectRatio: prep.aspectRatio,
+        plannedShots: savedShoot.plannedShots,
         visualStyle: prep.persona.profile.visualStyle,
         realismSkillId: prep.realismSkillId,
         settings,
@@ -1157,6 +1358,8 @@ export async function startPhotoShootBackgroundJob(
     visualStyle: prep.persona.profile.visualStyle,
     realismSkillId: prep.realismSkillId,
     realismSkillName: prep.realismSkillName,
+    directorStrategy: prep.directorStrategy,
+    effectiveFinishMode: prep.effectiveFinishMode,
     colabRefinerStrength:
       prep.colabRefinerStrength !== 'off' ? prep.colabRefinerStrength : undefined,
     contentSignature: prep.contentSignature,
@@ -1287,6 +1490,7 @@ export async function startPhotoShootBackgroundJob(
       hooks.onFinished?.({ succeededCount: executedCandidates.length, failedCount });
 
       if (executedCandidates.length > 0 && settings.enableVisionQa) {
+        const latestShoot = getPhotoShootById(shootId, deps.customStorePath);
         await scheduleAsyncPhotoQa({
           shootId,
           candidates: executedCandidates,
@@ -1295,6 +1499,7 @@ export async function startPhotoShootBackgroundJob(
           productImageUrl: prep.productImageUrl,
           sceneName: prep.sceneName,
           aspectRatio: prep.aspectRatio,
+          plannedShots: latestShoot?.plannedShots,
           visualStyle: prep.persona.profile.visualStyle,
           realismSkillId: prep.realismSkillId,
           settings,
@@ -1343,6 +1548,7 @@ export async function startBatchCampaignShoots(
     styleReferenceImageUrl?: string;
     styleReferenceMode?: PhotoReferenceFusionMode;
     realismSkillId?: string;
+    directorStrategy?: PhotoShootDirectorStrategy;
     colabRefinerStrength?: PhotoRealismRefinerStrength;
     items: BatchCampaignShootRequestItem[];
   },
@@ -1399,6 +1605,7 @@ export async function startBatchCampaignShoots(
         styleReferenceImageUrl: sharedStyleRefUrl,
         styleReferenceMode: sharedStyleRefMode,
         realismSkillId: input.realismSkillId,
+        directorStrategy: input.directorStrategy,
         colabRefinerStrength: input.colabRefinerStrength,
         batchCount: item.shotCount,
       },
@@ -1428,6 +1635,8 @@ export async function startBatchCampaignShoots(
       visualStyle: prep.persona.profile.visualStyle,
       realismSkillId: prep.realismSkillId,
       realismSkillName: prep.realismSkillName,
+      directorStrategy: prep.directorStrategy,
+      effectiveFinishMode: prep.effectiveFinishMode,
       contentSignature: prep.contentSignature,
       directorSummary: `批量运营排队中：将拍摄「${prep.sceneName}」${prep.batchCount} 张不同机位写真…`,
       plannedShotCount: prep.batchCount,
@@ -1575,6 +1784,7 @@ export async function startBatchCampaignShoots(
           }, deps.customStorePath);
 
           if (executedCandidates.length > 0 && settings.enableVisionQa) {
+            const latestShoot = getPhotoShootById(entry.shootId, deps.customStorePath);
             void scheduleAsyncPhotoQa({
               shootId: entry.shootId,
               candidates: executedCandidates,
@@ -1583,6 +1793,7 @@ export async function startBatchCampaignShoots(
               productImageUrl: entry.prep.productImageUrl,
               sceneName: entry.prep.sceneName,
               aspectRatio: entry.prep.aspectRatio,
+              plannedShots: latestShoot?.plannedShots,
               visualStyle: entry.prep.persona.profile.visualStyle,
               realismSkillId: entry.prep.realismSkillId,
               settings,
@@ -1639,15 +1850,15 @@ export async function applyPhotoShootQaFix(
   if (!targetCand) throw new Error('待重修的写真图片不存在');
 
   const persona = store.personas.find((p) => p.id === shoot.personaId);
-  const fixNote =
-    (params.extraInstruction || '').trim() ||
+  const manualInstruction = (params.extraInstruction || '').trim();
+  const rawQaFixNote =
     (targetCand.qaReview?.suggestedFixPrompt || '').trim() ||
     (targetCand.qaReview?.issues || [])
-      .map((i) => i.fixHint || i.description)
+      .map((i) => i.targetFix || i.fixHint || i.description)
       .filter(Boolean)
       .join('；');
 
-  if (!fixNote) {
+  if (!manualInstruction && !rawQaFixNote) {
     throw new Error('该图片暂无可执行的质检重修建议');
   }
 
@@ -1657,15 +1868,36 @@ export async function applyPhotoShootQaFix(
 
   const faceUrl = persona ? getPersonaFaceLockUrl(persona) : undefined;
   const referenceUrls: string[] = [targetCand.imageUrl];
-  if (faceUrl && !referenceUrls.includes(faceUrl)) referenceUrls.push(faceUrl);
+  const fixReferenceKinds: PhotoShootQaReferenceKind[] = [];
+  if (faceUrl && !referenceUrls.includes(faceUrl)) {
+    referenceUrls.push(faceUrl);
+    fixReferenceKinds.push('face_lock');
+  }
   if (shoot.productImageUrl && !referenceUrls.includes(shoot.productImageUrl)) {
     referenceUrls.push(shoot.productImageUrl);
+    fixReferenceKinds.push('product');
   }
+
+  // 重修引用按重修请求实际附件重新绑定（尤其处理审图含氛围图、重修不含氛围图时的编号位移）；
+  // 对用户手写的 extraInstruction 不做全局字符串替换。
+  const qaReferenceKinds: PhotoShootQaReferenceKind[] =
+    targetCand.qaReview?.checkedReferenceKinds ||
+    ([
+      faceUrl ? 'face_lock' : null,
+      shoot.styleReferenceImageUrl ? 'style_ref' : null,
+      shoot.productImageUrl ? 'product' : null,
+    ].filter(Boolean) as PhotoShootQaReferenceKind[]);
+
+  const fixNote = manualInstruction
+    ? manualInstruction
+    : rebindQaFixPromptReferences(rawQaFixNote, qaReferenceKinds, fixReferenceKinds).prompt;
 
   const fixRealism = resolvePhotoRealismSkill(shoot.realismSkillId);
   const fixStyleOverlay = getVisualStyleOverlayById(shoot.visualStyle?.presetId);
   const fixIsRealistic = !fixStyleOverlay || fixStyleOverlay.category === 'realistic';
-  const fixDegrade = fixIsRealistic ? photoFinish(fixRealism) : undefined;
+  const fixDegrade = fixIsRealistic
+    ? resolvePhotoShootEffectiveFinish(fixRealism).realismDegrade
+    : undefined;
 
   const result = await genFn({
     requireAllReferences: true,
@@ -1692,11 +1924,16 @@ export async function applyPhotoShootQaFix(
     shotTitle: targetCand.shotTitle ? `${targetCand.shotTitle}（重修）` : undefined,
     shotType: targetCand.shotType,
     sceneDetail: targetCand.sceneDetail,
+    shotPlan: targetCand.shotPlan,
+    generationDiagnostics: result.diagnostics,
+    editScope: 'whole_image_constrained',
+    parentCandidateId: targetCand.id,
     qaReview: settings.enableVisionQa
       ? {
           status: 'pending',
           summary: '正在后台复核重修效果…',
           issues: [],
+          runVersion: 1,
           checkedAt: now,
           rubricSource: 'ip-photo-qa',
         }
@@ -1716,6 +1953,14 @@ export async function applyPhotoShootQaFix(
     updatedShoot = { ...target, candidates: [...target.candidates] };
   }, deps.customStorePath);
 
+  const priorFixContext: PhotoShootQaPriorFixContext | undefined =
+    targetCand.qaReview?.issues && targetCand.qaReview.issues.length > 0
+      ? {
+          editScope: 'whole_image_constrained',
+          originalIssues: targetCand.qaReview.issues,
+        }
+      : undefined;
+
   const qaPromise = settings.enableVisionQa
     ? scheduleAsyncPhotoQa({
         shootId: shoot.id,
@@ -1725,6 +1970,9 @@ export async function applyPhotoShootQaFix(
         productImageUrl: shoot.productImageUrl,
         sceneName: shoot.sceneName,
         aspectRatio: shoot.aspectRatio,
+        plannedShots: shoot.plannedShots,
+        priorFixContext,
+        expectedRunVersions: new Map([[fixedCandidate.id, 1]]),
         visualStyle: shoot.visualStyle,
         realismSkillId: shoot.realismSkillId,
         settings,

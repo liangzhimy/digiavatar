@@ -168,6 +168,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   const [activeShootId, setActiveShootId] = useState<string>('');
   const [activeCandidateId, setActiveCandidateId] = useState<string>('');
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
+  const [retryingQaIds, setRetryingQaIds] = useState<Record<string, boolean>>({});
   const [sendingToPost, setSendingToPost] = useState(false);
   const [qaPopoverOpen, setQaPopoverOpen] = useState(false);
 
@@ -765,7 +766,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
       onShootUpserted(res.shoot);
       setActiveCandidateId(res.fixedCandidate.id);
       if (res.user) onAccountUpdated(res.user);
-      onNotify('重修完成，已自动展示新图');
+      onNotify('重修完成，原图已保留在下方缩略条以便对比');
     } catch (err) {
       if (err instanceof ApiError && err.code === 'QUOTA_EXCEEDED') {
         onOpenMemberCenter();
@@ -773,6 +774,27 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
       onNotify(err instanceof Error ? err.message : '一键重修失败');
     } finally {
       setBusyLabel(null);
+    }
+  };
+
+  const handleRetryQa = async () => {
+    if (!activeShoot || !activeCandidate) return;
+    const candId = activeCandidate.id;
+    if (retryingQaIds[candId] || activeCandidate.qaReview?.status === 'pending') return;
+    setRetryingQaIds((prev) => ({ ...prev, [candId]: true }));
+    try {
+      const res = await api.retryPhotoShootCandidateQa(activeShoot.id, candId);
+      onShootUpserted(res.shoot);
+      setQaPopoverOpen(false);
+      onNotify(res.deduped ? '视觉质检已在后台进行中…' : '已重新发起视觉质检（不消耗生图额度）');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '重新质检启动失败');
+    } finally {
+      setRetryingQaIds((prev) => {
+        const next = { ...prev };
+        delete next[candId];
+        return next;
+      });
     }
   };
 
@@ -957,13 +979,10 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
               </div>
             </div>
 
-            {/* 共用精简栏：去 AI 感摄影 Skill（默认推荐，支持切换或关闭对比） */}
+            {/* 共用精简栏：去 AI 感摄影 Skill（由服务端下发场景写真实际生效处理方式，前端只展示） */}
             <RealismSkillPicker
-              skills={realismSkills.map((skill) =>
-                skill.id === 'photorealistic-prompt'
-                  ? { ...skill, degradePreset: 'off' as const }
-                  : skill
-              )}
+              skills={realismSkills}
+              finishScope="photo-shoot"
               value={selectedRealismSkillId}
               onChange={setSelectedRealismSkillId}
               disabled={Boolean(busyLabel)}
@@ -1890,14 +1909,27 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                       {activeShoot.styleReferenceMode === 'close_vibe' ? '贴近氛围' : '原创重构'}
                     </span>
                   )}
+                  {activeCandidate?.editScope === 'whole_image_constrained' && (
+                    <span
+                      className="micro-pill"
+                      title="提示词约束下的整图编辑（非遮罩局部修补），原图保留在下方缩略条可对比"
+                    >
+                      约束重修版
+                    </span>
+                  )}
                   {qa?.status === 'pending' && <span className="micro-pill">视觉质检中…</span>}
                   {qa?.status === 'pass' && (
-                    <span className="micro-pill">
+                    <button
+                      type="button"
+                      className="micro-pill"
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => setQaPopoverOpen((v) => !v)}
+                    >
                       <span className="lime-check-box">
                         <IconCheck size={10} />
                       </span>
                       质检通过
-                    </span>
+                    </button>
                   )}
                   {qa?.status === 'warning' && (
                     <button
@@ -1909,30 +1941,173 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                       <IconAlert size={12} /> 发现可优化细节
                     </button>
                   )}
+                  {qa?.status === 'error' && (
+                    <button
+                      type="button"
+                      className="micro-pill"
+                      data-testid="photo-qa-error-badge"
+                      style={{
+                        cursor: 'pointer',
+                        borderColor: 'rgba(217, 83, 79, 0.45)',
+                        color: '#b43c38',
+                      }}
+                      onClick={() => setQaPopoverOpen((v) => !v)}
+                    >
+                      <IconAlert size={12} /> 质检未完成
+                    </button>
+                  )}
+                  {activeCandidate && !qa && (
+                    <button
+                      type="button"
+                      className="micro-pill"
+                      data-testid="photo-qa-unchecked-badge"
+                      style={{ cursor: 'pointer', opacity: 0.85 }}
+                      onClick={() => setQaPopoverOpen((v) => !v)}
+                    >
+                      未质检
+                    </button>
+                  )}
                 </div>
               )}
 
-              {/* 黄牌质检详情 + 一键重修弹窗 */}
-              {qaPopoverOpen && qa?.status === 'warning' && activeShoot && activeCandidate && (
-                <div className="qa-popover">
-                  <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--amber)' }}>
-                    {qa.summary}
-                  </div>
-                  {qa.issues.slice(0, 3).map((iss, idx) => (
-                    <div key={idx} style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                      · {iss.description}
-                    </div>
-                  ))}
-                  {qa.hasAutoFix && (
-                    <button
-                      type="button"
-                      className="btn-flat primary"
-                      style={{ height: 30, fontSize: 12 }}
-                      disabled={Boolean(busyLabel)}
-                      onClick={() => void handleQaFix()}
-                    >
-                      <IconSparkles size={12} /> 一键按建议重修
-                    </button>
+              {/* 质检详情 / 质检未完成 / 重新质检弹窗 */}
+              {qaPopoverOpen && activeShoot && activeCandidate && (
+                <div className="qa-popover" data-testid="photo-qa-popover">
+                  {qa?.status === 'warning' ? (
+                    <>
+                      <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--amber)' }}>
+                        {qa.summary}
+                      </div>
+                      {qa.issues.slice(0, 3).map((iss, idx) => (
+                        <div key={idx} style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                          · {iss.region ? `【${iss.region}】` : ''}
+                          {iss.evidence || iss.description}
+                        </div>
+                      ))}
+                      {qa.dimensions && qa.dimensions.length > 0 && (
+                        <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 4 }}>
+                          {qa.dimensions
+                            .map((d) => {
+                              const label =
+                                d.dimension === 'identity'
+                                  ? '身份'
+                                  : d.dimension === 'lighting'
+                                    ? '光影'
+                                    : d.dimension === 'anatomy_contact'
+                                      ? '接触'
+                                      : d.dimension === 'intent'
+                                        ? '意图'
+                                        : '商品';
+                              const state =
+                                d.status === 'pass'
+                                  ? '通过'
+                                  : d.status === 'issue'
+                                    ? '待修'
+                                    : d.status === 'not_verifiable'
+                                      ? '无法判断'
+                                      : '不适用';
+                              return `${label}:${state}`;
+                            })
+                            .join(' · ')}
+                        </div>
+                      )}
+                      <div style={{ display: 'flex', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
+                        {qa.hasAutoFix && (
+                          <button
+                            type="button"
+                            className="btn-flat primary"
+                            style={{ height: 30, fontSize: 12 }}
+                            disabled={Boolean(busyLabel)}
+                            onClick={() => void handleQaFix()}
+                          >
+                            <IconSparkles size={12} /> 一键按建议重修
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn-flat"
+                          style={{ height: 30, fontSize: 12 }}
+                          disabled={Boolean(retryingQaIds[activeCandidate.id])}
+                          onClick={() => void handleRetryQa()}
+                        >
+                          {retryingQaIds[activeCandidate.id] ? '发起中…' : '重新质检'}
+                        </button>
+                      </div>
+                    </>
+                  ) : qa?.status === 'error' ? (
+                    <>
+                      <div style={{ fontSize: 12.5, fontWeight: 600, color: '#b43c38' }}>
+                        质检未完成
+                      </div>
+                      <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                        {qa.summary || '自动视觉质检未能完成，原图已保留且可正常下载使用。'}
+                      </div>
+                      {qa.retryable !== false && (
+                        <button
+                          type="button"
+                          className="btn-flat"
+                          data-testid="photo-qa-retry-btn"
+                          style={{ height: 30, fontSize: 12, marginTop: 6 }}
+                          disabled={Boolean(retryingQaIds[activeCandidate.id])}
+                          onClick={() => void handleRetryQa()}
+                        >
+                          {retryingQaIds[activeCandidate.id] ? '正在重新质检…' : '重新质检（不扣费）'}
+                        </button>
+                      )}
+                    </>
+                  ) : qa?.status === 'pass' ? (
+                    <>
+                      <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-primary)' }}>
+                        {qa.summary || '场景写真质检通过'}
+                      </div>
+                      {qa.dimensions && qa.dimensions.length > 0 && (
+                        <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>
+                          {qa.dimensions
+                            .map((d) => {
+                              const label =
+                                d.dimension === 'identity'
+                                  ? '身份'
+                                  : d.dimension === 'lighting'
+                                    ? '光影'
+                                    : d.dimension === 'anatomy_contact'
+                                      ? '接触'
+                                      : d.dimension === 'intent'
+                                        ? '意图'
+                                        : '商品';
+                              return `${label}：${d.summary}`;
+                            })
+                            .join('；')}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        className="btn-flat"
+                        style={{ height: 28, fontSize: 11.5, marginTop: 6 }}
+                        disabled={Boolean(retryingQaIds[activeCandidate.id])}
+                        onClick={() => void handleRetryQa()}
+                      >
+                        {retryingQaIds[activeCandidate.id] ? '发起中…' : '重新质检'}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-primary)' }}>
+                        未执行自动视觉质检
+                      </div>
+                      <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                        该图片生成时未开启视觉质检，不标记为通过。原图可正常查看和下载，也可手动补充质检。
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-flat"
+                        data-testid="photo-qa-retry-btn"
+                        style={{ height: 30, fontSize: 12, marginTop: 6 }}
+                        disabled={Boolean(retryingQaIds[activeCandidate.id])}
+                        onClick={() => void handleRetryQa()}
+                      >
+                        {retryingQaIds[activeCandidate.id] ? '正在质检…' : '立即质检（不扣费）'}
+                      </button>
+                    </>
                   )}
                 </div>
               )}
@@ -2052,7 +2227,17 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                       key={c.id}
                       type="button"
                       className={`film-chip ${selected ? 'active' : ''}`}
-                      title={c.shotTitle || `第 ${idx + 1} 张`}
+                      title={`${c.shotTitle || `第 ${idx + 1} 张`}${
+                        c.qaReview?.status === 'error'
+                          ? ' · 质检未完成'
+                          : c.qaReview?.status === 'warning'
+                            ? ' · 发现可优化细节'
+                            : c.qaReview?.status === 'pending'
+                              ? ' · 视觉质检中'
+                              : c.qaReview?.status === 'pass'
+                                ? ' · 质检通过'
+                                : ' · 未质检'
+                      }`}
                       onClick={() => {
                         setActiveCandidateId(c.id);
                         setQaPopoverOpen(false);
@@ -2068,6 +2253,20 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                       )}
                       {c.qaReview?.status === 'warning' && (
                         <span className="film-dot" style={{ background: 'var(--amber)' }} />
+                      )}
+                      {c.qaReview?.status === 'error' && (
+                        <span
+                          className="film-dot"
+                          title="质检未完成"
+                          style={{ background: '#d9534f' }}
+                        />
+                      )}
+                      {c.qaReview?.status === 'pending' && (
+                        <span
+                          className="film-dot"
+                          title="视觉质检中"
+                          style={{ background: '#9aa0a6' }}
+                        />
                       )}
                     </button>
                   );

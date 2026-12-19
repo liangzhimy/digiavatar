@@ -398,6 +398,8 @@ export interface PhotoSceneTemplatePublic {
 
 export type PhotoDegradePreset = 'off' | 'phone' | 'portrait' | 'daylight' | 'event' | 'film';
 
+export type PhotoEditScope = 'whole_image_constrained' | 'masked_inpaint';
+
 export interface PhotoRealismSkillPublic {
   id: string;
   name: string;
@@ -412,6 +414,9 @@ export interface PhotoRealismSkillPublic {
   subfileCount?: number;
   degradePreset?: PhotoDegradePreset;
   degradeStrength?: number;
+  photoShootDegradePreset?: PhotoDegradePreset;
+  photoShootDegradeStrength?: number;
+  photoShootFinishMode?: 'original' | 'degrade';
 }
 
 export interface PhotoCampaignShotDraft {
@@ -472,6 +477,7 @@ export interface IpPhotoShootEntity {
   visualStyle?: PersonaVisualStyle;
   realismSkillId?: string;
   realismSkillName?: string;
+  effectiveFinishMode?: 'original' | 'degrade' | 'colab_refiner';
   colabRefinerStrength?: PhotoRealismRefinerStrength;
   directorSummary?: string;
   plannedShotCount?: number;
@@ -603,18 +609,49 @@ export interface PersonaProfile {
   ipStrategy?: IpStrategy;
 }
 
+export type VisionQaErrorCode =
+  | 'qa_invalid_output'
+  | 'qa_timeout'
+  | 'qa_provider_unavailable'
+  | 'qa_channel_unsupported'
+  | 'qa_image_unreadable'
+  | 'qa_reference_missing'
+  | 'qa_unknown';
+
+export type VisionQaDimensionKey =
+  | 'identity'
+  | 'lighting'
+  | 'anatomy_contact'
+  | 'intent'
+  | 'product';
+
+export type VisionQaDimensionStatus = 'pass' | 'issue' | 'not_verifiable' | 'not_applicable';
+
+export interface VisionQaDimensionReport {
+  dimension: VisionQaDimensionKey;
+  status: VisionQaDimensionStatus;
+  summary: string;
+}
+
 export interface VisionQaIssue {
   category: string;
   severity: 'high' | 'medium' | 'low';
   description: string;
   fixHint: string;
+  region?: string;
+  evidence?: string;
+  targetFix?: string;
 }
 
 export interface VisionQaReview {
   status: 'pending' | 'pass' | 'warning' | 'error';
   summary: string;
   issues: VisionQaIssue[];
+  dimensions?: VisionQaDimensionReport[];
   hasAutoFix?: boolean;
+  errorCode?: VisionQaErrorCode;
+  retryable?: boolean;
+  actionHint?: 'retry_qa' | 'apply_fix' | 'none';
   checkedAt: string;
 }
 
@@ -661,6 +698,8 @@ export interface CandidateImage {
   shotTitle?: string;
   shotType?: string;
   sceneDetail?: string;
+  editScope?: PhotoEditScope;
+  parentCandidateId?: string;
   qaReview?: VisionQaReview;
   realismRefiner?: PhotoRealismRefinerMeta;
   createdAt: string;

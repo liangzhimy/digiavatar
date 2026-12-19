@@ -8,10 +8,17 @@ import type {
   PersonaVisualStyle,
   PhotoCampaignIdea,
   PhotoCampaignShotDraft,
+  PhotoEditScope,
   PhotoRealismSkillMetadata,
   PhotoReferenceDna,
   PhotoReferenceFusionMode,
+  PhotoShootDirectorStrategy,
+  PhotoShootShotPlan,
+  PhotoShootShotPlanReference,
   ProviderSettings,
+  VisionQaDimensionReport,
+  VisionQaErrorCode,
+  VisionQaIssue,
   VisionQaReview,
 } from '../types.js';
 import {
@@ -50,9 +57,156 @@ export function normalizePhotoReferenceFusionMode(
   return raw === 'close_vibe' ? 'close_vibe' : 'original';
 }
 
+export function resolvePhotoShootDirectorStrategy(
+  explicit?: PhotoShootDirectorStrategy | string,
+  envValue: string | undefined = process.env.PHOTO_SHOOT_DIRECTOR_STRATEGY
+): PhotoShootDirectorStrategy {
+  const cleanExplicit = typeof explicit === 'string' ? explicit.trim().toLowerCase() : '';
+  if (cleanExplicit === 'structured_plan') return 'structured_plan';
+  if (cleanExplicit === 'legacy') return 'legacy';
+  const cleanEnv = typeof envValue === 'string' ? envValue.trim().toLowerCase() : '';
+  return cleanEnv === 'structured_plan' ? 'structured_plan' : 'legacy';
+}
+
+const shotPlanRefSchema = z.object({
+  tag: z.string().trim().min(1),
+  kind: z.enum(['face_lock', 'style_ref', 'outfit_look', 'product']),
+  role: z.string().trim().optional(),
+});
+
+const rawShotPlanSchema = z.object({
+  framing: z.string().trim().min(1).max(60).optional(),
+  cameraPosition: z.string().trim().min(1).max(160).optional(),
+  gazeTarget: z.string().trim().min(1).max(160).optional(),
+  contact: z.string().trim().min(1).max(200).optional(),
+  lightEvidence: z.array(z.string().trim().min(1).max(160)).max(6).optional(),
+  focus: z.string().trim().min(1).max(160).optional(),
+  subjectCount: z.number().int().min(1).max(20).optional(),
+  allowTextOnProduct: z.boolean().optional(),
+  references: z.array(shotPlanRefSchema).max(8).optional(),
+});
+
+function buildCanonicalSlotReferences(
+  slots: PhotoShootReferenceSlot[]
+): PhotoShootShotPlanReference[] {
+  return slots.map((s) => ({
+    tag: `<Picture ${s.index}>`,
+    kind: s.kind,
+  }));
+}
+
+/**
+ * 校验并对齐导演输出的可选结构化拍摄计划：
+ * - 缺少 shotPlan 字段时返回 undefined（向后兼容旧输出）；
+ * - 用实际 slots 严格校验 references 的 tag 与 kind；
+ * - 禁止凭空补图号，禁止无锁脸图时借用氛围图身份；发现引用冲突时按实际槽位重建分工并记录说明。
+ */
+export function parseAndValidateShotPlan(
+  rawPlan: unknown,
+  slots: PhotoShootReferenceSlot[]
+): PhotoShootShotPlan | undefined {
+  if (!rawPlan || typeof rawPlan !== 'object') return undefined;
+  const parsed = rawShotPlanSchema.safeParse(rawPlan);
+  if (!parsed.success) return undefined;
+
+  const data = parsed.data;
+  const hasVisibleField = Boolean(
+    data.framing ||
+      data.cameraPosition ||
+      data.gazeTarget ||
+      data.contact ||
+      (data.lightEvidence && data.lightEvidence.length > 0) ||
+      data.focus ||
+      data.subjectCount !== undefined ||
+      data.allowTextOnProduct !== undefined ||
+      (data.references && data.references.length > 0)
+  );
+  if (!hasVisibleField) return undefined;
+
+  const canonicalRefs = buildCanonicalSlotReferences(slots);
+  const slotByTag = new Map(slots.map((s) => [`<Picture ${s.index}>`, s]));
+  const hasFaceLockSlot = slots.some((s) => s.kind === 'face_lock');
+  const conflictReasons: string[] = [];
+
+  if (!data.references || data.references.length === 0) {
+    if (canonicalRefs.length > 0) {
+      conflictReasons.push('计划未声明参考图分工，已按实际槽位补齐');
+    }
+  } else {
+    const seenTags = new Set<string>();
+    for (const ref of data.references) {
+      const normalizedTag = ref.tag.replace(/\s+/g, ' ').trim();
+      const matched = slotByTag.get(normalizedTag);
+      if (!matched) {
+        conflictReasons.push(`引用了不存在的槽位 ${normalizedTag}`);
+        continue;
+      }
+      if (ref.kind === 'face_lock' && !hasFaceLockSlot) {
+        conflictReasons.push('当前无锁脸图，已禁止从其他参考图借用身份');
+        continue;
+      }
+      if (matched.kind !== ref.kind) {
+        conflictReasons.push(`${normalizedTag} 实际为 ${matched.kind}，非 ${ref.kind}`);
+        continue;
+      }
+      seenTags.add(normalizedTag);
+    }
+    if (seenTags.size !== canonicalRefs.length) {
+      conflictReasons.push('计划槽位与实际挂载数量不一致，已按实际槽位重建分工');
+    }
+  }
+
+  return {
+    framing: data.framing,
+    cameraPosition: data.cameraPosition,
+    gazeTarget: data.gazeTarget,
+    contact: data.contact,
+    lightEvidence:
+      data.lightEvidence && data.lightEvidence.length > 0 ? data.lightEvidence : undefined,
+    focus: data.focus,
+    subjectCount: data.subjectCount,
+    allowTextOnProduct: data.allowTextOnProduct,
+    references: canonicalRefs,
+    referenceReconciled: conflictReasons.length > 0 ? true : undefined,
+    referenceConflictNote: conflictReasons.length > 0 ? conflictReasons.join('；') : undefined,
+  };
+}
+
+/**
+ * 检查提示词中引用的 `<Picture N>` 是否越界（不做全局字符串替换，防止误伤用户原文）。
+ */
+export function validatePromptReferenceTagsAgainstSlots(
+  imagePrompt: string,
+  slots: PhotoShootReferenceSlot[]
+): {
+  valid: boolean;
+  invalidTags: string[];
+  referencedIndices: number[];
+  slotCount: number;
+} {
+  const matches = Array.from(imagePrompt.matchAll(/<Picture\s+(\d+)>/gi));
+  const referencedIndices: number[] = [];
+  const invalidTags: string[] = [];
+  for (const m of matches) {
+    const n = Number(m[1]);
+    if (!Number.isFinite(n)) continue;
+    referencedIndices.push(n);
+    if (n < 1 || n > slots.length) {
+      invalidTags.push(m[0]);
+    }
+  }
+  return {
+    valid: invalidTags.length === 0,
+    invalidTags,
+    referencedIndices,
+    slotCount: slots.length,
+  };
+}
+
 export interface PhotoShootPlanResult {
   directorSummary: string;
   imagePrompt: string;
+  shotPlan?: PhotoShootShotPlan;
   readRealismReferences?: string[];
 }
 
@@ -63,6 +217,7 @@ export interface MultiShotPlannedItem {
   sceneDetail: string;
   poseAndMood: string;
   imagePrompt: string;
+  shotPlan?: PhotoShootShotPlan;
 }
 
 export interface MultiShotPhotoPlanResult {
@@ -193,6 +348,7 @@ export function buildPhotoShootDirectorContext(params: {
   outfitNote?: string;
   customPromptNote?: string;
   realismSkillId?: string;
+  directorStrategy?: PhotoShootDirectorStrategy;
   styleReferenceMode?: PhotoReferenceFusionMode;
   styleReferenceDna?: PhotoReferenceDna | null;
   slots: PhotoShootReferenceSlot[];
@@ -210,11 +366,16 @@ export function buildPhotoShootDirectorContext(params: {
   realismSkillId?: string;
   realismSkillName?: string;
   realismSkill: PhotoRealismSkillMetadata | null;
+  directorStrategy: PhotoShootDirectorStrategy;
 } {
   const hasStyleRef = params.slots.some((s) => s.kind === 'style_ref');
+  const directorStrategy = resolvePhotoShootDirectorStrategy(params.directorStrategy);
+  const scopes = ['generation'];
+  if (hasStyleRef) scopes.push('reference-fusion');
+  if (directorStrategy === 'structured_plan') scopes.push('shot-plan');
   const overlays = scanDiskOverlays({
     stage: 'photo-shoot',
-    scopes: hasStyleRef ? ['generation', 'reference-fusion'] : ['generation'],
+    scopes,
     overlayDir: params.overlayDir,
   });
   const scene = params.sceneId
@@ -308,6 +469,7 @@ export function buildPhotoShootDirectorContext(params: {
     realismSkillId: realismSkill?.id,
     realismSkillName: realismSkill?.shortLabel,
     realismSkill,
+    directorStrategy,
   };
 }
 
@@ -323,6 +485,7 @@ export async function planPhotoShootPrompt(params: {
   outfitNote?: string;
   customPromptNote?: string;
   realismSkillId?: string;
+  directorStrategy?: PhotoShootDirectorStrategy;
   styleReferenceMode?: PhotoReferenceFusionMode;
   styleReferenceDna?: PhotoReferenceDna | null;
   slots: PhotoShootReferenceSlot[];
@@ -341,6 +504,7 @@ export async function planPhotoShootPrompt(params: {
     outfitNote: params.outfitNote,
     customPromptNote: params.customPromptNote,
     realismSkillId: params.realismSkillId,
+    directorStrategy: params.directorStrategy,
     styleReferenceMode: params.styleReferenceMode,
     styleReferenceDna: params.styleReferenceDna,
     slots: params.slots,
@@ -365,17 +529,20 @@ export async function planPhotoShootPrompt(params: {
     typeof result.finalOutput === 'string'
       ? result.finalOutput
       : JSON.stringify(result.finalOutput ?? '');
-  const parsed = tryParseJsonFromLlm<Partial<PhotoShootPlanResult>>(raw);
+  const parsed = tryParseJsonFromLlm<Partial<PhotoShootPlanResult> & { shotPlan?: unknown }>(raw);
 
   if (!parsed?.imagePrompt || !parsed.imagePrompt.trim()) {
     throw new Error('场景写真摄影方案生成失败，请稍后重试');
   }
+
+  const shotPlan = parseAndValidateShotPlan(parsed.shotPlan, params.slots);
 
   return {
     directorSummary:
       (parsed.directorSummary || '').trim() ||
       `${ctx.sceneName}${ctx.platformName ? ` · ${ctx.platformName}` : ''}（${params.aspectRatio}）`,
     imagePrompt: parsed.imagePrompt.trim(),
+    shotPlan,
     readRealismReferences:
       realismShelf.trace.readReferences.length > 0
         ? realismShelf.trace.readReferences
@@ -682,6 +849,7 @@ export function buildMultiShotPhotoDirectorContext(params: {
   shotCount: number;
   outfitNote?: string;
   realismSkillId?: string;
+  directorStrategy?: PhotoShootDirectorStrategy;
   styleReferenceMode?: PhotoReferenceFusionMode;
   styleReferenceDna?: PhotoReferenceDna | null;
   plannedShots?: PhotoCampaignShotDraft[];
@@ -700,11 +868,16 @@ export function buildMultiShotPhotoDirectorContext(params: {
   realismSkillId?: string;
   realismSkillName?: string;
   realismSkill: PhotoRealismSkillMetadata | null;
+  directorStrategy: PhotoShootDirectorStrategy;
 } {
   const hasStyleRef = params.slots.some((s) => s.kind === 'style_ref');
+  const directorStrategy = resolvePhotoShootDirectorStrategy(params.directorStrategy);
+  const scopes = ['multishot'];
+  if (hasStyleRef) scopes.push('reference-fusion');
+  if (directorStrategy === 'structured_plan') scopes.push('shot-plan');
   const overlays = scanDiskOverlays({
     stage: 'photo-shoot',
-    scopes: hasStyleRef ? ['multishot', 'reference-fusion'] : ['multishot'],
+    scopes,
     overlayDir: params.overlayDir,
   });
   const scene = params.sceneId
@@ -804,6 +977,7 @@ export function buildMultiShotPhotoDirectorContext(params: {
     realismSkillId: realismSkill?.id,
     realismSkillName: realismSkill?.shortLabel,
     realismSkill,
+    directorStrategy,
   };
 }
 
@@ -813,6 +987,7 @@ interface RawMultiShotItem {
   sceneDetail?: string;
   poseAndMood?: string;
   imagePrompt?: string;
+  shotPlan?: unknown;
 }
 
 interface RawMultiShotPlan {
@@ -833,6 +1008,7 @@ export async function planMultiShotPhotoShoot(params: {
   shotCount: number;
   outfitNote?: string;
   realismSkillId?: string;
+  directorStrategy?: PhotoShootDirectorStrategy;
   styleReferenceMode?: PhotoReferenceFusionMode;
   styleReferenceDna?: PhotoReferenceDna | null;
   plannedShots?: PhotoCampaignShotDraft[];
@@ -857,6 +1033,7 @@ export async function planMultiShotPhotoShoot(params: {
     shotCount: effectiveShotCount,
     outfitNote: params.outfitNote,
     realismSkillId: params.realismSkillId,
+    directorStrategy: params.directorStrategy,
     styleReferenceMode: params.styleReferenceMode,
     styleReferenceDna: params.styleReferenceDna,
     plannedShots: params.plannedShots,
@@ -895,6 +1072,7 @@ export async function planMultiShotPhotoShoot(params: {
   for (let i = 0; i < effectiveShotCount; i++) {
     const src = rawShots[i] || rawShots[i % rawShots.length]!;
     const userDraft = params.plannedShots?.[i];
+    const shotPlan = parseAndValidateShotPlan(src.shotPlan, params.slots);
     shots.push({
       id: userDraft?.id || `shot-${crypto.randomUUID().slice(0, 8)}`,
       shotTitle:
@@ -914,6 +1092,7 @@ export async function planMultiShotPhotoShoot(params: {
         userDraft?.poseAndMood ||
         '自然松弛的生活状态',
       imagePrompt: src.imagePrompt!.trim(),
+      shotPlan,
     });
   }
 
@@ -1068,12 +1247,362 @@ export async function extractReferencePhotoDna(params: {
   }
 }
 
+export type PhotoShootQaReferenceKind = 'face_lock' | 'style_ref' | 'product';
+
+export interface PhotoShootQaAttachment {
+  index: number;
+  kind: 'candidate' | PhotoShootQaReferenceKind;
+  label: string;
+  dataUri?: string;
+}
+
+export interface PhotoShootQaPriorFixContext {
+  editScope: PhotoEditScope;
+  originalIssues: VisionQaIssue[];
+}
+
+const QA_REF_ROLE_LABELS: Record<PhotoShootQaReferenceKind, string> = {
+  face_lock: '【锁脸母版】供核验五官身份一致',
+  style_ref: '【实拍氛围参考图】供核验光影同源融合度与防过度雷同',
+  product: '【同框商品原图】供核验商品还原与融合度',
+};
+
+const QA_REF_MISSING_NAMES: Record<PhotoShootQaReferenceKind, string> = {
+  face_lock: '锁脸母版',
+  style_ref: '实拍氛围参考图',
+  product: '同框商品原图',
+};
+
+const visionQaIssueSchema = z.object({
+  category: z.string().trim().min(1).max(60),
+  severity: z.enum(['high', 'medium', 'low']),
+  description: z.string().trim().min(1).max(240),
+  fixHint: z.string().trim().max(240).optional().default(''),
+  region: z.string().trim().min(1).max(80).optional(),
+  evidence: z.string().trim().min(1).max(240).optional(),
+  targetFix: z.string().trim().min(1).max(240).optional(),
+});
+
+const visionQaDimensionSchema = z.object({
+  dimension: z.enum(['identity', 'lighting', 'anatomy_contact', 'intent', 'product']),
+  status: z
+    .enum(['pass', 'issue', 'warning', 'fail', 'not_verifiable', 'not_applicable'])
+    .transform((v): VisionQaDimensionReport['status'] =>
+      v === 'warning' || v === 'fail' ? 'issue' : v
+    ),
+  summary: z.string().trim().min(1).max(240),
+});
+
+const visionQaOutputSchema = z.object({
+  status: z.enum(['pass', 'warning']),
+  summary: z.string().trim().max(180).optional(),
+  issues: z.array(visionQaIssueSchema),
+  dimensions: z.array(visionQaDimensionSchema).max(6).optional(),
+  suggestedFixPrompt: z.string().trim().max(2000).optional(),
+});
+
+/**
+ * 纯函数：使用 Zod 严格解析与校验视觉质检模型输出。
+ * - 只允许明确 pass 且问题为空时通过；
+ * - 有效问题优先于 pass（status=pass 但 issues 非空 => 强制转为 warning）；
+ * - 无效 JSON、空对象、缺字段、未知状态、空 warning 均返回 error，绝不伪造通过，也不转成重画请求；
+ * - 无锁脸参考图时，identity 维度严禁声称已验证通过（强制标为 not_verifiable）。
+ */
+export interface ParsePhotoShootVisionQaOptions {
+  checkedAt: string;
+  rubricSource: string;
+  hasFaceRef?: boolean;
+  hasProductRef?: boolean;
+  checkedReferenceKinds?: PhotoShootQaReferenceKind[];
+}
+
+export function parsePhotoShootVisionQaOutput(
+  raw: string,
+  opts: ParsePhotoShootVisionQaOptions
+): VisionQaReview;
+export function parsePhotoShootVisionQaOutput(
+  raw: string,
+  checkedAt: string,
+  rubricSource: string
+): VisionQaReview;
+export function parsePhotoShootVisionQaOutput(
+  raw: string,
+  optsOrCheckedAt: ParsePhotoShootVisionQaOptions | string,
+  legacyRubricSource?: string
+): VisionQaReview {
+  const opts: ParsePhotoShootVisionQaOptions =
+    typeof optsOrCheckedAt === 'string'
+      ? { checkedAt: optsOrCheckedAt, rubricSource: legacyRubricSource || 'ip-photo-qa' }
+      : optsOrCheckedAt;
+  const makeError = (summary: string): VisionQaReview => ({
+    status: 'error',
+    summary,
+    issues: [],
+    errorCode: 'qa_invalid_output',
+    retryable: true,
+    checkedReferenceKinds: opts.checkedReferenceKinds,
+    checkedAt: opts.checkedAt,
+    rubricSource: opts.rubricSource,
+  });
+
+  if (typeof raw !== 'string' || !raw.trim()) {
+    return makeError('视觉质检返回为空，未能完成核验，可重试质检');
+  }
+
+  const parsedJson = tryParseJsonFromLlm<unknown>(raw);
+  if (!parsedJson || typeof parsedJson !== 'object' || Array.isArray(parsedJson)) {
+    return makeError('视觉质检输出无法解析，未能完成核验，可重试质检');
+  }
+
+  const validated = visionQaOutputSchema.safeParse(parsedJson);
+  if (!validated.success) {
+    return makeError('视觉质检结果缺少必要字段或格式异常，未能完成核验，可重试质检');
+  }
+
+  const data = validated.data;
+  const issues: VisionQaIssue[] = data.issues.slice(0, 4).map((iss) => ({
+    category: iss.category,
+    severity: iss.severity,
+    description: iss.description,
+    fixHint: iss.fixHint || iss.targetFix || '',
+    region: iss.region,
+    evidence: iss.evidence,
+    targetFix: iss.targetFix,
+  }));
+
+  // 空 warning 视为异常输出，不能误判通过也不应展示无内容黄牌
+  if (data.status === 'warning' && issues.length === 0) {
+    return makeError('视觉质检返回空告警项，未能完成有效核验，可重试质检');
+  }
+
+  // 校正分项维度：无锁脸图时绝不声称已验证身份；无商品图时标为不适用
+  let dimensions: VisionQaDimensionReport[] | undefined;
+  if (data.dimensions && data.dimensions.length > 0) {
+    const seen = new Set<string>();
+    dimensions = [];
+    for (const dim of data.dimensions) {
+      if (seen.has(dim.dimension)) continue;
+      seen.add(dim.dimension);
+      if (dim.dimension === 'identity' && opts.hasFaceRef === false && dim.status === 'pass') {
+        dimensions.push({
+          dimension: 'identity',
+          status: 'not_verifiable',
+          summary: '未提供锁脸参考图，无法验证五官身份',
+        });
+      } else if (
+        dim.dimension === 'product' &&
+        opts.hasProductRef === false &&
+        dim.status !== 'not_applicable'
+      ) {
+        dimensions.push({
+          dimension: 'product',
+          status: 'not_applicable',
+          summary: '本次未附同框商品原图',
+        });
+      } else {
+        dimensions.push(dim);
+      }
+    }
+  }
+
+  // 有效问题优先于 pass
+  if (issues.length > 0) {
+    const suggestedFixPrompt = (data.suggestedFixPrompt || '').trim() || undefined;
+    return {
+      status: 'warning',
+      summary: (data.summary || '').trim() || '发现可优化的细节，建议查看后决定是否重修',
+      issues,
+      dimensions,
+      suggestedFixPrompt,
+      retryable: true,
+      checkedReferenceKinds: opts.checkedReferenceKinds,
+      checkedAt: opts.checkedAt,
+      rubricSource: opts.rubricSource,
+    };
+  }
+
+  return {
+    status: 'pass',
+    summary: (data.summary || '').trim() || '场景写真质检通过',
+    issues: [],
+    dimensions,
+    retryable: true,
+    checkedReferenceKinds: opts.checkedReferenceKinds,
+    checkedAt: opts.checkedAt,
+    rubricSource: opts.rubricSource,
+  };
+}
+
+/**
+ * 重修指令 `<Picture N>` 标签按重修请求实际附件重新绑定（单趟替换防编号冲突）：
+ * 例如审图时包含 [candidate, face_lock, style_ref, product]（<Picture 1..4>），
+ * 重修时只有 [candidate, face_lock, product]（<Picture 1..3>），则 <Picture 4> 自动重绑为 <Picture 3>，
+ * 缺失的 style_ref 标签不再错误指向商品图。
+ */
+export function rebindQaFixPromptReferences(
+  fixPrompt: string,
+  qaReferenceKinds: PhotoShootQaReferenceKind[],
+  fixReferenceKinds: PhotoShootQaReferenceKind[]
+): {
+  prompt: string;
+  remapped: boolean;
+  droppedKinds: string[];
+} {
+  const qaOrder: Array<'candidate' | PhotoShootQaReferenceKind> = ['candidate', ...qaReferenceKinds];
+  const fixOrder: Array<'candidate' | PhotoShootQaReferenceKind> = ['candidate', ...fixReferenceKinds];
+  let remapped = false;
+  const droppedKinds: string[] = [];
+
+  const prompt = fixPrompt.replace(/<Picture\s+(\d+)>/gi, (full, rawNum: string) => {
+    const idx = Number(rawNum) - 1;
+    const qaKind = idx >= 0 && idx < qaOrder.length ? qaOrder[idx] : undefined;
+    if (!qaKind) {
+      remapped = true;
+      droppedKinds.push(`out_of_range:${rawNum}`);
+      return '<Picture 1>';
+    }
+    const targetIdx = fixOrder.indexOf(qaKind);
+    if (targetIdx >= 0) {
+      const nextTag = `<Picture ${targetIdx + 1}>`;
+      if (nextTag !== full) remapped = true;
+      return nextTag;
+    }
+    remapped = true;
+    droppedKinds.push(qaKind);
+    if (qaKind === 'style_ref') {
+      return '<Picture 1>';
+    }
+    return 'the original image';
+  });
+
+  return { prompt, remapped, droppedKinds };
+}
+
+/**
+ * 先构造有序附件清单，区分「未提供」与「已提供但读取失败」；
+ * 若任意已提供的参考图读取失败，直接返回未完成错误，绝不跳过并前移后续图号。
+ */
+export async function preparePhotoShootQaAttachments(
+  params: {
+    candidateImageUrl: string;
+    faceLockImageUrl?: string;
+    styleReferenceImageUrl?: string;
+    productImageUrl?: string;
+  },
+  loadDataUriFn: (url: string, maxEdge: number) => Promise<string | null> = imageUrlToDataUri
+): Promise<
+  | {
+      ok: true;
+      attachments: PhotoShootQaAttachment[];
+      checkedReferenceKinds: PhotoShootQaReferenceKind[];
+    }
+  | {
+      ok: false;
+      errorCode: VisionQaErrorCode;
+      summary: string;
+      missingKinds: Array<'candidate' | PhotoShootQaReferenceKind>;
+    }
+> {
+  const candUrl = (params.candidateImageUrl || '').trim();
+  const candDataUri = candUrl ? await loadDataUriFn(candUrl, 1024) : null;
+  if (!candDataUri) {
+    return {
+      ok: false,
+      errorCode: 'qa_image_unreadable',
+      summary: '未能读取待检写真原图，质检未完成，可重试质检',
+      missingKinds: ['candidate'],
+    };
+  }
+
+  const attachments: PhotoShootQaAttachment[] = [
+    {
+      index: 1,
+      kind: 'candidate',
+      label: '待检场景写真成片',
+      dataUri: candDataUri,
+    },
+  ];
+  const checkedReferenceKinds: PhotoShootQaReferenceKind[] = [];
+  const missingRefs: PhotoShootQaReferenceKind[] = [];
+
+  const refSpecs: Array<{ kind: PhotoShootQaReferenceKind; url?: string }> = [
+    { kind: 'face_lock', url: params.faceLockImageUrl },
+    { kind: 'style_ref', url: params.styleReferenceImageUrl },
+    { kind: 'product', url: params.productImageUrl },
+  ];
+
+  for (const spec of refSpecs) {
+    const cleanUrl = (spec.url || '').trim();
+    if (!cleanUrl) continue; // 未提供
+    const uri = await loadDataUriFn(cleanUrl, 640);
+    if (!uri) {
+      missingRefs.push(spec.kind);
+      continue;
+    }
+    checkedReferenceKinds.push(spec.kind);
+    attachments.push({
+      index: attachments.length + 1,
+      kind: spec.kind,
+      label: QA_REF_ROLE_LABELS[spec.kind],
+      dataUri: uri,
+    });
+  }
+
+  if (missingRefs.length > 0) {
+    const names = missingRefs.map((k) => QA_REF_MISSING_NAMES[k]).join('、');
+    return {
+      ok: false,
+      errorCode: 'qa_reference_missing',
+      summary: `${names}读取失败，为防止参考图错位已中止核验，请确认原图存在后重试质检`,
+      missingKinds: missingRefs,
+    };
+  }
+
+  return { ok: true, attachments, checkedReferenceKinds };
+}
+
+export function sanitizeQaErrorInfo(err: unknown): {
+  errorCode: VisionQaErrorCode;
+  summary: string;
+} {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const name = err instanceof Error ? err.name : '';
+  if (
+    name === 'AbortError' ||
+    /timeout|timed\s*out|aborted|ETIMEDOUT|QA_TIMEOUT/i.test(msg)
+  ) {
+    return {
+      errorCode: 'qa_timeout',
+      summary: '视觉质检响应超时，原图已保留，可稍后点击重新质检',
+    };
+  }
+  if (/401|402|403|429|500|502|503|504|ECONNREFUSED|ENOTFOUND|fetch\s+failed|network/i.test(msg)) {
+    return {
+      errorCode: 'qa_provider_unavailable',
+      summary: '视觉质检服务暂时不可用，原图已保留，可稍后点击重新质检',
+    };
+  }
+  return {
+    errorCode: 'qa_unknown',
+    summary: '视觉质检未能完成，原图已保留，可点击重新质检',
+  };
+}
+
 export function buildPhotoShootQaContext(params: {
   sceneName: string;
   aspectRatio: AspectRatio;
-  hasFaceRef: boolean;
+  hasFaceRef?: boolean;
   hasStyleRef?: boolean;
-  hasProductRef: boolean;
+  hasProductRef?: boolean;
+  attachments?: PhotoShootQaAttachment[];
+  shotPlan?: PhotoShootShotPlan;
+  shotBrief?: {
+    shotTitle?: string;
+    shotType?: string;
+    sceneDetail?: string;
+    poseAndMood?: string;
+  };
+  priorFixContext?: PhotoShootQaPriorFixContext;
   visualStyle?: PersonaVisualStyle;
   realismSkillId?: string;
   overlayDir?: string;
@@ -1092,10 +1621,95 @@ export function buildPhotoShootQaContext(params: {
     : null;
   const skillQaRubrics = realismSkill ? collectPhotoRealismQaRubrics(realismSkill) : [];
 
+  const resolvedAttachments: PhotoShootQaAttachment[] =
+    params.attachments && params.attachments.length > 0
+      ? params.attachments
+      : (() => {
+          const list: PhotoShootQaAttachment[] = [
+            { index: 1, kind: 'candidate', label: '待检场景写真成片' },
+          ];
+          if (params.hasFaceRef) {
+            list.push({
+              index: list.length + 1,
+              kind: 'face_lock',
+              label: QA_REF_ROLE_LABELS.face_lock,
+            });
+          }
+          if (params.hasStyleRef) {
+            list.push({
+              index: list.length + 1,
+              kind: 'style_ref',
+              label: QA_REF_ROLE_LABELS.style_ref,
+            });
+          }
+          if (params.hasProductRef) {
+            list.push({
+              index: list.length + 1,
+              kind: 'product',
+              label: QA_REF_ROLE_LABELS.product,
+            });
+          }
+          return list;
+        })();
+
+  const hasFaceAttached = resolvedAttachments.some((a) => a.kind === 'face_lock');
+  const hasProductAttached = resolvedAttachments.some((a) => a.kind === 'product');
+
+  const attachmentDesc = resolvedAttachments
+    .map((a) => `第 ${a.index} 张（<Picture ${a.index}>）：${a.label}`)
+    .join('；');
+
   const parts: string[] = [
     `待检图片信息：场景「${params.sceneName}」，目标画幅 ${params.aspectRatio}。`,
-    `附图说明：第 1 张为待检场景写真成片${params.hasFaceRef ? '；随后附有【锁脸母版】供核验五官身份一致' : ''}${params.hasStyleRef ? '；附有【实拍氛围参考图】供核验光影同源融合度与防过度雷同' : ''}${params.hasProductRef ? '；并附有【同框商品原图】供核验商品融合度' : ''}。`,
+    `附图编号清单（严格按顺序对应）：${attachmentDesc}。${
+      !hasFaceAttached ? '注意：本次未附锁脸母版，identity 维度必须标为 not_verifiable，禁止声称已验证身份一致。' : ''
+    }${!hasProductAttached ? '本次未附同框商品原图，product 维度标为 not_applicable。' : ''}`,
   ];
+
+  const intentLines: string[] = [];
+  if (params.shotBrief) {
+    if (params.shotBrief.shotType) intentLines.push(`景别/机位：${params.shotBrief.shotType}`);
+    if (params.shotBrief.sceneDetail) intentLines.push(`场景细节：${params.shotBrief.sceneDetail}`);
+    if (params.shotBrief.poseAndMood) intentLines.push(`动作神态：${params.shotBrief.poseAndMood}`);
+  }
+  if (params.shotPlan) {
+    if (params.shotPlan.framing) intentLines.push(`计划景别：${params.shotPlan.framing}`);
+    if (params.shotPlan.cameraPosition) intentLines.push(`机位位置：${params.shotPlan.cameraPosition}`);
+    if (params.shotPlan.gazeTarget) intentLines.push(`预期视线落点：${params.shotPlan.gazeTarget}`);
+    if (params.shotPlan.contact) intentLines.push(`预期接触与受力：${params.shotPlan.contact}`);
+    if (params.shotPlan.lightEvidence && params.shotPlan.lightEvidence.length > 0) {
+      intentLines.push(`预期光影证据：${params.shotPlan.lightEvidence.join('；')}`);
+    }
+    if (params.shotPlan.focus) intentLines.push(`预期焦点范围：${params.shotPlan.focus}`);
+    if (params.shotPlan.subjectCount !== undefined) {
+      intentLines.push(`预期人物数量：${params.shotPlan.subjectCount} 人`);
+    }
+    if (params.shotPlan.allowTextOnProduct !== undefined) {
+      intentLines.push(
+        `商品包装文字要求：${params.shotPlan.allowTextOnProduct ? '需保留商品自身清晰标识文字' : '不要求额外可读文字'}`
+      );
+    }
+  }
+  if (intentLines.length > 0) {
+    parts.push(`=== 本镜拍摄计划可见事实（逐项对照画面检查） ===\n- ${intentLines.join('\n- ')}`);
+  }
+
+  if (params.priorFixContext && params.priorFixContext.originalIssues.length > 0) {
+    const scopeLabel =
+      params.priorFixContext.editScope === 'masked_inpaint'
+        ? '遮罩局部编辑 (masked_inpaint)'
+        : '提示词约束下的整图编辑 (whole_image_constrained)';
+    const issueLines = params.priorFixContext.originalIssues
+      .map(
+        (iss, i) =>
+          `${i + 1}. [${iss.category}${iss.region ? `/${iss.region}` : ''}] ${iss.evidence || iss.description}`
+      )
+      .join('\n');
+    parts.push(
+      `=== 重修复审上下文 ===\n本次待检图为重修后成片，编辑类型：${scopeLabel}。\n原问题清单：\n${issueLines}\n请重点复查上述原问题是否已解决，并检查是否新引入换脸漂移、商品变形或构图偏移。`
+    );
+  }
+
   for (const ov of qaOverlays) {
     parts.push(`=== ${ov.name} (${ov.id}) ===\n${ov.content}`);
   }
@@ -1119,85 +1733,7 @@ export function buildPhotoShootQaContext(params: {
   };
 }
 
-const VisionQaIssueSchema = z.object({
-  category: z.string().trim().min(1).default('画面质感'),
-  severity: z.enum(['high', 'medium', 'low']).default('medium'),
-  description: z.string().trim().min(1),
-  fixHint: z.string().trim().default(''),
-});
-
-const VisionQaModelOutputSchema = z.object({
-  status: z.enum(['pass', 'warning']),
-  summary: z.string().trim().optional(),
-  issues: z.array(VisionQaIssueSchema).default([]),
-  suggestedFixPrompt: z.string().trim().optional(),
-});
-
-/**
- * 纯函数解析场景写真视觉 QA 模型输出（P0 误报修复）：
- * - 仅当模型明确返回 status='pass' 且 issues 为空时才返回 pass；
- * - 若存在有效问题则优先判定为 warning；
- * - 损坏 JSON、空对象、缺少状态字段、或 status='warning' 却无具体问题描述，一律返回 error（绝不误判 pass）。
- */
-export function parsePhotoShootVisionQaOutput(
-  raw: string,
-  checkedAt: string,
-  rubricSource: string
-): VisionQaReview {
-  const parsed = tryParseJsonFromLlm<unknown>(raw);
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return {
-      status: 'error',
-      summary: '视觉质检返回格式无法解析，已标记为质检未完成（请人工复核或重试质检）',
-      issues: [],
-      checkedAt,
-      rubricSource,
-    };
-  }
-
-  const validated = VisionQaModelOutputSchema.safeParse(parsed);
-  if (!validated.success) {
-    return {
-      status: 'error',
-      summary: '视觉质检返回缺少必要字段，已标记为质检未完成（请人工复核或重试质检）',
-      issues: [],
-      checkedAt,
-      rubricSource,
-    };
-  }
-
-  const data = validated.data;
-  const issues = data.issues.slice(0, 6);
-
-  if (data.status === 'warning' && issues.length === 0) {
-    return {
-      status: 'error',
-      summary: '视觉质检标出告警但未给出具体缺陷说明，已标记为质检未完成',
-      issues: [],
-      checkedAt,
-      rubricSource,
-    };
-  }
-
-  if (issues.length > 0) {
-    return {
-      status: 'warning',
-      summary: data.summary || '发现可优化的细节，建议复核或局部重修',
-      issues,
-      suggestedFixPrompt: data.suggestedFixPrompt || undefined,
-      checkedAt,
-      rubricSource,
-    };
-  }
-
-  return {
-    status: 'pass',
-    summary: data.summary || '场景写真质检通过',
-    issues: [],
-    checkedAt,
-    rubricSource,
-  };
-}
+const DEFAULT_QA_TIMEOUT_MS = 45_000;
 
 /**
  * 场景写真异步视觉质检（先展示原图，发现问题挂黄牌+一键重修建议，绝不静默重画）。
@@ -1210,22 +1746,37 @@ export async function runPhotoShootVisionQa(params: {
   productImageUrl?: string;
   sceneName: string;
   aspectRatio: AspectRatio;
+  shotPlan?: PhotoShootShotPlan;
+  shotBrief?: {
+    shotTitle?: string;
+    shotType?: string;
+    sceneDetail?: string;
+    poseAndMood?: string;
+  };
+  priorFixContext?: PhotoShootQaPriorFixContext;
   visualStyle?: PersonaVisualStyle;
   realismSkillId?: string;
   settings: ProviderSettings;
+  timeoutMs?: number;
+  loadDataUriFn?: (url: string, maxEdge: number) => Promise<string | null>;
+  createClientFn?: typeof createOpenAiSdkClient;
 }): Promise<VisionQaReview> {
   const checkedAt = new Date().toISOString();
+  const baseRubricSource = 'ip-photo-qa';
 
   let clientPack;
   try {
-    clientPack = createOpenAiSdkClient(params.settings);
+    const clientFactory = params.createClientFn || createOpenAiSdkClient;
+    clientPack = clientFactory(params.settings);
   } catch {
     return {
       status: 'error',
       summary: '未配置多模态质检通道，质检未完成',
       issues: [],
+      errorCode: 'qa_provider_unavailable',
+      retryable: true,
       checkedAt,
-      rubricSource: 'ip-photo-qa',
+      rubricSource: baseRubricSource,
     };
   }
 
@@ -1234,70 +1785,43 @@ export async function runPhotoShootVisionQa(params: {
       status: 'error',
       summary: '当前文本通道不支持视觉审图，质检未完成',
       issues: [],
+      errorCode: 'qa_channel_unsupported',
+      retryable: false,
       checkedAt,
-      rubricSource: 'ip-photo-qa',
+      rubricSource: baseRubricSource,
     };
   }
 
-  const candDataUri = await imageUrlToDataUri(params.candidateImageUrl, 1024);
-  if (!candDataUri) {
+  // 先构造并加载全部有序附件，再据实生成审图说明（防止缺锁脸图时后续图顶替编号）
+  const prepared = await preparePhotoShootQaAttachments(
+    {
+      candidateImageUrl: params.candidateImageUrl,
+      faceLockImageUrl: params.faceLockImageUrl,
+      styleReferenceImageUrl: params.styleReferenceImageUrl,
+      productImageUrl: params.productImageUrl,
+    },
+    params.loadDataUriFn || imageUrlToDataUri
+  );
+
+  if (!prepared.ok) {
     return {
       status: 'error',
-      summary: '未能读取待检写真图片，质检未完成',
+      summary: prepared.summary,
       issues: [],
+      errorCode: prepared.errorCode,
+      retryable: true,
       checkedAt,
-      rubricSource: 'ip-photo-qa',
+      rubricSource: baseRubricSource,
     };
-  }
-
-  // 先按固定顺序读取已提供的参考图，任一已提供参考图读取失败时严禁跳过并错位编号
-  const orderedRefs: Array<{ kind: 'face' | 'style' | 'product'; dataUri: string }> = [];
-  if (params.faceLockImageUrl) {
-    const faceUri = await imageUrlToDataUri(params.faceLockImageUrl, 640);
-    if (!faceUri) {
-      return {
-        status: 'error',
-        summary: '已提供的锁脸母版读取失败，无法核验人物身份一致，质检未完成',
-        issues: [],
-        checkedAt,
-        rubricSource: 'ip-photo-qa',
-      };
-    }
-    orderedRefs.push({ kind: 'face', dataUri: faceUri });
-  }
-  if (params.styleReferenceImageUrl) {
-    const styleUri = await imageUrlToDataUri(params.styleReferenceImageUrl, 640);
-    if (!styleUri) {
-      return {
-        status: 'error',
-        summary: '已提供的实拍氛围参考图读取失败，质检未完成',
-        issues: [],
-        checkedAt,
-        rubricSource: 'ip-photo-qa',
-      };
-    }
-    orderedRefs.push({ kind: 'style', dataUri: styleUri });
-  }
-  if (params.productImageUrl) {
-    const prodUri = await imageUrlToDataUri(params.productImageUrl, 640);
-    if (!prodUri) {
-      return {
-        status: 'error',
-        summary: '已提供的同框商品参考图读取失败，质检未完成',
-        issues: [],
-        checkedAt,
-        rubricSource: 'ip-photo-qa',
-      };
-    }
-    orderedRefs.push({ kind: 'product', dataUri: prodUri });
   }
 
   const { promptText, rubricSource } = buildPhotoShootQaContext({
     sceneName: params.sceneName,
     aspectRatio: params.aspectRatio,
-    hasFaceRef: orderedRefs.some((r) => r.kind === 'face'),
-    hasStyleRef: orderedRefs.some((r) => r.kind === 'style'),
-    hasProductRef: orderedRefs.some((r) => r.kind === 'product'),
+    attachments: prepared.attachments,
+    shotPlan: params.shotPlan,
+    shotBrief: params.shotBrief,
+    priorFixContext: params.priorFixContext,
     visualStyle: params.visualStyle,
     realismSkillId: params.realismSkillId,
   });
@@ -1305,27 +1829,48 @@ export async function runPhotoShootVisionQa(params: {
   const contentParts: Array<
     | { type: 'text'; text: string }
     | { type: 'image_url'; image_url: { url: string } }
-  > = [
-    { type: 'text', text: promptText },
-    { type: 'image_url', image_url: { url: candDataUri } },
-    ...orderedRefs.map((r) => ({ type: 'image_url' as const, image_url: { url: r.dataUri } })),
-  ];
+  > = [{ type: 'text', text: promptText }];
+
+  for (const att of prepared.attachments) {
+    if (att.dataUri) {
+      contentParts.push({ type: 'image_url', image_url: { url: att.dataUri } });
+    }
+  }
+
+  const ctrl = new AbortController();
+  const timeoutMs = params.timeoutMs ?? DEFAULT_QA_TIMEOUT_MS;
+  const timer = setTimeout(() => ctrl.abort(new Error('QA_TIMEOUT')), timeoutMs);
 
   try {
-    const completion = await clientPack.client.chat.completions.create({
-      model: clientPack.channel.modelName,
-      messages: [{ role: 'user', content: contentParts }],
-      max_tokens: 900,
-    });
+    const completion = await clientPack.client.chat.completions.create(
+      {
+        model: clientPack.channel.modelName,
+        messages: [{ role: 'user', content: contentParts }],
+        max_tokens: 1400,
+      },
+      { signal: ctrl.signal }
+    );
     const raw = completion.choices[0]?.message?.content || '';
-    return parsePhotoShootVisionQaOutput(raw, checkedAt, rubricSource);
+    return parsePhotoShootVisionQaOutput(raw, {
+      checkedAt,
+      rubricSource,
+      hasFaceRef: prepared.checkedReferenceKinds.includes('face_lock'),
+      hasProductRef: prepared.checkedReferenceKinds.includes('product'),
+      checkedReferenceKinds: prepared.checkedReferenceKinds,
+    });
   } catch (err) {
+    const safeErr = sanitizeQaErrorInfo(err);
     return {
       status: 'error',
-      summary: `异步视觉质检暂不可用：${err instanceof Error ? err.message : '未知错误'}`,
+      summary: safeErr.summary,
       issues: [],
+      errorCode: safeErr.errorCode,
+      retryable: true,
+      checkedReferenceKinds: prepared.checkedReferenceKinds,
       checkedAt,
       rubricSource,
     };
+  } finally {
+    clearTimeout(timer);
   }
 }

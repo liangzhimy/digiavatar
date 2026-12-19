@@ -129,6 +129,47 @@ export interface PhotoSceneTemplateMetadata {
 
 export type PhotoDegradePreset = 'off' | 'phone' | 'portrait' | 'daylight' | 'event' | 'film';
 
+export type PhotoShootDirectorStrategy = 'legacy' | 'structured_plan';
+
+export type PhotoEditScope = 'whole_image_constrained' | 'masked_inpaint';
+
+export interface PhotoShootShotPlanReference {
+  tag: string;
+  kind: 'face_lock' | 'style_ref' | 'outfit_look' | 'product';
+  role?: string;
+}
+
+export interface PhotoShootShotPlan {
+  framing?: string;
+  cameraPosition?: string;
+  gazeTarget?: string;
+  contact?: string;
+  lightEvidence?: string[];
+  focus?: string;
+  subjectCount?: number;
+  allowTextOnProduct?: boolean;
+  references: PhotoShootShotPlanReference[];
+  referenceReconciled?: boolean;
+  referenceConflictNote?: string;
+}
+
+export interface ImageGenerationDiagnostics {
+  channelId: string;
+  model: string;
+  mode: 'edit' | 'generation';
+  requestedSize: string;
+  actualRequestSize: string;
+  sizeFallbackUsed: boolean;
+  requestedQuality?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'auto';
+  qualitySent: boolean;
+  requestedInputFidelity?: 'high' | 'low';
+  inputFidelitySent: boolean;
+  upstreamExecutionConfirmed: 'unknown';
+  retries: number;
+  failedChannelAttempts: number;
+  elapsedMs: number;
+}
+
 /** 去 AI 感摄影 Skill 脱敏公开目录（零路径/哈希/正文泄露） */
 export interface PhotoRealismSkillPublic {
   id: string;
@@ -144,6 +185,10 @@ export interface PhotoRealismSkillPublic {
   subfileCount?: number;
   degradePreset?: PhotoDegradePreset;
   degradeStrength?: number;
+  /** 场景写真工坊实际生效的后处理方式（由服务端统一计算，前端只展示） */
+  photoShootDegradePreset?: PhotoDegradePreset;
+  photoShootDegradeStrength?: number;
+  photoShootFinishMode?: 'original' | 'degrade';
 }
 
 export interface PhotoRealismSkillMetadata extends PhotoRealismSkillPublic {
@@ -275,6 +320,10 @@ export interface IpPhotoShootEntity {
   /** 所选去 AI 感摄影 Skill（默认自动启用 isDefault；传 'none' 表示关闭） */
   realismSkillId?: string;
   realismSkillName?: string;
+  /** 本组实际采用的导演策略（默认 legacy，灰度可切 structured_plan） */
+  directorStrategy?: PhotoShootDirectorStrategy;
+  /** 服务端下发的场景写真实际生效后处理方式 */
+  effectiveFinishMode?: 'original' | 'degrade' | 'colab_refiner';
   /** 可选：启用 Colab FLUX.1 Dev + Amateur LoRA 二次实拍精修档位 */
   colabRefinerStrength?: PhotoRealismRefinerStrength;
   /** 仅服务端保存的摄影导演提示词，严禁透传前端 */
@@ -395,18 +444,52 @@ export interface IpAssetHubResponse {
   items: IpAssetHubItem[];
 }
 
+export type VisionQaErrorCode =
+  | 'qa_invalid_output'
+  | 'qa_timeout'
+  | 'qa_provider_unavailable'
+  | 'qa_channel_unsupported'
+  | 'qa_image_unreadable'
+  | 'qa_reference_missing'
+  | 'qa_unknown';
+
+export type VisionQaDimensionKey =
+  | 'identity'
+  | 'lighting'
+  | 'anatomy_contact'
+  | 'intent'
+  | 'product';
+
+export type VisionQaDimensionStatus = 'pass' | 'issue' | 'not_verifiable' | 'not_applicable';
+
+export interface VisionQaDimensionReport {
+  dimension: VisionQaDimensionKey;
+  status: VisionQaDimensionStatus;
+  summary: string;
+}
+
 export interface VisionQaIssue {
   category: string;
   severity: 'high' | 'medium' | 'low';
   description: string;
   fixHint: string;
+  region?: string;
+  evidence?: string;
+  targetFix?: string;
 }
 
 export interface VisionQaReview {
   status: 'pending' | 'pass' | 'warning' | 'error';
   summary: string;
   issues: VisionQaIssue[];
+  dimensions?: VisionQaDimensionReport[];
   suggestedFixPrompt?: string;
+  errorCode?: VisionQaErrorCode;
+  retryable?: boolean;
+  /** 单候选图单调递增质检版本号，用于防止过期异步回调覆盖最新结果 */
+  runVersion?: number;
+  /** 本次审图实际加载并送入模型的参考图角色（仅服务端留存，用于重修标签重绑定） */
+  checkedReferenceKinds?: Array<'face_lock' | 'style_ref' | 'product'>;
   checkedAt: string;
   rubricSource: string;
 }
@@ -424,6 +507,14 @@ export interface CandidateImage {
   shotTitle?: string;
   shotType?: string;
   sceneDetail?: string;
+  /** 仅服务端保存的结构化拍摄计划，严禁直接透传前端 */
+  shotPlan?: PhotoShootShotPlan;
+  /** 仅服务端保存的生图请求诊断数据，严禁直接透传前端 */
+  generationDiagnostics?: ImageGenerationDiagnostics;
+  /** 若由质检重修生成，明确标示编辑范围（区分提示词约束整图编辑与遮罩局部重绘） */
+  editScope?: PhotoEditScope;
+  /** 若由质检重修生成，记录原图候选 ID 以便对照与复审 */
+  parentCandidateId?: string;
   qaReview?: VisionQaReview;
   realismRefiner?: PhotoRealismRefinerMeta;
   createdAt: string;
