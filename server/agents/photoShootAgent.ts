@@ -1149,7 +1149,7 @@ export async function runPhotoShootVisionQa(params: {
     clientPack = createOpenAiSdkClient(params.settings);
   } catch {
     return {
-      status: 'pass',
+      status: 'error',
       summary: '未配置多模态质检通道，已跳过自动审图',
       issues: [],
       checkedAt,
@@ -1159,7 +1159,7 @@ export async function runPhotoShootVisionQa(params: {
 
   if (clientPack.channel.isDeepseekOfficial) {
     return {
-      status: 'pass',
+      status: 'error',
       summary: '当前文本通道不支持视觉审图，已跳过自动质检',
       issues: [],
       checkedAt,

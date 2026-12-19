@@ -232,6 +232,9 @@ test('场景写真与图文工坊上下文构建：默认启用、切换 Skill�
   });
   assert.equal(defaultPhotoCtx.realismSkillId, 'photorealistic-prompt');
   assert.ok(defaultPhotoCtx.loadedOverlays.includes('realism:photorealistic-prompt'));
+  assert.match(defaultPhotoCtx.instructions, /远景不强调毛孔/);
+  assert.match(defaultPhotoCtx.instructions, /杯底接触桌面/);
+  assert.doesNotMatch(defaultPhotoCtx.instructions, /crisp true blacks/);
   assert.ok(defaultPhotoCtx.instructions.includes('Photorealistic Prompt'));
   assert.ok(defaultPhotoCtx.instructions.includes('read_realism_reference'));
   assert.ok(defaultPhotoCtx.instructions.includes('references/genres.md'));
@@ -271,6 +274,7 @@ test('场景写真与图文工坊上下文构建：默认启用、切换 Skill�
     realismSkillId: 'iphone-friend-snap',
     slots: [{ index: 1, kind: 'face_lock', label: '锁脸母版', imageUrl: '/media/face.png' }],
   });
+  assert.match(iphoneMultiCtx.instructions, /全身看重心与落脚点/);
   assert.equal(iphoneMultiCtx.realismSkillId, 'iphone-friend-snap');
   assert.ok(iphoneMultiCtx.loadedOverlays.includes('realism:iphone-friend-snap'));
   assert.ok(iphoneMultiCtx.instructions.includes('iPhone 朋友随手抓拍实拍规范'));

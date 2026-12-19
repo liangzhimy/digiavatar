@@ -421,6 +421,14 @@ interface PreparedShootContext {
   contentSignature: string;
 }
 
+// 默认写真保留模型原图，避免在暗部和细纹上重复加噪、进行有损 JPEG 编码。
+function photoFinish(skill: ReturnType<typeof resolvePhotoRealismSkill>) {
+  if (!skill || skill.id === 'photorealistic-prompt' || skill.degradePreset === 'off') {
+    return undefined;
+  }
+  return { preset: skill.degradePreset, strength: skill.degradeStrength };
+}
+
 async function prepareShootContext(
   input: CreatePhotoShootInput,
   customStorePath?: string
@@ -527,12 +535,7 @@ async function prepareShootContext(
     : 'off';
   // 开启 Colab FLUX 潜空间精修时跳过 Pass 1 物理噪点微降质，避免双重噪点叠加
   const realismDegrade =
-    isRealisticStyle &&
-    colabRefinerStrength === 'off' &&
-    resolvedRealism &&
-    resolvedRealism.degradePreset !== 'off'
-      ? { preset: resolvedRealism.degradePreset, strength: resolvedRealism.degradeStrength }
-      : undefined;
+    isRealisticStyle && colabRefinerStrength === 'off' ? photoFinish(resolvedRealism) : undefined;
 
   const sceneName =
     campaignTitle ||
@@ -717,6 +720,7 @@ async function executeShotsWithStreamingPersistence(params: {
   const tasks = plannedShots.map((shot, idx) => async () => {
     try {
       const generated: GeneratedImageResult = await genFn({
+        requireAllReferences: true,
         prompt: shot.imagePrompt,
         aspectRatio: prep.aspectRatio,
         referenceUrls,
@@ -854,6 +858,7 @@ async function executePlannedShotsStreamingPipeline(params: {
       orderedSummaries[idx] = single.directorSummary;
 
       const generated: GeneratedImageResult = await genFn({
+        requireAllReferences: true,
         prompt: single.imagePrompt,
         aspectRatio: prep.aspectRatio,
         referenceUrls,
@@ -1660,15 +1665,14 @@ export async function applyPhotoShootQaFix(
   const fixRealism = resolvePhotoRealismSkill(shoot.realismSkillId);
   const fixStyleOverlay = getVisualStyleOverlayById(shoot.visualStyle?.presetId);
   const fixIsRealistic = !fixStyleOverlay || fixStyleOverlay.category === 'realistic';
-  const fixDegrade =
-    fixIsRealistic && fixRealism && fixRealism.degradePreset !== 'off'
-      ? { preset: fixRealism.degradePreset, strength: fixRealism.degradeStrength }
-      : undefined;
+  const fixDegrade = fixIsRealistic ? photoFinish(fixRealism) : undefined;
 
   const result = await genFn({
+    requireAllReferences: true,
     prompt: fixNote,
     aspectRatio: shoot.aspectRatio,
     referenceUrls,
+    inputFidelity: fixIsRealistic ? 'high' : undefined,
     quality: fixIsRealistic ? 'high' : undefined,
     realismDegrade: fixDegrade,
     settings,

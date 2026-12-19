@@ -591,6 +591,7 @@ export async function generateImageWithProvider(params: {
   prompt: string;
   aspectRatio: AspectRatio;
   referenceUrls?: string[];
+  requireAllReferences?: boolean;
   cropRightFaceUrls?: Set<string>;
   inputFidelity?: 'high' | 'low';
   quality?: ImageGenerationQuality;
@@ -623,6 +624,10 @@ export async function generateImageWithProvider(params: {
     })
   );
   const preparedRefs = preparedRefsRaw.filter((x): x is PreparedRefImage => Boolean(x));
+  // 按编号绑定的锁脸、衣橱、商品图不能因缺图而顺次前移。
+  if (params.requireAllReferences && preparedRefs.length !== (params.referenceUrls?.length ?? 0)) {
+    throw new Error('写真参考图读取不完整或超过 6 张，请检查锁脸、穿搭、场景和商品参考图');
+  }
   const isEdit = preparedRefs.length > 0;
 
   const strategy: ImageRoutingStrategy =
