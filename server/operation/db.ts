@@ -493,6 +493,206 @@ const MIGRATIONS: OperationMigration[] = [
       );
     `,
   },
+  {
+    version: 6,
+    name: 'phase_cd_distribution_intervention_analytics_multi_persona',
+    upSql: `
+      CREATE TABLE IF NOT EXISTS operation_platform_capabilities (
+        platform_id TEXT PRIMARY KEY,
+        display_name TEXT NOT NULL,
+        allowed_actions_json TEXT NOT NULL,
+        authorization_scope TEXT NOT NULL,
+        evidence_url TEXT NOT NULL DEFAULT '',
+        reviewed_at TEXT NOT NULL,
+        owner_name TEXT NOT NULL DEFAULT 'system',
+        status TEXT NOT NULL DEFAULT 'active',
+        updated_at TEXT NOT NULL
+      );
+
+      INSERT OR IGNORE INTO operation_platform_capabilities (
+        platform_id, display_name, allowed_actions_json, authorization_scope,
+        evidence_url, reviewed_at, owner_name, status, updated_at
+      ) VALUES
+        (
+          'xiaohongshu',
+          '小红书',
+          '["assist_create","review","export","remind","manual_log"]',
+          '仅辅助创作、审核、导出、提醒与人工发布登记（严格禁止自动代发与自动互动）',
+          'https://www.thepaper.cn/newsDetail_forward_32741496',
+          '2026-12-20T00:00:00.000Z',
+          'compliance',
+          'active',
+          '2026-12-20T00:00:00.000Z'
+        ),
+        (
+          'self_hosted_site',
+          '自有站点 / Webhook 测试渠道',
+          '["assist_create","review","export","remind","manual_log","auto_publish"]',
+          '仅限用户显式授权且持有最小权限凭据的自有站点',
+          '',
+          '2026-12-20T00:00:00.000Z',
+          'platform',
+          'active',
+          '2026-12-20T00:00:00.000Z'
+        );
+
+      CREATE TABLE IF NOT EXISTS operation_work_variants (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        work_id TEXT NOT NULL REFERENCES operation_works(id),
+        platform_id TEXT NOT NULL,
+        aspect_ratio TEXT NOT NULL DEFAULT '3:4',
+        layout_mode TEXT NOT NULL DEFAULT 'life_album',
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        hashtags_json TEXT NOT NULL DEFAULT '[]',
+        disclosure_text TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(work_id, platform_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS operation_publish_records (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        work_id TEXT NOT NULL REFERENCES operation_works(id),
+        platform_id TEXT NOT NULL,
+        variant_revision INTEGER NOT NULL DEFAULT 1,
+        scheduled_at TEXT,
+        reminder_note TEXT,
+        actual_url TEXT,
+        published_at TEXT,
+        status TEXT NOT NULL DEFAULT 'scheduled',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS operation_delivery_channels (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        platform_id TEXT NOT NULL,
+        endpoint_url TEXT NOT NULL,
+        token_hash TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        revoked_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS operation_delivery_receipts (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        channel_id TEXT NOT NULL,
+        work_id TEXT NOT NULL,
+        work_revision INTEGER NOT NULL,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        remote_receipt_id TEXT,
+        status TEXT NOT NULL,
+        error_message TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS operation_interventions (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        instruction_text TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        requires_confirmation INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'preview',
+        effective_from TEXT,
+        effective_until TEXT,
+        preview_diff_json TEXT NOT NULL,
+        rollback_snapshot_json TEXT NOT NULL DEFAULT '{}',
+        applied_at TEXT,
+        undone_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS operation_metrics_snapshots (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        platform_id TEXT NOT NULL,
+        work_id TEXT NOT NULL,
+        observed_at TEXT NOT NULL,
+        impressions INTEGER,
+        reads INTEGER,
+        saves INTEGER,
+        comments INTEGER,
+        shares INTEGER,
+        new_followers INTEGER,
+        completion_rate REAL,
+        production_cost REAL,
+        data_source TEXT NOT NULL DEFAULT 'manual_import',
+        created_at TEXT NOT NULL,
+        UNIQUE(owner_user_id, persona_id, platform_id, work_id, observed_at)
+      );
+
+      CREATE TABLE IF NOT EXISTS operation_comments (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        platform_id TEXT NOT NULL,
+        work_id TEXT NOT NULL,
+        sanitized_text TEXT NOT NULL,
+        topic_cluster TEXT NOT NULL,
+        sentiment TEXT NOT NULL DEFAULT 'neutral',
+        has_prompt_injection INTEGER NOT NULL DEFAULT 0,
+        reply_draft TEXT NOT NULL DEFAULT '',
+        deleted_at TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS operation_strategy_experiments (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        platform_id TEXT NOT NULL,
+        pillar TEXT NOT NULL,
+        variable_name TEXT NOT NULL,
+        control_value TEXT NOT NULL,
+        treatment_value TEXT NOT NULL,
+        hypothesis TEXT NOT NULL,
+        primary_metric TEXT NOT NULL,
+        cost_cap INTEGER NOT NULL DEFAULT 50,
+        control_samples INTEGER NOT NULL DEFAULT 0,
+        treatment_samples INTEGER NOT NULL DEFAULT 0,
+        control_score REAL,
+        treatment_score REAL,
+        status TEXT NOT NULL DEFAULT 'draft',
+        rollback_snapshot_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS operation_account_limits (
+        owner_user_id TEXT PRIMARY KEY,
+        global_monthly_cap INTEGER NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS operation_persona_collaborations (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_a_id TEXT NOT NULL,
+        persona_b_id TEXT NOT NULL,
+        shared_fields_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'approved',
+        revoked_by TEXT,
+        revoked_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `,
+  },
 ];
 
 export class OperationDatabase {

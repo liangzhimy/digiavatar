@@ -87,6 +87,30 @@ import {
   revokeSeriesEpisode,
   updateWardrobeItemStatus,
 } from './worldAndVideoService.js';
+import {
+  applyConversationalIntervention,
+  assertPlatformActionAllowed,
+  listPlatformCapabilities,
+  listWorkPlatformVariants,
+  previewConversationalIntervention,
+  recordManualPublishLog,
+  registerAuthorizedDeliveryChannel,
+  revokeDeliveryChannel,
+  undoConversationalIntervention,
+  upsertWorkPlatformVariant,
+} from './distributionService.js';
+import {
+  createPersonaCollaboration,
+  createStrategyExperiment,
+  deleteCommentSource,
+  getAnalyticsDashboard,
+  getCommentInsightsSummary,
+  importAndClusterComments,
+  importMetricsSnapshots,
+  revokePersonaCollaboration,
+  setAccountGlobalMonthlyCap,
+  transitionStrategyExperiment,
+} from './analyticsAndScaleService.js';
 import type { OperationMemoryFactClass, OperationMemoryKind } from './types.js';
 
 export interface RegisterOperationRoutesDeps {
@@ -1170,6 +1194,241 @@ export function registerOperationRoutes(
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : '批准短视频草稿失败' });
     }
+  });
+
+  // ==================== C 阶段：平台能力、多平台版本、授权交付与对话式干预 ====================
+
+  app.get('/api/operations/platform-capabilities', (_req, res) => {
+    res.json({ capabilities: listPlatformCapabilities(db) });
+  });
+
+  app.post('/api/personas/:id/operations/works/:workId/variants', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    try {
+      const variant = upsertWorkPlatformVariant(
+        db,
+        { ownerUserId: user.id, personaId: persona.id, workId: req.params.workId, ...(req.body || {}) },
+        clock
+      );
+      res.status(201).json({ variant });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '保存多平台版本失败' });
+    }
+  });
+
+  app.get('/api/personas/:id/operations/works/:workId/variants', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    res.json({
+      variants: listWorkPlatformVariants(db, user.id, persona.id, req.params.workId),
+    });
+  });
+
+  app.post('/api/personas/:id/operations/publish-logs', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    try {
+      const record = recordManualPublishLog(
+        db,
+        { ownerUserId: user.id, personaId: persona.id, ...(req.body || {}) },
+        clock
+      );
+      res.status(201).json({ record });
+    } catch (err) {
+      res.status(403).json({ error: err instanceof Error ? err.message : '记录发布状态失败' });
+    }
+  });
+
+  app.post('/api/personas/:id/operations/delivery-channels', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    try {
+      const perm = assertPlatformActionAllowed(db, String(req.body?.platformId || ''), 'auto_publish');
+      if (!perm.allowed) {
+        res.status(403).json({ code: perm.code, error: perm.error });
+        return;
+      }
+      const channel = registerAuthorizedDeliveryChannel(
+        db,
+        { ownerUserId: user.id, personaId: persona.id, ...(req.body || {}) },
+        clock
+      );
+      res.status(201).json({ channel });
+    } catch (err) {
+      res.status(403).json({ error: err instanceof Error ? err.message : '注册授权交付渠道失败' });
+    }
+  });
+
+  app.post('/api/personas/:id/operations/delivery-channels/:channelId/revoke', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    const ok = revokeDeliveryChannel(db, user.id, persona.id, req.params.channelId, clock);
+    res.json({ ok });
+  });
+
+  app.post('/api/personas/:id/operations/interventions/preview', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    try {
+      const profile = getOperationProfile(db, user.id, persona.id);
+      const intervention = previewConversationalIntervention(
+        db,
+        {
+          ownerUserId: user.id,
+          personaId: persona.id,
+          instructionText: String(req.body?.instructionText || ''),
+          timezone: profile?.timezone || 'Asia/Shanghai',
+        },
+        clock
+      );
+      res.status(201).json({ intervention });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '解析对话干预失败' });
+    }
+  });
+
+  app.post('/api/personas/:id/operations/interventions/:intId/apply', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    try {
+      const intervention = applyConversationalIntervention(
+        db,
+        {
+          ownerUserId: user.id,
+          personaId: persona.id,
+          interventionId: req.params.intId,
+          confirmed: Boolean(req.body?.confirmed),
+        },
+        clock
+      );
+      res.json({ intervention });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '应用干预失败' });
+    }
+  });
+
+  app.post('/api/personas/:id/operations/interventions/:intId/undo', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    try {
+      const intervention = undoConversationalIntervention(db, user.id, persona.id, req.params.intId, clock);
+      res.json({ intervention });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '撤销干预失败' });
+    }
+  });
+
+  // ==================== D 阶段：运营数据、评论洞察、策略实验与多角色工作台 ====================
+
+  app.post('/api/personas/:id/operations/analytics/import', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+    const result = importMetricsSnapshots(db, user.id, persona.id, rows, clock);
+    res.json({ ...result, dashboard: getAnalyticsDashboard(db, user.id, persona.id) });
+  });
+
+  app.get('/api/personas/:id/operations/analytics', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    res.json({ dashboard: getAnalyticsDashboard(db, user.id, persona.id) });
+  });
+
+  app.post('/api/personas/:id/operations/comments/import', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    const comments = Array.isArray(req.body?.comments) ? req.body.comments : [];
+    const out = importAndClusterComments(db, user.id, persona.id, comments, clock);
+    res.json({ ...out, insights: getCommentInsightsSummary(db, user.id, persona.id) });
+  });
+
+  app.get('/api/personas/:id/operations/comments/insights', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    res.json({ insights: getCommentInsightsSummary(db, user.id, persona.id) });
+  });
+
+  app.delete('/api/personas/:id/operations/comments/:commentId', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    const ok = deleteCommentSource(db, user.id, persona.id, req.params.commentId, clock);
+    res.json({ ok, insights: getCommentInsightsSummary(db, user.id, persona.id) });
+  });
+
+  app.post('/api/personas/:id/operations/experiments', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    try {
+      const experiment = createStrategyExperiment(
+        db,
+        { ownerUserId: user.id, personaId: persona.id, ...(req.body || {}) },
+        clock
+      );
+      res.status(201).json({ experiment });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '创建策略实验失败' });
+    }
+  });
+
+  app.post('/api/personas/:id/operations/experiments/:expId/action', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const persona = findPersonaOr404(req.params.id, res);
+    if (!persona) return;
+    try {
+      const action = req.body?.action === 'rollback' ? 'rollback' : 'accept';
+      const experiment = transitionStrategyExperiment(db, user.id, persona.id, req.params.expId, action, clock);
+      res.json({ experiment });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '更新实验状态失败' });
+    }
+  });
+
+  app.post('/api/operations/account-limits', (req, res) => {
+    const user = deps.getRequestUser(req);
+    setAccountGlobalMonthlyCap(db, user.id, Number(req.body?.globalMonthlyCap || 300), clock);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/operations/collaborations', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const col = createPersonaCollaboration(
+      db,
+      {
+        ownerUserId: user.id,
+        personaAId: String(req.body?.personaAId || ''),
+        personaBId: String(req.body?.personaBId || ''),
+        sharedFields: Array.isArray(req.body?.sharedFields) ? req.body.sharedFields : ['public_name', 'public_event_title'],
+      },
+      clock
+    );
+    res.status(201).json({ collaboration: col });
+  });
+
+  app.post('/api/operations/collaborations/:colId/revoke', (req, res) => {
+    const user = deps.getRequestUser(req);
+    const ok = revokePersonaCollaboration(
+      db,
+      user.id,
+      req.params.colId,
+      String(req.body?.revokedByPersonaId || 'user'),
+      clock
+    );
+    res.json({ ok });
   });
 
   return { runner };
