@@ -129,6 +129,9 @@ import {
 } from './video/avatarStageService.js';
 import { registerAvatarStageLiveRoutes } from './video/stageLiveHub.js';
 import { registerAvatarStageProductionRoutes } from './video/stageBatchQueue.js';
+import { registerOperationRoutes } from './operation/routes.js';
+import { getOperationDb } from './operation/db.js';
+import { recoverOperationsAfterRestart } from './operation/scheduler.js';
 import { buildDeterministicUgcMeta } from './billing/ugcAttribution.js';
 import type {
   AspectRatio,
@@ -2818,6 +2821,12 @@ app.get('/api/yolioku/image', async (req, res) => {
   }
 });
 
+// 挂载数字人 AI 自主运营路由（旧用户默认关闭，测试环境不自动启动后台轮询）
+const { runner: operationRunner } = registerOperationRoutes(app, {
+  getRequestUser,
+  billing: billingService,
+});
+
 // 生产环境托管构建后的前端静态资源
 const distDir = path.join(PROJECT_ROOT, 'dist');
 if (fs.existsSync(distDir)) {
@@ -2847,6 +2856,19 @@ if (process.env.AVATOR_DISABLE_LISTEN !== '1') {
     }
   } catch (err) {
     console.warn('[Musea] Failed to recover orphan avatar stage jobs on startup:', err);
+  }
+  try {
+    const opRecovery = recoverOperationsAfterRestart(getOperationDb());
+    if (opRecovery.reclaimedLeaseJobs > 0 || opRecovery.catchupSummaryJobsCreated > 0) {
+      console.log(
+        `[Musea] Recovered autonomous operation jobs: reclaimed=${opRecovery.reclaimedLeaseJobs}, catchupSummaries=${opRecovery.catchupSummaryJobsCreated}`
+      );
+    }
+    if (process.env.AVATOR_OPERATION_RUNNER !== '0') {
+      operationRunner.start();
+    }
+  } catch (err) {
+    console.warn('[Musea] Failed to start autonomous operation runner:', err);
   }
   app.listen(PORT, () => {
     console.log(`[Musea] Studio server ready at http://127.0.0.1:${PORT}`);

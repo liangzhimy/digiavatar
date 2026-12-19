@@ -328,6 +328,64 @@ const MIGRATIONS: OperationMigration[] = [
         ON operation_curation_records (owner_user_id, persona_id, plan_id, created_at);
     `,
   },
+  {
+    version: 4,
+    name: 'stage3_works_revisions_and_reviews',
+    upSql: `
+      CREATE TABLE IF NOT EXISTS operation_works (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        run_id TEXT,
+        plan_id TEXT NOT NULL,
+        event_id TEXT,
+        shoot_id TEXT NOT NULL,
+        post_id TEXT NOT NULL,
+        local_date TEXT NOT NULL,
+        platform_id TEXT NOT NULL DEFAULT 'xiaohongshu',
+        status TEXT NOT NULL DEFAULT 'pending_review',
+        latest_revision INTEGER NOT NULL DEFAULT 1,
+        approved_revision INTEGER,
+        approved_content_hash TEXT,
+        exported_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_op_works_scope
+        ON operation_works (owner_user_id, persona_id, status, local_date);
+
+      CREATE TABLE IF NOT EXISTS operation_work_revisions (
+        id TEXT PRIMARY KEY,
+        work_id TEXT NOT NULL REFERENCES operation_works(id),
+        revision INTEGER NOT NULL,
+        content_hash TEXT NOT NULL,
+        ordered_candidate_ids_json TEXT NOT NULL,
+        snapshot_json TEXT NOT NULL,
+        issues_json TEXT NOT NULL DEFAULT '[]',
+        change_note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        UNIQUE(work_id, revision)
+      );
+
+      CREATE TABLE IF NOT EXISTS operation_review_logs (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        work_id TEXT NOT NULL REFERENCES operation_works(id),
+        work_revision INTEGER NOT NULL,
+        actor TEXT NOT NULL,
+        decision TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        target_shot_id TEXT,
+        issues_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_op_review_logs_work
+        ON operation_review_logs (work_id, created_at);
+    `,
+  },
 ];
 
 export class OperationDatabase {

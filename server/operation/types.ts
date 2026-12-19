@@ -488,3 +488,116 @@ export interface OperationCurationRecord {
   rationaleSummary: string;
   createdAt: string;
 }
+
+// ==================== Stage 3: Works, Revisions, Reviews, Export & Report ====================
+
+export type OperationWorkStatus =
+  | 'draft'
+  | 'qa_checking'
+  | 'pending_review'
+  | 'approved'
+  | 'exported'
+  | 'discarded';
+
+export type ReviewIssueLevel = 'must_fix' | 'needs_confirm' | 'suggestion';
+
+export interface WorkReviewIssue {
+  level: ReviewIssueLevel;
+  category: 'disclosure' | 'authorization' | 'factual_grounding' | 'compliance' | 'quality';
+  location: string;
+  message: string;
+  fixAction: string;
+}
+
+export interface WorkRevisionSlideSnapshot {
+  index: number;
+  candidateId: string;
+  shotId?: string;
+  methodId?: PhotographyMethodId;
+  imageUrl: string;
+  caption: string;
+  overlayTemplate: string;
+}
+
+export interface WorkRevisionSnapshot {
+  title: string;
+  titleOptions: string[];
+  body: string;
+  hashtags: string[];
+  spokenScript: string;
+  disclosureText: string;
+  layoutMode: ContentLayoutMode;
+  authorizationOk: boolean;
+  authorizationNote?: string;
+  slides: WorkRevisionSlideSnapshot[];
+  factSources: Array<{ type: string; id: string; summary: string }>;
+  selectionRationale: string;
+}
+
+export interface OperationWorkRevisionRecord {
+  id: string;
+  workId: string;
+  revision: number;
+  contentHash: string;
+  orderedCandidateIds: string[];
+  snapshot: WorkRevisionSnapshot;
+  issues: WorkReviewIssue[];
+  changeNote: string;
+  createdAt: string;
+}
+
+export interface OperationReviewLogRecord {
+  id: string;
+  ownerUserId: string;
+  personaId: string;
+  workId: string;
+  workRevision: number;
+  actor: string;
+  decision: 'approve' | 'reject_shot' | 'request_edit' | 'discard' | 'export';
+  reason: string;
+  targetShotId: string | null;
+  issues: WorkReviewIssue[];
+  createdAt: string;
+}
+
+export interface OperationWorkRecord {
+  id: string;
+  ownerUserId: string;
+  personaId: string;
+  runId: string | null;
+  planId: string;
+  eventId: string | null;
+  shootId: string;
+  postId: string;
+  localDate: string;
+  platformId: string;
+  status: OperationWorkStatus;
+  latestRevision: number;
+  approvedRevision: number | null;
+  approvedContentHash: string | null;
+  exportedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VerifiedWorkExportManifest {
+  workId: string;
+  revision: number;
+  contentHash: string;
+  platformId: string;
+  title: string;
+  body: string;
+  hashtags: string[];
+  spokenScript: string;
+  disclosureText: string;
+  copyText: string;
+  files: Array<{
+    filename: string;
+    index: number;
+    candidateId: string;
+    imageUrl: string;
+    caption: string;
+  }>;
+  declarationChecklist: string[];
+  exportedAt: string;
+}
