@@ -12,9 +12,13 @@ import {
 import { resolvePersonaIpStrategy } from '../ip/ipStrategy.js';
 import type {
   ContentLayoutMode,
+  OperationContentPlanRecord,
   OperationLifeEventRecord,
   OperationMemoryRecord,
   OperationProfileRecord,
+  PhotographyMethodId,
+  PhotoStyleTag,
+  ShotNarrativeRole,
 } from '../operation/types.js';
 
 // ==================== Zod Schemas ====================
@@ -93,6 +97,74 @@ export const DailyTopicPlanOutputSchema = z.object({
 
 export type DailyTopicPlanOutput = z.infer<typeof DailyTopicPlanOutputSchema>;
 
+export const PhotographyMethodIdSchema = z.enum([
+  'front_selfie',
+  'mirror_selfie',
+  'full_body_mirror_selfie',
+  'rear_timer_selfie',
+  'phone_stand_shot',
+  'friend_candid',
+  'natural_candid',
+  'distant_street',
+  'back_view',
+  'first_person_pov',
+  'hand_pov',
+  'detail_closeup',
+  'food_photo',
+  'still_life',
+  'empty_environment',
+  'pet_photo',
+  'fixed_camera',
+  'life_fragment',
+  'video_frame_style',
+]);
+
+export const PlannedAlbumShotSchema = z.object({
+  shotId: z.string().trim().min(1).max(40),
+  methodId: PhotographyMethodIdSchema,
+  photoStyle: z.enum(['natural', 'film', 'video_frame', 'polaroid']).default('natural'),
+  shotTitle: z.string().trim().min(1).max(60),
+  cameraOwner: z.enum(['self', 'friend', 'tripod', 'fixed', 'none']),
+  device: z.string().trim().min(1).max(40),
+  distance: z.string().trim().min(1).max(40),
+  angle: z.string().trim().min(1).max(40),
+  framing: z.string().trim().min(1).max(40),
+  action: z.string().trim().min(1).max(160),
+  expression: z.string().trim().max(100).default(''),
+  outfit: z.string().trim().max(120).default(''),
+  location: z.string().trim().min(1).max(80),
+  lighting: z.string().trim().min(1).max(100),
+  subject: z.string().trim().min(1).max(100),
+  requiresPerson: z.boolean(),
+  requiresFaceLock: z.boolean(),
+  assetIds: z.array(z.string().trim().min(1).max(60)).max(6).default([]),
+  narrativeRole: z.enum(['opening', 'process', 'detail', 'climax', 'closing']).default('process'),
+  required: z.boolean().default(true),
+  sceneDetail: z.string().trim().min(1).max(260),
+});
+
+export const MixedAlbumShotPlanOutputSchema = z.object({
+  albumTitle: z.string().trim().min(1).max(80),
+  directorSummary: z.string().trim().min(1).max(240),
+  sharedOutfit: z.string().trim().min(1).max(140),
+  sharedLighting: z.string().trim().min(1).max(120),
+  shots: z.array(PlannedAlbumShotSchema).min(3).max(8),
+});
+
+export type MixedAlbumShotPlanOutput = z.infer<typeof MixedAlbumShotPlanOutputSchema>;
+
+export const GroundedPostOutputSchema = z.object({
+  title: z.string().trim().min(1).max(60),
+  titleOptions: z.array(z.string().trim().min(1).max(60)).min(1).max(5),
+  body: z.string().trim().min(10).max(4000),
+  hashtags: z.array(z.string().trim().min(1).max(30)).min(1).max(12),
+  spokenScript: z.string().trim().max(1200).default(''),
+  slideCaptions: z.array(z.string().trim().max(160)).default([]),
+  disclosureText: z.string().trim().min(4).max(180),
+});
+
+export type GroundedPostOutput = z.infer<typeof GroundedPostOutputSchema>;
+
 /**
  * 可替换的自主运营 AI 适配器接口：
  * - 生产环境默认使用真实 `@openai/agents` 大模型链路；
@@ -102,6 +174,42 @@ export interface OperationAiAdapter {
   planSevenDayLife?: (input: PlanSevenDayLifeInput) => Promise<SevenDayLifePlanOutput>;
   replanDependentEvents?: (input: ReplanDependentEventsInput) => Promise<LifeReplanOutput>;
   planDailyTopics?: (input: PlanDailyTopicsInput) => Promise<DailyTopicPlanOutput>;
+  planMixedAlbumShots?: (input: PlanMixedAlbumShotsInput) => Promise<MixedAlbumShotPlanOutput>;
+  planGroundedPost?: (input: PlanGroundedPostInput) => Promise<GroundedPostOutput>;
+}
+
+export interface PlanMixedAlbumShotsInput {
+  persona: PersonaEntity;
+  profile: OperationProfileRecord;
+  contentPlan: OperationContentPlanRecord;
+  event: OperationLifeEventRecord;
+  shotCount: number;
+  availableMethodIds: PhotographyMethodId[];
+  availableWardrobeItems?: Array<{ id: string; name: string; description: string }>;
+  availableSpaces?: Array<{ id: string; name: string; layoutNote: string }>;
+  settings: ProviderSettings;
+  operationsSkillDir?: string;
+}
+
+export interface PlanGroundedPostInput {
+  persona: PersonaEntity;
+  profile: OperationProfileRecord;
+  contentPlan: OperationContentPlanRecord;
+  event: OperationLifeEventRecord;
+  selectedPhotos: Array<{
+    candidateId: string;
+    index: number;
+    methodId: PhotographyMethodId;
+    shotTitle: string;
+    sceneDetail: string;
+    requiresPerson: boolean;
+    narrativeRole: ShotNarrativeRole;
+  }>;
+  layoutMode: ContentLayoutMode;
+  confirmedMemories: OperationMemoryRecord[];
+  manualEditedParagraphs?: string[];
+  settings: ProviderSettings;
+  operationsSkillDir?: string;
 }
 
 export interface PlanSevenDayLifeInput {
@@ -390,4 +498,131 @@ export async function planDailyTopicsWithAi(
   });
 }
 
-export type { ContentLayoutMode };
+export function buildMixedAlbumShotsContext(input: PlanMixedAlbumShotsInput): {
+  instructions: string;
+  payload: Record<string, unknown>;
+} {
+  const instructions = loadSkillSections(
+    ['digital-personality', 'photography-director'],
+    input.operationsSkillDir
+  );
+  const payload = {
+    persona: {
+      name: input.persona.name,
+      outfitSummary: input.persona.profile.outfitSummary,
+      hairstyleSummary: input.persona.profile.hairstyleSummary,
+      colorPaletteNotes: input.persona.profile.colorPaletteNotes,
+    },
+    contentPlan: {
+      title: input.contentPlan.title,
+      angle: input.contentPlan.angle,
+      pillar: input.contentPlan.pillar,
+      cameraSignature: input.contentPlan.cameraSignature,
+      layoutMode: input.contentPlan.layoutMode,
+    },
+    event: {
+      localDate: input.event.localDate,
+      startTime: input.event.startTime,
+      endTime: input.event.endTime,
+      title: input.event.title,
+      location: input.event.location,
+      participants: input.event.participants,
+      props: input.event.props,
+      actionSummary: input.event.actionSummary,
+    },
+    shotCount: input.shotCount,
+    availableMethodIds: input.availableMethodIds,
+    availableWardrobeItems: input.availableWardrobeItems || [],
+    availableSpaces: input.availableSpaces || [],
+  };
+  return { instructions, payload };
+}
+
+export async function planMixedAlbumShotsWithAi(
+  input: PlanMixedAlbumShotsInput,
+  adapter?: OperationAiAdapter
+): Promise<MixedAlbumShotPlanOutput> {
+  if (adapter?.planMixedAlbumShots) {
+    const out = await adapter.planMixedAlbumShots(input);
+    return MixedAlbumShotPlanOutputSchema.parse(out);
+  }
+  const ctx = buildMixedAlbumShotsContext(input);
+  return runStructuredOperationAgent({
+    agentName: 'OperationPhotographyDirectorAgent',
+    workflowName: 'AvatorPlat-PhotoDirector',
+    instructions: ctx.instructions,
+    inputPayload: ctx.payload,
+    schema: MixedAlbumShotPlanOutputSchema,
+    settings: input.settings,
+  });
+}
+
+export function buildGroundedPostContext(input: PlanGroundedPostInput): {
+  instructions: string;
+  payload: Record<string, unknown>;
+} {
+  const skillText = loadSkillSections(['digital-personality'], input.operationsSkillDir);
+  const platform = getIpPlatformCardById(input.contentPlan.platformId);
+  const instructions = [
+    skillText,
+    platform ? `## 目标平台定位卡 (${platform.id})\n${platform.content}` : '',
+    `## 输出 JSON 契约\n只输出合法 JSON 对象：{ "title": "", "titleOptions": [""], "body": "", "hashtags": [""], "spokenScript": "", "slideCaptions": [""], "disclosureText": "" }。严禁提及未在 selectedPhotos 或 confirmedEvent 中出现的物体或经历。`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const strategy = resolvePersonaIpStrategy(input.persona);
+  const payload = {
+    persona: {
+      name: input.persona.name,
+      voiceTone: strategy.voiceTone,
+      catchphrases: strategy.catchphrases,
+      expressionStyle: input.profile.personaExtension.expressionStyle,
+      forbiddenWords: [
+        ...strategy.forbiddenWords,
+        ...input.profile.personaExtension.tabooZones,
+      ],
+    },
+    disclosureRequired: input.profile.personaExtension.disclosureText,
+    layoutMode: input.layoutMode,
+    confirmedEvent: {
+      localDate: input.event.localDate,
+      title: input.event.title,
+      location: input.event.location,
+      participants: input.event.participants,
+      props: input.event.props,
+      actionSummary: input.event.actionSummary,
+      outcome: input.event.outcome,
+    },
+    selectedPhotos: input.selectedPhotos,
+    confirmedMemories: input.confirmedMemories.slice(0, 12).map((m) => ({
+      title: m.title,
+      content: m.content,
+      items: m.items,
+      eventDate: m.eventDate,
+    })),
+    manualEditedParagraphsToPreserve: input.manualEditedParagraphs || [],
+  };
+  return { instructions, payload };
+}
+
+export async function planGroundedPostWithAi(
+  input: PlanGroundedPostInput,
+  adapter?: OperationAiAdapter
+): Promise<GroundedPostOutput> {
+  if (adapter?.planGroundedPost) {
+    const out = await adapter.planGroundedPost(input);
+    return GroundedPostOutputSchema.parse(out);
+  }
+  const ctx = buildGroundedPostContext(input);
+  return runStructuredOperationAgent({
+    agentName: 'OperationPostEditorAgent',
+    workflowName: 'AvatorPlat-GroundedPostEditor',
+    instructions: ctx.instructions,
+    inputPayload: ctx.payload,
+    schema: GroundedPostOutputSchema,
+    settings: input.settings,
+  });
+}
+
+export type { ContentLayoutMode, PhotographyMethodId, PhotoStyleTag, ShotNarrativeRole };

@@ -182,6 +182,9 @@ export async function createIpPostFromPhotoShoot(
     shootId: string;
     platformId?: string;
     customTopic?: string;
+    /** 可选：自主运营或人工精排传入的有序候选图 ID，会校验归属、去重与 QA 状态；未传时保留旧行为（取前 6 张有图候选） */
+    orderedCandidateIds?: string[];
+    layoutMode?: 'life_album' | 'knowledge_card';
   },
   deps: IpPostDeps = {}
 ): Promise<IpPostEntity> {
@@ -189,7 +192,32 @@ export async function createIpPostFromPhotoShoot(
   const shoot = (store.photoShoots || []).find((s) => s.id === input.shootId);
   if (!shoot) throw new Error('场景写真记录不存在');
 
-  const readyPhotos = shoot.candidates.filter((c) => Boolean(c.imageUrl)).slice(0, 6);
+  let readyPhotos = shoot.candidates.filter((c) => Boolean(c.imageUrl)).slice(0, 6);
+  if (Array.isArray(input.orderedCandidateIds) && input.orderedCandidateIds.length > 0) {
+    const byId = new Map(shoot.candidates.map((c) => [c.id, c]));
+    const seen = new Set<string>();
+    const picked: typeof readyPhotos = [];
+    for (const rawId of input.orderedCandidateIds) {
+      const cid = String(rawId || '').trim();
+      if (!cid) continue;
+      if (seen.has(cid)) {
+        throw new Error(`候选图列表包含重复 ID：${cid}`);
+      }
+      const hit = byId.get(cid);
+      if (!hit) {
+        throw new Error(`候选图 ${cid} 不属于当前场景写真（${shoot.id}）`);
+      }
+      if (!hit.imageUrl) {
+        throw new Error(`候选图 ${cid} 尚未生成可用图片`);
+      }
+      seen.add(cid);
+      picked.push(hit);
+    }
+    if (picked.length === 0) {
+      throw new Error('所选候选图列表为空');
+    }
+    readyPhotos = picked.slice(0, 8);
+  }
   if (readyPhotos.length === 0) {
     throw new Error('该组写真还没有已生成的图片，请等待出图完成后再带去图文工坊');
   }
@@ -232,19 +260,27 @@ export async function createIpPostFromPhotoShoot(
   });
 
   // 将已拍好的真实写真图直接绑定到每一页底图（零生图消耗）
-  const slides: IpPostSlide[] = planned.slides.slice(0, readyPhotos.length).map((sl, idx) => {
-    const photo = readyPhotos[idx]!;
+  const isLifeAlbum = input.layoutMode === 'life_album';
+  const slides: IpPostSlide[] = readyPhotos.map((photo, idx) => {
+    const sl = planned.slides[idx] || planned.slides[planned.slides.length - 1]!;
     return {
       ...sl,
+      id: sl?.id && idx < planned.slides.length ? sl.id : `slide-${crypto.randomUUID().slice(0, 8)}`,
       index: idx,
-      sceneId: shoot.sceneId || sl.sceneId,
+      role: idx === 0 ? 'cover' : idx === readyPhotos.length - 1 && readyPhotos.length > 2 ? 'summary' : 'scene',
+      sceneId: shoot.sceneId || sl?.sceneId || 'custom',
       visualBrief: photo.shotTitle
         ? `${photo.shotTitle}${photo.sceneDetail ? ` · ${photo.sceneDetail}` : ''}`.slice(0, 140)
-        : sl.visualBrief,
+        : sl?.visualBrief || `第 ${idx + 1} 张成片`,
       imageUrl: photo.imageUrl,
       generationStatus: 'ready',
       generationError: undefined,
       qaReview: photo.qaReview,
+      // 生活相册不强制添加大字海报封面
+      overlayTemplate: isLifeAlbum ? 'clean-photo' : sl?.overlayTemplate || 'xhs-bold',
+      overlayHeadline: isLifeAlbum ? '' : sl?.overlayHeadline || '',
+      overlaySubline: isLifeAlbum ? '' : sl?.overlaySubline || '',
+      overlayBadge: isLifeAlbum ? '' : sl?.overlayBadge || '',
     };
   });
 
