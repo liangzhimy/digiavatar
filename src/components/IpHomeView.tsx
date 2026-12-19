@@ -14,6 +14,7 @@ import {
 import { LanguageSwitcher } from './LanguageSwitcher.js';
 import { PersonaSwitcher } from './PersonaSwitcher.js';
 import { coerceIpStrategy, computeIpCompleteness, IpStrategyFields } from './IpStrategyFields.js';
+import { OperationCenterView } from './OperationCenterView.js';
 
 export type IpWorkspaceMode =
   | 'ip-home'
@@ -117,6 +118,22 @@ export const IpHomeView: React.FC<IpHomeViewProps> = ({
   const [suggesting, setSuggesting] = useState(false);
   const [hint, setHint] = useState('');
   const [fromAi, setFromAi] = useState(false);
+  const [homeSection, setHomeSection] = useState<'operations' | 'profile'>(() => {
+    try {
+      return localStorage.getItem('musea-ip-home-section') === 'profile' ? 'profile' : 'operations';
+    } catch {
+      return 'operations';
+    }
+  });
+
+  const switchHomeSection = (next: 'operations' | 'profile') => {
+    setHomeSection(next);
+    try {
+      localStorage.setItem('musea-ip-home-section', next);
+    } catch {
+      // ignore
+    }
+  };
 
   // 仅在切换 IP 或服务端已保存的定位内容真实变化时才重置草稿，避免后台轮询覆盖未保存编辑 / AI 建议
   useEffect(() => {
@@ -210,6 +227,26 @@ export const IpHomeView: React.FC<IpHomeViewProps> = ({
           <span className="ip-completeness-pill" title="IP 定位完整度">
             定位完整度 {completeness}%
           </span>
+          <div className="op-home-mode-switch" role="tablist" aria-label="首页视角">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={homeSection === 'operations'}
+              className={homeSection === 'operations' ? 'active' : ''}
+              onClick={() => switchHomeSection('operations')}
+            >
+              <IconSparkles size={13} /> 自主运营
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={homeSection === 'profile'}
+              className={homeSection === 'profile' ? 'active' : ''}
+              onClick={() => switchHomeSection('profile')}
+            >
+              IP 档案与工坊
+            </button>
+          </div>
         </div>
         <div className="topbar-tools">
           <div className="white-pill-group">
@@ -227,6 +264,14 @@ export const IpHomeView: React.FC<IpHomeViewProps> = ({
       </header>
 
       <div className="ip-home-scroll">
+        {homeSection === 'operations' ? (
+          <OperationCenterView
+            persona={persona}
+            onNotify={onNotify}
+            onNavigateWorkshop={(m) => onNavigate(m)}
+          />
+        ) : (
+          <>
         <section className="ip-hero-card">
           <button
             type="button"
@@ -343,6 +388,8 @@ export const IpHomeView: React.FC<IpHomeViewProps> = ({
             onChange={setDraft}
           />
         </section>
+          </>
+        )}
       </div>
     </main>
   );

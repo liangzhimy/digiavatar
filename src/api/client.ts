@@ -18,6 +18,21 @@ import type {
   IpPostEntity,
   IpPostSlide,
   IpStrategy,
+  OpActivationValidation,
+  OpBudgetSummary,
+  OpCalendarDay,
+  OpCostReservationRecord,
+  OpJobRecord,
+  OpLifeEventRecord,
+  OpMemoryRecord,
+  OpOverviewResponse,
+  OpPreviewResult,
+  OpProfileRecord,
+  OpRunRecord,
+  OpVerifiedExportManifest,
+  OpWorkListItem,
+  OpWorkRecord,
+  OpWorkRevision,
   PersonaEntity,
   PersonaProfile,
   PersonaVisualStyle,
@@ -1208,4 +1223,199 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ action, note }),
     }),
+
+  // ==================== 数字人 AI 自主运营 API ====================
+  getOperationOverview: (personaId: string, date?: string) =>
+    requestJson<OpOverviewResponse>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/overview${
+        date ? `?date=${encodeURIComponent(date)}` : ''
+      }`
+    ),
+
+  getOperationProfile: (personaId: string) =>
+    requestJson<{
+      configured: boolean;
+      profile: OpProfileRecord;
+      validation: OpActivationValidation;
+    }>(`/api/personas/${encodeURIComponent(personaId)}/operations/profile`),
+
+  saveOperationProfile: (personaId: string, payload: Record<string, unknown>) =>
+    requestJson<{ profile: OpProfileRecord; validation: OpActivationValidation }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/profile`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+
+  previewOperationWeek: (personaId: string, payload?: Record<string, unknown>) =>
+    requestJson<{ preview: OpPreviewResult; validation: OpActivationValidation }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/preview`,
+      { method: 'POST', body: JSON.stringify(payload || {}) }
+    ),
+
+  listOperationRuns: (personaId: string) =>
+    requestJson<{ runs: OpRunRecord[] }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/runs`
+    ),
+
+  startOperationRun: (personaId: string, payload?: Record<string, unknown>) =>
+    requestJson<{ run: OpRunRecord; alreadyRunning: boolean }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/runs`,
+      { method: 'POST', body: JSON.stringify(payload || {}) }
+    ),
+
+  controlOperationRun: (
+    personaId: string,
+    runId: string,
+    action: 'pause' | 'resume' | 'cancel',
+    reason?: string
+  ) =>
+    requestJson<{ run: OpRunRecord; inFlightJobCount: number; skippedMissedDays: string[] }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/runs/${encodeURIComponent(runId)}/actions`,
+      { method: 'POST', body: JSON.stringify({ action, reason }) }
+    ),
+
+  tickOperationRun: (personaId: string, runId: string, maxSteps = 2) =>
+    requestJson<{ executedSteps: number }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/runs/${encodeURIComponent(runId)}/tick`,
+      { method: 'POST', body: JSON.stringify({ maxSteps }) }
+    ),
+
+  getOperationRunReport: (personaId: string, runId: string) =>
+    requestJson<{ report: Record<string, unknown> }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/runs/${encodeURIComponent(runId)}/report`
+    ),
+
+  getOperationCalendar: (personaId: string, startDate?: string, endDate?: string) => {
+    const qs = new URLSearchParams();
+    if (startDate) qs.set('startDate', startDate);
+    if (endDate) qs.set('endDate', endDate);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson<{ startDate: string; endDate: string; days: OpCalendarDay[] }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/calendar${suffix}`
+    );
+  },
+
+  generateOperationSchedule: (personaId: string, startLocalDate?: string) =>
+    requestJson<{ arcTitle: string; events: OpLifeEventRecord[] }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/schedule/generate`,
+      { method: 'POST', body: JSON.stringify({ startLocalDate }) }
+    ),
+
+  createOperationEvent: (personaId: string, payload: Record<string, unknown>) =>
+    requestJson<{ event: OpLifeEventRecord }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/events`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  patchOperationEvent: (personaId: string, eventId: string, payload: Record<string, unknown>) =>
+    requestJson<{ event: OpLifeEventRecord; replanReason: string | null }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/events/${encodeURIComponent(eventId)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) }
+    ),
+
+  listOperationMemories: (
+    personaId: string,
+    params?: { kind?: string; factClass?: string; query?: string }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.kind) qs.set('kind', params.kind);
+    if (params?.factClass) qs.set('factClass', params.factClass);
+    if (params?.query) qs.set('query', params.query);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson<{ memories: OpMemoryRecord[] }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/memories${suffix}`
+    );
+  },
+
+  createOperationMemory: (personaId: string, payload: Record<string, unknown>) =>
+    requestJson<{ memory: OpMemoryRecord }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/memories`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  updateOperationMemory: (personaId: string, memoryId: string, payload: Record<string, unknown>) =>
+    requestJson<{ memory: OpMemoryRecord }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/memories/${encodeURIComponent(memoryId)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) }
+    ),
+
+  deleteOperationMemory: (personaId: string, memoryId: string) =>
+    requestJson<{ ok: boolean }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/memories/${encodeURIComponent(memoryId)}`,
+      { method: 'DELETE' }
+    ),
+
+  actOnOperationPlan: (
+    personaId: string,
+    planId: string,
+    payload: { action: 'skip' | 'reschedule'; newLocalDate?: string; reason?: string }
+  ) =>
+    requestJson<{ cancelledJobCount: number }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/plans/${encodeURIComponent(planId)}/action`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  listOperationWorks: (personaId: string, status?: string) =>
+    requestJson<{ works: OpWorkListItem[] }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/works${
+        status ? `?status=${encodeURIComponent(status)}` : ''
+      }`
+    ),
+
+  getOperationWorkDetail: (personaId: string, workId: string) =>
+    requestJson<{
+      work: OpWorkRecord;
+      revision: OpWorkRevision | null;
+      revisions: OpWorkRevision[];
+      reviewLogs: Array<{ id: string; decision: string; reason: string; workRevision: number; createdAt: string }>;
+    }>(`/api/personas/${encodeURIComponent(personaId)}/operations/works/${encodeURIComponent(workId)}`),
+
+  updateOperationWork: (personaId: string, workId: string, payload: Record<string, unknown>) =>
+    requestJson<{ work: OpWorkRecord; revision: OpWorkRevision; approvalRevoked: boolean }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/works/${encodeURIComponent(workId)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) }
+    ),
+
+  reviewOperationWork: (
+    personaId: string,
+    workId: string,
+    payload: {
+      revision: number;
+      decision: 'approve' | 'reject_shot' | 'discard';
+      reason?: string;
+      targetShotId?: string;
+    }
+  ) =>
+    requestJson<{ work: OpWorkRecord; revision: OpWorkRevision }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/works/${encodeURIComponent(workId)}/reviews`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  exportOperationWork: (personaId: string, workId: string, revision?: number) =>
+    requestJson<{ manifest: OpVerifiedExportManifest }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/works/${encodeURIComponent(workId)}/export${
+        revision ? `?revision=${revision}` : ''
+      }`
+    ),
+
+  listOperationJobs: (personaId: string) =>
+    requestJson<{ jobs: OpJobRecord[] }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/jobs`
+    ),
+
+  retryOperationJob: (personaId: string, jobId: string) =>
+    requestJson<{ job: OpJobRecord }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/jobs/${encodeURIComponent(jobId)}/retry`,
+      { method: 'POST' }
+    ),
+
+  getOperationBudget: (personaId: string) =>
+    requestJson<{ summary: OpBudgetSummary; reservations: OpCostReservationRecord[] }>(
+      `/api/personas/${encodeURIComponent(personaId)}/operations/budget`
+    ),
+
+  setGlobalEmergencyStop: (stopped: boolean, reason?: string) =>
+    requestJson<{ state: { emergencyStop: boolean; reason: string | null; updatedAt: string } }>(
+      '/api/operations/global-stop',
+      { method: 'POST', body: JSON.stringify({ stopped, reason }) }
+    ),
 };

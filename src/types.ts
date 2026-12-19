@@ -849,3 +849,345 @@ export interface AdminOverviewResponse {
   users: AccountProfile[];
   copyrightReports: AdminCopyrightReport[];
 }
+
+// ==================== 数字人 AI 自主运营前端类型 ====================
+
+export type OpAutonomyMode = 'strict_plan' | 'flexible_daily' | 'explore_interests';
+
+export interface OpPersonaLifeExtension {
+  city: string;
+  occupation: string;
+  personality: string;
+  values: string[];
+  interests: string[];
+  hobbies: string[];
+  strengths: string[];
+  flaws: string[];
+  lifestyleHabits: string[];
+  spendingHabits: string;
+  socialHabits: string;
+  expressionStyle: string;
+  longTermGoals: string[];
+  currentGoal: string;
+  tabooZones: string[];
+  disclosureText: string;
+  companionSummary?: string;
+}
+
+export interface OpBudgetConfig {
+  perPostUnits: number;
+  dailyUnits: number;
+  monthlyUnits: number;
+}
+
+export interface OpProfileRecord {
+  personaId: string;
+  ownerUserId: string;
+  revision: number;
+  enabled: boolean;
+  autonomyMode: OpAutonomyMode;
+  timezone: string;
+  wakeTimeLocal: string;
+  postsPerWeek: number;
+  maxPostsPerDay: number;
+  restWeekdays: number[];
+  budget: OpBudgetConfig;
+  allowAutoReshoot: boolean;
+  maxReshootPerShot: number;
+  primaryPlatformId: string;
+  personaExtension: OpPersonaLifeExtension;
+  lockedFields: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OpActivationValidation {
+  valid: boolean;
+  missingFields: Array<{ field: string; message: string; remediation: string }>;
+}
+
+export interface OpPreviewResult {
+  personaId: string;
+  profileRevision: number;
+  timezone: string;
+  startDate: string;
+  days: Array<{
+    dayIndex: number;
+    localDate: string;
+    weekday: number;
+    weekdayLabel: string;
+    isRestDay: boolean;
+    plannedCreation: boolean;
+    focusPillar?: string;
+    summary: string;
+    estimatedMinUnits: number;
+    estimatedMaxUnits: number;
+  }>;
+  plannedPostCount: number;
+  estimatedWeeklyMinUnits: number;
+  estimatedWeeklyMaxUnits: number;
+  budgetCheck: {
+    withinMonthlyLimit: boolean;
+    withinDailyLimit: boolean;
+    warnings: string[];
+  };
+}
+
+export interface OpRunRecord {
+  id: string;
+  personaId: string;
+  profileRevision: number;
+  status: 'planned' | 'running' | 'pausing' | 'paused' | 'cancelled' | 'completed';
+  startLocalDate: string;
+  endLocalDate: string;
+  timezone: string;
+  nextRunAt: string | null;
+  randomSeed: number;
+  lastHeartbeatAt: string | null;
+  pauseReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OpJobRecord {
+  id: string;
+  runId: string;
+  personaId: string;
+  localDate: string;
+  step: string;
+  planRevision: number;
+  status: 'queued' | 'running' | 'reconciling' | 'succeeded' | 'failed' | 'skipped' | 'cancelled';
+  attempt: number;
+  maxAttempts: number;
+  nextRunAt: string;
+  errorCode: string | null;
+  errorMessage: string | null;
+  resultRef: Record<string, unknown> | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OpDailyStateRecord {
+  id: string;
+  localDate: string;
+  mood: string;
+  energy: number;
+  weather: string;
+  statusSummary: string;
+  isRestDay: boolean;
+  restReason: string | null;
+  activeGoal: string;
+  notes: string;
+}
+
+export interface OpLifeEventRecord {
+  id: string;
+  localDate: string;
+  startTime: string;
+  endTime: string;
+  title: string;
+  category: string;
+  location: string;
+  participants: string[];
+  props: string[];
+  actionSummary: string;
+  state: 'planned' | 'completed' | 'cancelled' | 'skipped';
+  dependsOnEventId: string | null;
+  arcTitle: string | null;
+  isLocked: boolean;
+  isRandomEvent: boolean;
+  outcome: string | null;
+  revision: number;
+}
+
+export interface OpMemoryRecord {
+  id: string;
+  personaId: string;
+  kind:
+    | 'identity'
+    | 'experience'
+    | 'relationship'
+    | 'item'
+    | 'place'
+    | 'operation'
+    | 'unfinished_promise'
+    | 'user_intervention';
+  factClass: 'locked_setting' | 'fictional_story' | 'verified_fact' | 'operation_observation';
+  title: string;
+  content: string;
+  eventDate: string | null;
+  participants: string[];
+  items: string[];
+  places: string[];
+  tags: string[];
+  isLocked: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OpContentPlanRecord {
+  id: string;
+  localDate: string;
+  eventId: string | null;
+  revision: number;
+  status: 'planned' | 'selected' | 'skipped' | 'produced' | 'superseded';
+  platformId: string;
+  pillar: string;
+  angle: string;
+  title: string;
+  layoutMode: 'life_album' | 'knowledge_card';
+  selectedReason: string | null;
+  skipReason: string | null;
+  cameraSignature: string;
+  estimatedUnits: number;
+  candidates: Array<{
+    candidateKey: string;
+    title: string;
+    angle: string;
+    cameraSignature: string;
+    rationale: string;
+    scores: { total: number };
+    rejectedReason?: string;
+  }>;
+}
+
+export interface OpCalendarDay {
+  localDate: string;
+  dailyState: OpDailyStateRecord | null;
+  events: OpLifeEventRecord[];
+  contentPlans: OpContentPlanRecord[];
+  jobs: OpJobRecord[];
+}
+
+export interface OpWorkIssue {
+  level: 'must_fix' | 'needs_confirm' | 'suggestion';
+  category: string;
+  location: string;
+  message: string;
+  fixAction: string;
+}
+
+export interface OpWorkRevision {
+  id: string;
+  workId: string;
+  revision: number;
+  contentHash: string;
+  orderedCandidateIds: string[];
+  snapshot: {
+    title: string;
+    titleOptions: string[];
+    body: string;
+    hashtags: string[];
+    spokenScript: string;
+    disclosureText: string;
+    layoutMode: 'life_album' | 'knowledge_card';
+    authorizationOk: boolean;
+    slides: Array<{
+      index: number;
+      candidateId: string;
+      shotId?: string;
+      methodId?: string;
+      imageUrl: string;
+      caption: string;
+      overlayTemplate: string;
+    }>;
+    factSources: Array<{ type: string; id: string; summary: string }>;
+    selectionRationale: string;
+  };
+  issues: OpWorkIssue[];
+  changeNote: string;
+  createdAt: string;
+}
+
+export interface OpWorkRecord {
+  id: string;
+  personaId: string;
+  runId: string | null;
+  planId: string;
+  shootId: string;
+  postId: string;
+  localDate: string;
+  platformId: string;
+  status: 'draft' | 'qa_checking' | 'pending_review' | 'approved' | 'exported' | 'discarded';
+  latestRevision: number;
+  approvedRevision: number | null;
+  approvedContentHash: string | null;
+  exportedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OpWorkListItem {
+  work: OpWorkRecord;
+  latestRevisionData: OpWorkRevision | null;
+}
+
+export interface OpBudgetSummary {
+  personaId: string;
+  localDate: string;
+  localMonth: string;
+  limits: OpBudgetConfig;
+  dailySettled: number;
+  dailyReserved: number;
+  dailyRemaining: number;
+  monthlySettled: number;
+  monthlyReserved: number;
+  monthlyRemaining: number;
+  accountCreditsRemaining: number;
+  reconcilingCount: number;
+}
+
+export interface OpCostReservationRecord {
+  id: string;
+  operationKey: string;
+  billingPeriodMonth: string;
+  billingPeriodDate: string;
+  reservedUnits: number;
+  actualUnits: number | null;
+  billingRef: string | null;
+  status: 'reserved' | 'settled' | 'released' | 'reconciling';
+  note: string;
+  createdAt: string;
+}
+
+export interface OpOverviewResponse {
+  personaId: string;
+  localDate: string;
+  operationalStatus: 'unconfigured' | 'running' | 'rest' | 'low_budget' | 'failed' | 'paused';
+  configured: boolean;
+  profile: OpProfileRecord;
+  validation: OpActivationValidation;
+  globalStop: { emergencyStop: boolean; reason: string | null; updatedAt: string };
+  activeRun: OpRunRecord | null;
+  todayState: OpDailyStateRecord | null;
+  todayEvents: OpLifeEventRecord[];
+  weekCalendar: OpCalendarDay[];
+  pendingReviewCount: number;
+  totalWorksCount: number;
+  recentWorks: OpWorkListItem[];
+  recentJobs: OpJobRecord[];
+  budget: OpBudgetSummary;
+  alerts: Array<{ level: 'error' | 'warning' | 'info'; message: string; action: string }>;
+}
+
+export interface OpVerifiedExportManifest {
+  workId: string;
+  revision: number;
+  contentHash: string;
+  platformId: string;
+  title: string;
+  body: string;
+  hashtags: string[];
+  spokenScript: string;
+  disclosureText: string;
+  copyText: string;
+  files: Array<{
+    filename: string;
+    index: number;
+    candidateId: string;
+    imageUrl: string;
+    caption: string;
+  }>;
+  declarationChecklist: string[];
+  exportedAt: string;
+}
