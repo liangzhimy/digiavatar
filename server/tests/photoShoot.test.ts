@@ -789,11 +789,17 @@ test('场景写真 10：默认统一 9:16 竖屏 + 切换抖音/视频号不被�
   assert.equal(resolveCampaignShootAspectRatio('1:1', '3:4'), '1:1');
   assert.equal(resolveCampaignShootAspectRatio(undefined, '3:4'), '3:4');
 
-  // 原生 9:16 尺寸必须优先请求 1080x1920
+  // 原生 9:16 尺寸必须严格满足 GPT Image 2.5/2.6 16 倍数约束（1024x1824），避免中转站 400 降级为 2:3
   assert.equal(
     resolveImageApiSize('9:16', 'gpt-image-2.6', 'https://relay.example.com/v1').primarySize,
-    '1080x1920'
+    '1024x1824'
   );
+  for (const ratio of ['9:16', '16:9', '3:4', '4:3', '1:1'] as const) {
+    const sz = resolveImageApiSize(ratio, 'gpt-image-2.6-sunburst', 'https://relay.example.com/v1').primarySize;
+    const [w, h] = sz.split('x').map(Number);
+    assert.equal(w % 16, 0, `${ratio} 宽度 ${w} 必须为 16 倍数`);
+    assert.equal(h % 16, 0, `${ratio} 高度 ${h} 必须为 16 倍数`);
+  }
 
   // 2) 前端组件回归门禁：不得将画幅栏隐藏在 idea tab，且不得再用旧企划卡比例优先覆盖当前画幅
   const viewCode = fs.readFileSync(

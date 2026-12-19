@@ -612,4 +612,31 @@ test('纯 Node sharp 物理真实相机微降质管线：尺寸保真、像素�
     seed: 42,
   });
   assert.equal(phoneRes.buffer.equals(phoneRes2.buffer), true, '同输入同种子降质结果应稳定可复现');
+
+  // 无损通透度保护门禁：不得抬灰黑位、不得砍灰高光、不得把清晰棋盘格糊平
+  const hiContrastPixels = Buffer.alloc(160 * 160 * 3);
+  for (let y = 0; y < 160; y++) {
+    for (let x = 0; x < 160; x++) {
+      const idx = (y * 160 + x) * 3;
+      const isWhite = (Math.floor(x / 8) + Math.floor(y / 8)) % 2 === 0;
+      const v = isWhite ? 248 : 4;
+      hiContrastPixels[idx] = v;
+      hiContrastPixels[idx + 1] = v;
+      hiContrastPixels[idx + 2] = v;
+    }
+  }
+  const hiContrastPng = await sharp(hiContrastPixels, {
+    raw: { width: 160, height: 160, channels: 3 },
+  })
+    .png()
+    .toBuffer();
+  const polishedHi = await applyRealCaptureDegrade(hiContrastPng, {
+    preset: 'phone',
+    strength: 0.6,
+    seed: 99,
+  });
+  const stats = await sharp(polishedHi.buffer).stats();
+  assert.ok((stats.channels[0]?.min ?? 255) <= 10, '无损真机收尾不得把纯黑底抬灰成灰雾');
+  assert.ok((stats.channels[0]?.max ?? 0) >= 240, '无损真机收尾不得截断清亮高光');
+  assert.ok((stats.channels[0]?.stdev ?? 0) >= 110, '无损真机收尾不得糊平原始光学反差与锐度');
 });

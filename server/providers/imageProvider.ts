@@ -81,6 +81,7 @@ const channelSemaphores = new Map<string, ChannelSemaphore>();
 let imageRoundRobinCursor = 0;
 const channelCooldownMap = new Map<string, { until: number; reason: string }>();
 const channelNoFidelityHosts = new Set<string>();
+const channelNoQualityHosts = new Set<string>();
 
 function getOrCreateSemaphore(key: string): ChannelSemaphore {
   let sem = channelSemaphores.get(key);
@@ -254,6 +255,7 @@ export function resetImageChannelRouterState(): void {
   imageRoundRobinCursor = 0;
   channelCooldownMap.clear();
   channelNoFidelityHosts.clear();
+  channelNoQualityHosts.clear();
 }
 
 export function getImageChannelHealthSnapshot(
@@ -341,15 +343,16 @@ export function resolveImageApiSize(
   model: string,
   endpointUrl: string
 ): { primarySize: string; fallbackSize?: string } {
-  const standard1080p =
+  // GPT Image 2.5/2.6 严格要求宽高均为 16 的整数倍（1080 非 16 倍数会导致部分中转站 400 降级为 2:3）
+  const alignedExactSize =
     aspectRatio === '16:9'
-      ? '1920x1080'
+      ? '1824x1024'
       : aspectRatio === '3:4'
-        ? '1080x1440'
+        ? '1152x1536'
         : aspectRatio === '4:3'
-          ? '1440x1080'
+          ? '1536x1152'
           : aspectRatio === '9:16'
-            ? '1080x1920'
+            ? '1024x1824'
             : '1024x1024';
 
   const legacySize =
@@ -364,8 +367,8 @@ export function resolveImageApiSize(
     return { primarySize: legacySize };
   }
   return {
-    primarySize: standard1080p,
-    fallbackSize: standard1080p !== legacySize ? legacySize : undefined,
+    primarySize: alignedExactSize,
+    fallbackSize: alignedExactSize !== legacySize ? legacySize : undefined,
   };
 }
 
@@ -582,12 +585,15 @@ async function extractImageBufferFromApiResponse(
   throw new Error('生图响应中未包含有效图片数据');
 }
 
+export type ImageGenerationQuality = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'auto';
+
 export async function generateImageWithProvider(params: {
   prompt: string;
   aspectRatio: AspectRatio;
   referenceUrls?: string[];
   cropRightFaceUrls?: Set<string>;
   inputFidelity?: 'high' | 'low';
+  quality?: ImageGenerationQuality;
   realismDegrade?: {
     preset: PhotoDegradePreset;
     strength?: number;
@@ -643,14 +649,18 @@ export async function generateImageWithProvider(params: {
     const channelAllowsFidelity =
       channel.supportsInputFidelity !== false && !channelNoFidelityHosts.has(baseUrl);
     const initialIncludeFidelity = Boolean(isEdit && params.inputFidelity && channelAllowsFidelity);
+    const initialIncludeQuality = Boolean(params.quality && !channelNoQualityHosts.has(baseUrl));
 
-    const tryCall = async (size: string, includeFidelity: boolean) => {
+    const tryCall = async (size: string, includeFidelity: boolean, includeQuality: boolean) => {
       if (isEdit) {
         const form = new FormData();
         form.append('model', model);
         form.append('prompt', params.prompt);
         form.append('size', size);
         form.append('n', '1');
+        if (includeQuality && params.quality) {
+          form.append('quality', params.quality);
+        }
         if (includeFidelity && params.inputFidelity) {
           form.append('input_fidelity', params.inputFidelity);
         }
@@ -674,6 +684,16 @@ export async function generateImageWithProvider(params: {
         );
       }
 
+      const payload: Record<string, unknown> = {
+        model,
+        prompt: params.prompt,
+        size,
+        n: 1,
+      };
+      if (includeQuality && params.quality) {
+        payload.quality = params.quality;
+      }
+
       return fetchImageEndpoint(
         endpoint,
         {
@@ -682,12 +702,7 @@ export async function generateImageWithProvider(params: {
             Authorization: `Bearer ${channel.apiKey}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({
-            model,
-            prompt: params.prompt,
-            size,
-            n: 1,
-          }),
+          body: JSON.stringify(payload),
         },
         params.signal,
         fetchImpl
@@ -703,10 +718,11 @@ export async function generateImageWithProvider(params: {
         channel.maxConcurrency,
         async () => {
           let includeFidelity = initialIncludeFidelity;
-          let res = await tryCall(primarySize, includeFidelity);
+          let includeQuality = initialIncludeQuality;
+          let res = await tryCall(primarySize, includeFidelity, includeQuality);
 
           if (!res.ok && includeFidelity && (res.status === 400 || res.status === 422)) {
-            const retryWithoutFidelity = await tryCall(primarySize, false);
+            const retryWithoutFidelity = await tryCall(primarySize, false, includeQuality);
             if (retryWithoutFidelity.ok) {
               channelNoFidelityHosts.add(baseUrl);
             }
@@ -716,11 +732,25 @@ export async function generateImageWithProvider(params: {
 
           if (
             !res.ok &&
+            includeQuality &&
+            (res.status === 400 || res.status === 422) &&
+            /quality|unknown_parameter|invalid_value|unsupported/i.test(res.text)
+          ) {
+            const retryWithoutQuality = await tryCall(primarySize, includeFidelity, false);
+            if (retryWithoutQuality.ok) {
+              channelNoQualityHosts.add(baseUrl);
+            }
+            res = retryWithoutQuality;
+            includeQuality = false;
+          }
+
+          if (
+            !res.ok &&
             fallbackSize &&
             (res.status === 400 || res.status === 422) &&
-            /size|dimension|invalid_value|1920x1080|1080x1440|1080x1920/i.test(res.text)
+            /size|dimension|invalid_value|step|edge|1824x1024|1152x1536|1536x1152|1024x1824/i.test(res.text)
           ) {
-            res = await tryCall(fallbackSize, false);
+            res = await tryCall(fallbackSize, false, includeQuality);
           }
 
           if (!res.ok) {

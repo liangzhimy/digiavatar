@@ -469,6 +469,7 @@ export async function generateIpPostSlideImages(
         referenceUrls,
         cropRightFaceUrls: cropRightFaceUrls.size > 0 ? cropRightFaceUrls : undefined,
         inputFidelity: referenceUrls.length > 0 ? 'high' : undefined,
+        quality: isRealisticStyle ? 'high' : undefined,
         realismDegrade,
         settings,
       });
