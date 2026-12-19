@@ -5,6 +5,7 @@ import {
   BUILTIN_SKILLS_DIR,
   IP_PLATFORMS_DIR,
   LIBRARY_SKILLS_DIR,
+  OPERATIONS_SKILLS_DIR,
   OVERLAYS_DIR,
   PHOTO_REALISM_DIR,
   PHOTO_SCENES_DIR,
@@ -59,6 +60,7 @@ const IGNORED_DROPIN_DIRS = new Set([
   'ip-platforms',
   'photo-scenes',
   'photo-realism',
+  'operations',
 ]);
 
 interface ParsedFrontmatter {
@@ -1672,5 +1674,89 @@ export function computeIpPostContentSignature(opts: {
     h.update(`overlay:${ov.id}:${ov.contentHash}\n`);
   }
 
+  return h.digest('hex').slice(0, 16);
+}
+
+export interface OperationSkillMetadata {
+  id: string;
+  name: string;
+  stage: string;
+  scope: string;
+  order: number;
+  filePath: string;
+  contentHash: string;
+  content: string;
+}
+
+/**
+ * 零文件名白名单动态扫描自主运营 Skill（server/skills/operations/*.md）。
+ */
+export function scanOperationSkills(
+  opts?: { scope?: string; operationsDir?: string }
+): OperationSkillMetadata[] {
+  const dir = opts?.operationsDir || OPERATIONS_SKILLS_DIR;
+  if (!fs.existsSync(dir)) return [];
+
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const out: OperationSkillMetadata[] = [];
+  for (const ent of entries) {
+    if (!ent.isFile() || ent.name.startsWith('.') || !ent.name.endsWith('.md')) continue;
+    const fp = path.join(dir, ent.name);
+    const raw = fs.readFileSync(fp, 'utf8');
+    const { fields, body } = parseMarkdownFrontmatter(raw);
+    if (fields.enabled === false) continue;
+    const id =
+      typeof fields.id === 'string' && fields.id.trim()
+        ? fields.id.trim()
+        : ent.name.replace(/\.md$/i, '');
+    const scope = typeof fields.scope === 'string' && fields.scope.trim() ? fields.scope.trim() : id;
+    if (opts?.scope && scope !== opts.scope && id !== opts.scope) continue;
+    const name =
+      typeof fields.name === 'string' && fields.name.trim() ? fields.name.trim() : id;
+    const order =
+      typeof fields.order === 'string' && Number.isFinite(Number(fields.order))
+        ? Number(fields.order)
+        : 100;
+    out.push({
+      id,
+      name,
+      stage: typeof fields.stage === 'string' && fields.stage.trim() ? fields.stage.trim() : 'operation',
+      scope,
+      order,
+      filePath: fp,
+      contentHash: hashFileList([fp]),
+      content: body,
+    });
+  }
+
+  return out.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+}
+
+export function getOperationSkillById(
+  id: string,
+  operationsDir?: string
+): OperationSkillMetadata | null {
+  const clean = (id || '').trim();
+  if (!clean) return null;
+  return scanOperationSkills({ operationsDir }).find((s) => s.id === clean) || null;
+}
+
+export function computeOperationSkillSignature(
+  skillIds: string[],
+  operationsDir?: string
+): string {
+  const h = crypto.createHash('sha256');
+  const all = scanOperationSkills({ operationsDir });
+  const wanted = new Set(skillIds);
+  const selected = wanted.size > 0 ? all.filter((s) => wanted.has(s.id)) : all;
+  for (const s of selected) {
+    h.update(`${s.id}:${s.contentHash}\n`);
+  }
   return h.digest('hex').slice(0, 16);
 }

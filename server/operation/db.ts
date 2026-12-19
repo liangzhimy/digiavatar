@@ -146,6 +146,125 @@ const MIGRATIONS: OperationMigration[] = [
       );
     `,
   },
+  {
+    version: 2,
+    name: 'stage1_memory_life_and_content_plans',
+    upSql: `
+      CREATE TABLE IF NOT EXISTS operation_memories (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        fact_class TEXT NOT NULL,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        source_type TEXT NOT NULL DEFAULT 'system',
+        source_id TEXT,
+        event_date TEXT,
+        participants_json TEXT NOT NULL DEFAULT '[]',
+        items_json TEXT NOT NULL DEFAULT '[]',
+        places_json TEXT NOT NULL DEFAULT '[]',
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        valid_from TEXT,
+        valid_to TEXT,
+        visibility TEXT NOT NULL DEFAULT 'private',
+        is_locked INTEGER NOT NULL DEFAULT 0,
+        supersedes_id TEXT,
+        superseded_by_id TEXT,
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_op_memories_scope
+        ON operation_memories (owner_user_id, persona_id, deleted_at, superseded_by_id);
+
+      CREATE INDEX IF NOT EXISTS idx_op_memories_source
+        ON operation_memories (owner_user_id, persona_id, source_id);
+
+      CREATE TABLE IF NOT EXISTS operation_daily_states (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        run_id TEXT,
+        local_date TEXT NOT NULL,
+        mood TEXT NOT NULL,
+        energy INTEGER NOT NULL,
+        weather TEXT NOT NULL DEFAULT '晴',
+        status_summary TEXT NOT NULL,
+        is_rest_day INTEGER NOT NULL DEFAULT 0,
+        rest_reason TEXT,
+        active_goal TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(owner_user_id, persona_id, local_date)
+      );
+
+      CREATE TABLE IF NOT EXISTS operation_life_events (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        run_id TEXT,
+        local_date TEXT NOT NULL,
+        start_time TEXT NOT NULL,
+        end_time TEXT NOT NULL,
+        title TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'daily',
+        location TEXT NOT NULL,
+        participants_json TEXT NOT NULL DEFAULT '[]',
+        props_json TEXT NOT NULL DEFAULT '[]',
+        action_summary TEXT NOT NULL,
+        mood_impact INTEGER NOT NULL DEFAULT 0,
+        energy_impact INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL DEFAULT 'planned',
+        depends_on_event_id TEXT,
+        arc_id TEXT,
+        arc_title TEXT,
+        is_locked INTEGER NOT NULL DEFAULT 0,
+        is_random_event INTEGER NOT NULL DEFAULT 0,
+        random_trigger TEXT,
+        outcome TEXT,
+        revision INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_op_events_persona_date
+        ON operation_life_events (owner_user_id, persona_id, local_date);
+
+      CREATE INDEX IF NOT EXISTS idx_op_events_dep
+        ON operation_life_events (owner_user_id, persona_id, depends_on_event_id);
+
+      CREATE TABLE IF NOT EXISTS operation_content_plans (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        run_id TEXT,
+        local_date TEXT NOT NULL,
+        event_id TEXT,
+        revision INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL,
+        platform_id TEXT NOT NULL DEFAULT 'xiaohongshu',
+        pillar TEXT NOT NULL DEFAULT '',
+        angle TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        layout_mode TEXT NOT NULL DEFAULT 'life_album',
+        series_id TEXT,
+        selected_reason TEXT,
+        skip_reason TEXT,
+        score_breakdown_json TEXT,
+        candidates_json TEXT NOT NULL DEFAULT '[]',
+        camera_signature TEXT NOT NULL DEFAULT '',
+        estimated_units INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_op_content_plans_date
+        ON operation_content_plans (owner_user_id, persona_id, local_date, status);
+    `,
+  },
 ];
 
 export class OperationDatabase {
