@@ -43,6 +43,7 @@ import {
   normalizePhotoBatchCount,
   previewPhotoIdeaShots,
   refinePhotoShootCandidateRealism,
+  retryPhotoShootCandidateQa,
   startBatchCampaignShoots,
   startPhotoShootBackgroundJob,
   updatePhotoShoot,
@@ -146,6 +147,7 @@ import type {
   PersonaProfile,
   PersonaVariant,
   PhotoReferenceFusionMode,
+  PhotoShootDirectorStrategy,
   StageFramingPreset,
   VideoAspectRatio,
   VideoClipEntity,
@@ -300,20 +302,82 @@ export function sanitizeVideoClipForClient(clip: VideoClipEntity) {
   };
 }
 
-function sanitizeVisionQaForClient(qa?: VisionQaReview) {
+function sanitizeSafeQaText(raw: string | undefined, fallback = ''): string {
+  const cleaned = (raw || '')
+    .replace(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g, '[image]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, '[redacted]')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[redacted]')
+    .replace(/https?:\/\/\S+/gi, '[url]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (cleaned || fallback).slice(0, 220);
+}
+
+const QA_ERROR_FALLBACK_SUMMARY: Record<string, string> = {
+  qa_invalid_output: '视觉质检输出格式异常，质检未完成，可点击重新质检',
+  qa_timeout: '视觉质检响应超时，原图已保留，可稍后点击重新质检',
+  qa_provider_unavailable: '视觉质检通道暂不可用，原图已保留，可稍后点击重新质检',
+  qa_channel_unsupported: '当前文本通道不支持视觉审图，质检未完成',
+  qa_image_unreadable: '未能读取待检原图，质检未完成，可点击重新质检',
+  qa_reference_missing: '部分参考图读取失败，已中止核验，请确认原图后重试质检',
+  qa_unknown: '视觉质检未能完成，原图已保留，可点击重新质检',
+};
+
+export function sanitizeVisionQaForClient(qa?: VisionQaReview) {
   if (!qa) return undefined;
+  const fallbackSummary =
+    qa.status === 'error'
+      ? QA_ERROR_FALLBACK_SUMMARY[qa.errorCode || 'qa_unknown'] || QA_ERROR_FALLBACK_SUMMARY.qa_unknown
+      : qa.status === 'pass'
+        ? '场景写真质检通过'
+        : qa.status === 'pending'
+          ? '正在后台执行视觉质检，原图已可直接使用…'
+          : '发现可优化的细节，建议查看后决定是否重修';
+
+  const hasAutoFix = qa.status === 'warning' && Boolean(qa.suggestedFixPrompt?.trim());
+  const retryable =
+    qa.status === 'pending'
+      ? false
+      : qa.status === 'error'
+        ? qa.retryable !== false
+        : true;
+  const actionHint: 'retry_qa' | 'apply_fix' | 'none' =
+    qa.status === 'error'
+      ? retryable
+        ? 'retry_qa'
+        : 'none'
+      : hasAutoFix
+        ? 'apply_fix'
+        : 'none';
+
   return {
     status: qa.status,
-    summary: qa.summary,
-    issues: qa.issues,
-    hasAutoFix: Boolean(qa.suggestedFixPrompt),
+    summary: sanitizeSafeQaText(qa.summary, fallbackSummary),
+    issues: (qa.issues || []).map((iss) => ({
+      category: sanitizeSafeQaText(iss.category, '画面细节'),
+      severity: iss.severity,
+      description: sanitizeSafeQaText(iss.description),
+      fixHint: sanitizeSafeQaText(iss.fixHint),
+      region: iss.region ? sanitizeSafeQaText(iss.region) : undefined,
+      evidence: iss.evidence ? sanitizeSafeQaText(iss.evidence) : undefined,
+      targetFix: iss.targetFix ? sanitizeSafeQaText(iss.targetFix) : undefined,
+    })),
+    dimensions: qa.dimensions?.map((d) => ({
+      dimension: d.dimension,
+      status: d.status,
+      summary: sanitizeSafeQaText(d.summary),
+    })),
+    hasAutoFix,
+    errorCode: qa.status === 'error' ? qa.errorCode || 'qa_unknown' : undefined,
+    retryable,
+    actionHint,
     checkedAt: qa.checkedAt,
   };
 }
 
 /**
  * 面向前端用户的场景写真严格脱敏投影：
- * 彻底剥离摄影导演提示词（directorPrompt）、内容哈希签名、模型名与审图细则路径。
+ * 彻底剥离摄影导演提示词（directorPrompt）、结构化计划、生图诊断、内容哈希签名、模型名与审图细则路径。
  */
 export function sanitizePhotoShootForClient(shoot: IpPhotoShootEntity) {
   return {
@@ -338,6 +402,7 @@ export function sanitizePhotoShootForClient(shoot: IpPhotoShootEntity) {
     visualStyle: shoot.visualStyle,
     realismSkillId: shoot.realismSkillId,
     realismSkillName: shoot.realismSkillName,
+    effectiveFinishMode: shoot.effectiveFinishMode,
     colabRefinerStrength: shoot.colabRefinerStrength,
     directorSummary: shoot.directorSummary,
     plannedShotCount: shoot.plannedShotCount,
@@ -357,6 +422,8 @@ export function sanitizePhotoShootForClient(shoot: IpPhotoShootEntity) {
       shotTitle: c.shotTitle,
       shotType: c.shotType,
       sceneDetail: c.sceneDetail,
+      editScope: c.editScope,
+      parentCandidateId: c.parentCandidateId,
       realismRefiner: c.realismRefiner,
       createdAt: c.createdAt,
       qaReview: sanitizeVisionQaForClient(c.qaReview),
@@ -700,6 +767,10 @@ app.post('/api/photo-shoots/batch-campaigns', async (req, res) => {
             ? (body.styleReferenceMode as PhotoReferenceFusionMode)
             : undefined,
         realismSkillId: typeof body.realismSkillId === 'string' ? body.realismSkillId : undefined,
+        directorStrategy:
+          body.directorStrategy === 'structured_plan' || body.directorStrategy === 'legacy'
+            ? (body.directorStrategy as PhotoShootDirectorStrategy)
+            : undefined,
         colabRefinerStrength:
           body.colabRefinerStrength !== undefined
             ? normalizePhotoRealismRefinerStrength(body.colabRefinerStrength, 'off')
@@ -801,6 +872,10 @@ app.post('/api/photo-shoots', async (req, res) => {
           ? (body.styleReferenceMode as PhotoReferenceFusionMode)
           : undefined,
       realismSkillId: typeof body.realismSkillId === 'string' ? body.realismSkillId : undefined,
+      directorStrategy:
+        body.directorStrategy === 'structured_plan' || body.directorStrategy === 'legacy'
+          ? (body.directorStrategy as PhotoShootDirectorStrategy)
+          : undefined,
       colabRefinerStrength:
         body.colabRefinerStrength !== undefined
           ? normalizePhotoRealismRefinerStrength(body.colabRefinerStrength, 'off')
@@ -889,6 +964,11 @@ app.post('/api/photo-shoots/:id/candidates/:candId/qa-fix', async (req, res) => 
         id: result.fixedCandidate.id,
         imageUrl: result.fixedCandidate.imageUrl,
         aspectRatio: result.fixedCandidate.aspectRatio,
+        shotTitle: result.fixedCandidate.shotTitle,
+        shotType: result.fixedCandidate.shotType,
+        sceneDetail: result.fixedCandidate.sceneDetail,
+        editScope: result.fixedCandidate.editScope,
+        parentCandidateId: result.fixedCandidate.parentCandidateId,
         createdAt: result.fixedCandidate.createdAt,
         qaReview: sanitizeVisionQaForClient(result.fixedCandidate.qaReview),
       },
@@ -899,6 +979,34 @@ app.post('/api/photo-shoots/:id/candidates/:candId/qa-fix', async (req, res) => 
     res.status(500).json({
       error: err instanceof Error ? err.message : '质检重修失败',
       user: sanitizeUserForClient(billingService.getOrDefaultUser(user.id)),
+    });
+  }
+});
+
+// 仅重新执行单张写真的视觉质检（不扣费、不调用生图或重修、防重复并发触发）
+app.post('/api/photo-shoots/:id/candidates/:candId/qa-retry', async (req, res) => {
+  try {
+    const result = await retryPhotoShootCandidateQa({
+      shootId: req.params.id,
+      candidateId: req.params.candId,
+    });
+    void result.qaPromise;
+    res.json({
+      shoot: sanitizePhotoShootForClient(result.shoot),
+      candidate: {
+        id: result.candidate.id,
+        imageUrl: result.candidate.imageUrl,
+        aspectRatio: result.candidate.aspectRatio,
+        editScope: result.candidate.editScope,
+        parentCandidateId: result.candidate.parentCandidateId,
+        createdAt: result.candidate.createdAt,
+        qaReview: sanitizeVisionQaForClient(result.candidate.qaReview),
+      },
+      deduped: result.deduped,
+    });
+  } catch (err) {
+    res.status(404).json({
+      error: err instanceof Error ? err.message : '重新质检启动失败',
     });
   }
 });

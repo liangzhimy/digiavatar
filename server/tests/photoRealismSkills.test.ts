@@ -13,6 +13,7 @@ import {
   PHOTO_REALISM_NONE_ID,
   readPhotoRealismReferenceFile,
   resolvePhotoRealismSkill,
+  resolvePhotoShootEffectiveFinish,
   scanAllSkills,
   scanPhotoRealismSkills,
 } from '../skills/skillRegistry.js';
@@ -643,4 +644,52 @@ test('纯 Node sharp 物理真实相机微降质管线：尺寸保真、像素�
   assert.ok((stats.channels[0]?.min ?? 255) <= 10, '无损真机收尾不得把纯黑底抬灰成灰雾');
   assert.ok((stats.channels[0]?.max ?? 0) >= 240, '无损真机收尾不得截断清亮高光');
   assert.ok((stats.channels[0]?.stdev ?? 0) >= 110, '无损真机收尾不得糊平原始光学反差与锐度');
+});
+
+test('服务端统一计算场景写真后处理方式（photoFinish 单源真相）+ structured_plan Overlay 内容哈希联动', () => {
+  const pubSkills = listPublicPhotoRealismSkills();
+  const flagship = pubSkills.find((s) => s.id === 'photorealistic-prompt');
+  const ugc = pubSkills.find((s) => s.id === 'ugc-photo-prompts');
+  assert.ok(flagship);
+  assert.ok(ugc);
+
+  // 场景写真下旗舰默认保留原图（off），但图文工坊原 degradePreset='phone' 保持不变
+  assert.equal(flagship.degradePreset, 'phone', '图文工坊原行为不得改变');
+  assert.equal(flagship.photoShootDegradePreset, 'off', '服务端应直接下发场景写真生效为 off');
+  assert.equal(flagship.photoShootFinishMode, 'original');
+  assert.equal(resolvePhotoShootEffectiveFinish(resolvePhotoRealismSkill('photorealistic-prompt')).mode, 'original');
+
+  // 非旗舰且启用了微降质的包，场景写真仍按原预设下发
+  assert.equal(ugc.photoShootFinishMode, ugc.degradePreset === 'off' ? 'original' : 'degrade');
+
+  // structured_plan 策略与 ip-photo-shot-plan.md 正文修改必须触发内容签名更新
+  const tmpOvDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-shot-plan-ov-'));
+  try {
+    const spPath = path.join(tmpOvDir, 'ip-photo-shot-plan.md');
+    fs.writeFileSync(
+      spPath,
+      '---\nid: ip-photo-shot-plan\nname: 计划规范\nstage: photo-shoot\nscope: shot-plan\nappliesTo: ["*"]\nenabled: true\n---\n规则 v1',
+      'utf8'
+    );
+    const sigLegacy = computePhotoShootContentSignature({
+      sceneId: 'cafe-work',
+      directorStrategy: 'legacy',
+      overlayDir: tmpOvDir,
+    });
+    const sigPlanV1 = computePhotoShootContentSignature({
+      sceneId: 'cafe-work',
+      directorStrategy: 'structured_plan',
+      overlayDir: tmpOvDir,
+    });
+    fs.writeFileSync(spPath, fs.readFileSync(spPath, 'utf8').replace('v1', 'v2'), 'utf8');
+    const sigPlanV2 = computePhotoShootContentSignature({
+      sceneId: 'cafe-work',
+      directorStrategy: 'structured_plan',
+      overlayDir: tmpOvDir,
+    });
+    assert.notEqual(sigLegacy, sigPlanV1, '开启 structured_plan 必须改变内容签名');
+    assert.notEqual(sigPlanV1, sigPlanV2, '编辑 ip-photo-shot-plan.md 必须触发签名更新');
+  } finally {
+    fs.rmSync(tmpOvDir, { recursive: true, force: true });
+  }
 });

@@ -13,8 +13,19 @@ interface RealismSkillPickerProps {
   value: string;
   onChange: (nextId: string) => void;
   variant?: 'card' | 'inline';
+  finishScope?: 'photo-shoot' | 'post';
   disabled?: boolean;
   title?: string;
+}
+
+function getEffectiveDegradePreset(
+  sk: PhotoRealismSkillPublic,
+  finishScope: 'photo-shoot' | 'post'
+) {
+  if (finishScope === 'photo-shoot' && sk.photoShootDegradePreset !== undefined) {
+    return sk.photoShootDegradePreset;
+  }
+  return sk.degradePreset;
 }
 
 export const RealismSkillPicker: React.FC<RealismSkillPickerProps> = ({
@@ -22,6 +33,7 @@ export const RealismSkillPicker: React.FC<RealismSkillPickerProps> = ({
   value,
   onChange,
   variant = 'card',
+  finishScope = 'post',
   disabled = false,
   title = '去 AI 感摄影 Skill',
 }) => {
@@ -40,13 +52,14 @@ export const RealismSkillPicker: React.FC<RealismSkillPickerProps> = ({
         <div className="realism-inline-pills">
           {skills.map((sk) => {
             const active = effectiveValue === sk.id;
+            const effPreset = getEffectiveDegradePreset(sk, finishScope);
             return (
               <button
                 key={sk.id}
                 type="button"
                 disabled={disabled}
                 className={`ps-mini-pill ${active ? 'active' : ''}`}
-                title={`${sk.name} · ${sk.tagline}（来源：${sk.sourceLabel}${sk.packageFormat === 'directory' ? ` · 多页渐进翻阅` : ''}${sk.degradePreset && sk.degradePreset !== 'off' ? ` · 真实微降质` : ''}）`}
+                title={`${sk.name} · ${sk.tagline}（来源：${sk.sourceLabel}${sk.packageFormat === 'directory' ? ` · 多页渐进翻阅` : ''}${effPreset && effPreset !== 'off' ? ` · 真实微降质` : ''}）`}
                 onClick={() => onChange(sk.id)}
               >
                 {sk.shortLabel}
@@ -113,9 +126,10 @@ export const RealismSkillPicker: React.FC<RealismSkillPickerProps> = ({
                 {activeSkill.packageFormat === 'directory' && (activeSkill.subfileCount || 0) > 0
                   ? ` · 按需翻阅 ${activeSkill.subfileCount} 份参考页`
                   : ''}
-                {activeSkill.degradePreset && activeSkill.degradePreset !== 'off'
-                  ? ' · 物理成像微降质'
-                  : ''}
+                {(() => {
+                  const effPreset = getEffectiveDegradePreset(activeSkill, finishScope);
+                  return effPreset && effPreset !== 'off' ? ' · 物理成像微降质' : '';
+                })()}
               </span>
             )}
           </>

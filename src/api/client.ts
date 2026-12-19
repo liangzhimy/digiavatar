@@ -250,6 +250,18 @@ export const api = {
       }
     ),
 
+  retryPhotoShootCandidateQa: (shootId: string, candidateId: string) =>
+    requestJson<{
+      shoot: IpPhotoShootEntity;
+      candidate?: CandidateImage;
+      deduped?: boolean;
+    }>(
+      `/api/photo-shoots/${encodeURIComponent(shootId)}/candidates/${encodeURIComponent(candidateId)}/qa-retry`,
+      {
+        method: 'POST',
+      }
+    ),
+
   refinePhotoShootCandidateRealism: (
     shootId: string,
     candidateId: string,

@@ -14,6 +14,7 @@ import {
   buildPhotoShootReferenceSlots,
   buildReferencePhotoDnaContext,
   formatReferenceDnaSummary,
+  parseAndValidateShotPlan,
 } from '../agents/photoShootAgent.js';
 import {
   createAndGeneratePhotoShoot,
@@ -523,4 +524,33 @@ test('实拍参考图融图 4：异步后台拍摄与多企划批量拍摄均共
   } finally {
     if (fs.existsSync(tmpStore)) fs.unlinkSync(tmpStore);
   }
+});
+
+test('实拍参考图融图 5：无锁脸图仅有氛围图时严禁借用氛围人物身份', () => {
+  const noFacePersona = createPersonaEntity({ name: '无锁脸测试' });
+  noFacePersona.coverImageUrl = undefined;
+  for (const v of noFacePersona.variants) {
+    v.committedImageUrl = undefined;
+    v.candidates = [];
+  }
+  const slots = buildPhotoShootReferenceSlots({
+    persona: noFacePersona,
+    styleReferenceImageUrl: '/media/vibe-only.jpg',
+    styleReferenceMode: 'close_vibe',
+  });
+  assert.deepEqual(
+    slots.map((s) => ({ index: s.index, kind: s.kind })),
+    [{ index: 1, kind: 'style_ref' }]
+  );
+
+  // 如果模型错误把氛围图 <Picture 1> 当作 face_lock，校验器必须纠正并重建分工
+  const reconciled = parseAndValidateShotPlan(
+    {
+      framing: 'waist_up',
+      references: [{ tag: '<Picture 1>', kind: 'face_lock' }],
+    },
+    slots
+  );
+  assert.equal(reconciled?.referenceReconciled, true);
+  assert.deepEqual(reconciled?.references, [{ tag: '<Picture 1>', kind: 'style_ref' }]);
 });

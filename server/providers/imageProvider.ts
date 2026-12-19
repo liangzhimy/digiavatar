@@ -6,6 +6,7 @@ import { MEDIA_DIR, YOLIOKU_MEDIA_DIR } from '../paths.js';
 import type {
   AspectRatio,
   ImageChannelConfig,
+  ImageGenerationDiagnostics,
   ImageRoutingStrategy,
   PhotoDegradePreset,
   ProviderSettings,
@@ -19,6 +20,7 @@ export interface GeneratedImageResult {
   modelLabel: string;
   aspectRatio: AspectRatio;
   channelId?: string;
+  diagnostics?: ImageGenerationDiagnostics;
 }
 
 export interface PreparedRefImage {
@@ -637,6 +639,8 @@ export async function generateImageWithProvider(params: {
 
   let outBuf: Buffer | null = null;
   let usedChannel: ImageChannelConfig | null = null;
+  let finalDiagnostics: ImageGenerationDiagnostics | undefined;
+  let failedChannelAttempts = 0;
 
   for (const channel of attemptOrder) {
     if (params.signal?.aborted) {
@@ -718,16 +722,19 @@ export async function generateImageWithProvider(params: {
     const semKey = channels.length === 1 ? GLOBAL_SEMAPHORE_KEY : `ch:${channel.id}`;
 
     try {
-      const buf = await runWithChannelConcurrencySlot(
+      const attemptResult = await runWithChannelConcurrencySlot(
         semKey,
         channel.maxConcurrency,
         async () => {
           let includeFidelity = initialIncludeFidelity;
           let includeQuality = initialIncludeQuality;
-          let res = await tryCall(primarySize, includeFidelity, includeQuality);
+          let actualSize = primarySize;
+          let retries = 0;
+          let res = await tryCall(actualSize, includeFidelity, includeQuality);
 
           if (!res.ok && includeFidelity && (res.status === 400 || res.status === 422)) {
-            const retryWithoutFidelity = await tryCall(primarySize, false, includeQuality);
+            retries += 1;
+            const retryWithoutFidelity = await tryCall(actualSize, false, includeQuality);
             if (retryWithoutFidelity.ok) {
               channelNoFidelityHosts.add(baseUrl);
             }
@@ -735,13 +742,19 @@ export async function generateImageWithProvider(params: {
             includeFidelity = false;
           }
 
+          const isPureSizeError =
+            /size|dimension|step|edge|1824x1024|1152x1536|1536x1152|1024x1824/i.test(res.text) &&
+            !/quality/i.test(res.text);
+
           if (
             !res.ok &&
             includeQuality &&
+            !isPureSizeError &&
             (res.status === 400 || res.status === 422) &&
             /quality|unknown_parameter|invalid_value|unsupported/i.test(res.text)
           ) {
-            const retryWithoutQuality = await tryCall(primarySize, includeFidelity, false);
+            retries += 1;
+            const retryWithoutQuality = await tryCall(actualSize, includeFidelity, false);
             if (retryWithoutQuality.ok) {
               channelNoQualityHosts.add(baseUrl);
             }
@@ -755,7 +768,10 @@ export async function generateImageWithProvider(params: {
             (res.status === 400 || res.status === 422) &&
             /size|dimension|invalid_value|step|edge|1824x1024|1152x1536|1536x1152|1024x1824/i.test(res.text)
           ) {
-            res = await tryCall(fallbackSize, false, includeQuality);
+            retries += 1;
+            actualSize = fallbackSize;
+            includeFidelity = false;
+            res = await tryCall(actualSize, includeFidelity, includeQuality);
           }
 
           if (!res.ok) {
@@ -768,25 +784,50 @@ export async function generateImageWithProvider(params: {
             throw err;
           }
 
-          return extractImageBufferFromApiResponse(res.text, fetchImpl);
+          const buffer = await extractImageBufferFromApiResponse(res.text, fetchImpl);
+          return {
+            buffer,
+            actualSize,
+            includeFidelity,
+            includeQuality,
+            retries,
+          };
         },
         params.signal
       );
 
       clearImageChannelCooldown(channel.id);
-      const elapsedSec = ((nowFn() - startedAt) / 1000).toFixed(1);
+      const elapsedMs = Math.max(0, nowFn() - startedAt);
+      const elapsedSec = (elapsedMs / 1000).toFixed(1);
       if (channels.length > 1) {
         console.info(
-          `[imageProvider] ok channel=${channel.id} model=${model} mode=${isEdit ? 'edit' : 'gen'} elapsed=${elapsedSec}s`
+          `[imageProvider] ok channel=${channel.id} model=${model} mode=${isEdit ? 'edit' : 'gen'} size=${attemptResult.actualSize} qualitySent=${attemptResult.includeQuality} fidelitySent=${attemptResult.includeFidelity} retries=${attemptResult.retries} elapsed=${elapsedSec}s`
         );
       }
-      outBuf = buf;
+      outBuf = attemptResult.buffer;
       usedChannel = channel;
+      finalDiagnostics = {
+        channelId: channel.id,
+        model,
+        mode: isEdit ? 'edit' : 'generation',
+        requestedSize: primarySize,
+        actualRequestSize: attemptResult.actualSize,
+        sizeFallbackUsed: attemptResult.actualSize !== primarySize,
+        requestedQuality: params.quality,
+        qualitySent: Boolean(attemptResult.includeQuality && params.quality),
+        requestedInputFidelity: isEdit ? params.inputFidelity : undefined,
+        inputFidelitySent: Boolean(isEdit && attemptResult.includeFidelity && params.inputFidelity),
+        upstreamExecutionConfirmed: 'unknown',
+        retries: attemptResult.retries,
+        failedChannelAttempts,
+        elapsedMs,
+      };
       break;
     } catch (err) {
       if (params.signal?.aborted) {
         throw err;
       }
+      failedChannelAttempts += 1;
       const message = err instanceof Error ? err.message : String(err);
       const explicitCooldown =
         err && typeof err === 'object' && 'cooldownMs' in err
@@ -826,5 +867,6 @@ export async function generateImageWithProvider(params: {
     modelLabel: usedChannel.model.trim() || 'gpt-image-2.6',
     aspectRatio: params.aspectRatio,
     channelId: usedChannel.id,
+    diagnostics: finalDiagnostics,
   };
 }

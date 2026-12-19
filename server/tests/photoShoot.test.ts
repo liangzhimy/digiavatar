@@ -17,17 +17,27 @@ import {
   buildPhotoShootDirectorContext,
   buildPhotoShootQaContext,
   buildPhotoShootReferenceSlots,
+  parseAndValidateShotPlan,
+  parsePhotoShootVisionQaOutput,
+  preparePhotoShootQaAttachments,
+  rebindQaFixPromptReferences,
+  resolvePhotoShootDirectorStrategy,
+  runPhotoShootVisionQa,
+  validatePromptReferenceTagsAgainstSlots,
 } from '../agents/photoShootAgent.js';
 import {
   applyPhotoShootQaFix,
+  buildPhotoShootImageRequest,
   createAndGeneratePhotoShoot,
   deletePhotoCampaign,
   deletePhotoShoot,
+  deletePhotoShootCandidate,
   generateAndSavePhotoCampaigns,
   getPhotoShootById,
   listPhotoCampaigns,
   listPhotoShoots,
   previewPhotoIdeaShots,
+  retryPhotoShootCandidateQa,
   startBatchCampaignShoots,
   startPhotoShootBackgroundJob,
   updatePhotoShoot,
@@ -35,7 +45,7 @@ import {
 import { createIpPostFromPhotoShoot } from '../ip/ipPostService.js';
 import { createVideoClip } from '../video/videoWorkbenchService.js';
 import { createPersonaEntity, loadStore, mutateStore } from '../store.js';
-import { sanitizePhotoShootForClient } from '../index.js';
+import { sanitizePhotoShootForClient, sanitizeVisionQaForClient } from '../index.js';
 import { resolveImageApiSize } from '../providers/imageProvider.js';
 import { PROJECT_ROOT } from '../paths.js';
 import {
@@ -944,6 +954,659 @@ test('场景写真 10：默认统一 9:16 竖屏 + 切换抖音/视频号不被�
       }
     );
     assert.equal(wxPreview.aspectRatio, '16:9');
+  } finally {
+    fs.rmSync(tmpStore, { force: true });
+  }
+});
+
+test('场景写真 11（P0 审图可靠性）：Zod 严格校验、异常零误报通过、附件顺序对齐与无锁脸图禁止宣称验脸', async () => {
+  const checkedAt = '2026-12-20T00:00:00.000Z';
+  const rubricSource = 'ip-photo-qa';
+
+  // 1) 合法 pass（问题为空）
+  const validPass = parsePhotoShootVisionQaOutput(
+    JSON.stringify({
+      status: 'pass',
+      summary: '光影与人物身份均自然一致',
+      issues: [],
+      dimensions: [
+        { dimension: 'identity', status: 'pass', summary: '五官一致' },
+        { dimension: 'lighting', status: 'pass', summary: '受光自然' },
+      ],
+    }),
+    { checkedAt, rubricSource, hasFaceRef: true, hasProductRef: false }
+  );
+  assert.equal(validPass.status, 'pass');
+  assert.equal(validPass.issues.length, 0);
+  assert.equal(validPass.suggestedFixPrompt, undefined);
+
+  // 2) pass 带有效缺陷 => 有效问题优先于 pass，强制转为 warning
+  const passWithIssue = parsePhotoShootVisionQaOutput(
+    JSON.stringify({
+      status: 'pass',
+      summary: '整体可以但视线有偏差',
+      issues: [
+        {
+          category: '拍摄意图',
+          severity: 'medium',
+          region: '眼睛与视线',
+          evidence: '计划看向面包，但画面视线偏向画外左侧',
+          description: '视线未落在刀刃与面包接触点',
+          fixHint: '调整眼神朝下看向面包',
+          targetFix: '让视线自然落向砧板上的面包',
+        },
+      ],
+      dimensions: [
+        { dimension: 'identity', status: 'pass', summary: '五官一致' },
+        { dimension: 'intent', status: 'warning', summary: '视线未落到面包上' },
+      ],
+      suggestedFixPrompt: 'Change: shift gaze down toward the bread on <Picture 1>.',
+    }),
+    { checkedAt, rubricSource, hasFaceRef: true, hasProductRef: false }
+  );
+  assert.equal(passWithIssue.status, 'warning');
+  assert.equal(passWithIssue.issues.length, 1);
+  assert.equal(passWithIssue.issues[0]?.region, '眼睛与视线');
+  assert.equal(
+    passWithIssue.dimensions?.find((d) => d.dimension === 'intent')?.status,
+    'issue',
+    '分项维度 warning 应归一化为 issue 而非误判整份结果异常'
+  );
+
+  // 3) 所有异常样例错误通过数必须为 0，且绝不转成重画请求
+  const invalidPayloads = [
+    '',
+    '{broken-json',
+    '{}',
+    JSON.stringify({ status: 'ok', issues: [] }),
+    JSON.stringify({ status: 'pass' }), // 缺 issues 数组
+    JSON.stringify({ status: 'warning', issues: [] }), // 空 warning
+    JSON.stringify({
+      status: 'warning',
+      issues: [{ category: '光影', severity: 'medium', description: '   ' }], // 空描述
+    }),
+    JSON.stringify({
+      status: 'warning',
+      issues: [{ category: '光影', severity: 'critical', description: '异常严重度' }],
+    }),
+  ];
+  let falsePassCount = 0;
+  for (const raw of invalidPayloads) {
+    const out = parsePhotoShootVisionQaOutput(raw, { checkedAt, rubricSource, hasFaceRef: true });
+    if (out.status === 'pass') falsePassCount += 1;
+    assert.equal(out.status, 'error', `异常输出必须返回 error: ${raw}`);
+    assert.equal(out.errorCode, 'qa_invalid_output');
+    assert.equal(out.suggestedFixPrompt, undefined, '解析失败不得转换成重画请求');
+  }
+  assert.equal(falsePassCount, 0);
+
+  // 4) 无锁脸图时，identity 维度绝不可宣称已验证通过
+  const noFacePass = parsePhotoShootVisionQaOutput(
+    JSON.stringify({
+      status: 'pass',
+      summary: '画面自然',
+      issues: [],
+      dimensions: [
+        { dimension: 'identity', status: 'pass', summary: '宣称五官一致' },
+        { dimension: 'product', status: 'pass', summary: '无商品却宣称通过' },
+      ],
+    }),
+    { checkedAt, rubricSource, hasFaceRef: false, hasProductRef: false }
+  );
+  assert.equal(noFacePass.dimensions?.find((d) => d.dimension === 'identity')?.status, 'not_verifiable');
+  assert.equal(noFacePass.dimensions?.find((d) => d.dimension === 'product')?.status, 'not_applicable');
+
+  // 5) 缺失锁脸图但存在商品图：直接返回 qa_reference_missing，绝不跳过改编号
+  const missingFacePrep = await preparePhotoShootQaAttachments(
+    {
+      candidateImageUrl: '/media/cand.png',
+      faceLockImageUrl: '/media/missing-face.png',
+      productImageUrl: '/media/prod.png',
+    },
+    async (url) => (url.includes('missing-face') ? null : `data:image/jpeg;base64,FAKE_${url}`)
+  );
+  assert.equal(missingFacePrep.ok, false);
+  if (!missingFacePrep.ok) {
+    assert.equal(missingFacePrep.errorCode, 'qa_reference_missing');
+    assert.deepEqual(missingFacePrep.missingKinds, ['face_lock']);
+  }
+
+  // 端到端 runPhotoShootVisionQa：缺锁脸图时根本不发模型请求
+  let modelCalled = false;
+  const qaMissingFace = await runPhotoShootVisionQa({
+    candidateImageUrl: '/media/cand.png',
+    faceLockImageUrl: '/media/missing-face.png',
+    productImageUrl: '/media/prod.png',
+    sceneName: '持商品近景',
+    aspectRatio: '3:4',
+    settings: MOCK_SETTINGS,
+    loadDataUriFn: async (url) =>
+      url.includes('missing-face') ? null : 'data:image/jpeg;base64,FAKE',
+    createClientFn: () =>
+      ({
+        channel: { modelName: 'gpt-test', isDeepseekOfficial: false },
+        client: {
+          chat: {
+            completions: {
+              create: async () => {
+                modelCalled = true;
+                return { choices: [{ message: { content: '{"status":"pass","issues":[]}' } }] };
+              },
+            },
+          },
+        },
+      }) as never,
+  });
+  assert.equal(modelCalled, false, '锁脸图缺失时不得发往模型导致商品图错位顶替');
+  assert.equal(qaMissingFace.status, 'error');
+  assert.equal(qaMissingFace.errorCode, 'qa_reference_missing');
+
+  // 6) 关闭视觉通道（DeepSeek 文本通道 / 未配置密钥）与超时均返回脱敏 error
+  const qaDeepseek = await runPhotoShootVisionQa({
+    candidateImageUrl: '/media/cand.png',
+    sceneName: '测试',
+    aspectRatio: '3:4',
+    settings: { ...MOCK_SETTINGS, agentProvider: 'deepseek', deepseekApiKey: 'sk-ds' },
+  });
+  assert.equal(qaDeepseek.status, 'error');
+  assert.equal(qaDeepseek.errorCode, 'qa_channel_unsupported');
+
+  const qaTimeout = await runPhotoShootVisionQa({
+    candidateImageUrl: '/media/cand.png',
+    sceneName: '测试',
+    aspectRatio: '3:4',
+    settings: MOCK_SETTINGS,
+    timeoutMs: 15,
+    loadDataUriFn: async () => 'data:image/jpeg;base64,FAKE',
+    createClientFn: () =>
+      ({
+        channel: { modelName: 'gpt-test', isDeepseekOfficial: false },
+        client: {
+          chat: {
+            completions: {
+              create: async (_body: unknown, opts?: { signal?: AbortSignal }) =>
+                await new Promise((_resolve, reject) => {
+                  opts?.signal?.addEventListener('abort', () => {
+                    const e = new Error('QA_TIMEOUT');
+                    e.name = 'AbortError';
+                    reject(e);
+                  });
+                }),
+            },
+          },
+        },
+      }) as never,
+  });
+  assert.equal(qaTimeout.status, 'error');
+  assert.equal(qaTimeout.errorCode, 'qa_timeout');
+  assert.equal(qaTimeout.suggestedFixPrompt, undefined);
+});
+
+test('场景写真 12（P0 异步并发与安全）：删除候选回调、防重复点击重新质检、版本防覆盖与脱敏门禁', async () => {
+  const tmpStore = path.join(os.tmpdir(), `avator-photo-qa-race-${Date.now()}.json`);
+  try {
+    const persona = createPersonaEntity({
+      name: '林知夏',
+      initialImageUrl: '/media/face-lock.png',
+    });
+    mutateStore((s) => {
+      s.personas = [persona];
+      s.photoShoots = [];
+    }, tmpStore);
+
+    let releaseFirstQa!: () => void;
+    const firstQaGate = new Promise<void>((resolve) => {
+      releaseFirstQa = resolve;
+    });
+    let qaCalls = 0;
+    let genCalls = 0;
+
+    // 1) 首轮出图成功（2 张），QA 慢返回；期间删除第 2 张候选图，QA 结束不得报错或写回已删候选
+    const out = await createAndGeneratePhotoShoot(
+      {
+        personaId: persona.id,
+        sceneId: 'cafe-work',
+        aspectRatio: '3:4',
+        batchCount: 2,
+      },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: MOCK_SETTINGS,
+        planPromptFn: async () => ({
+          directorSummary: '窗边半身抓拍',
+          imagePrompt: 'PROMPT <Picture 1>',
+        }),
+        generateImageFn: async () => {
+          genCalls += 1;
+          return {
+            imageUrl: `/media/qa-race-${genCalls}.png`,
+            modelLabel: 'secret-model',
+            aspectRatio: '3:4',
+          };
+        },
+        runQaFn: async () => {
+          qaCalls += 1;
+          await firstQaGate;
+          return {
+            status: 'error',
+            summary: '模拟失败：Bearer sk-secret-token-12345 https://internal.invalid/err',
+            issues: [],
+            errorCode: 'qa_provider_unavailable',
+            retryable: true,
+            checkedAt: new Date().toISOString(),
+            rubricSource: 'ip-photo-qa',
+          };
+        },
+      }
+    );
+
+    // 质检失败绝不改变生图成功数与失败数
+    assert.equal(out.succeededCount, 2);
+    assert.equal(out.failedCount, 0);
+
+    const cand1Id = out.shoot.candidates[0]!.id;
+    const cand2Id = out.shoot.candidates[1]!.id;
+
+    // 删除 cand2 后放行首轮 QA
+    deletePhotoShootCandidate(out.shoot.id, cand2Id, tmpStore);
+    releaseFirstQa();
+    await out.qaPromise;
+
+    const afterFirstQa = getPhotoShootById(out.shoot.id, tmpStore)!;
+    assert.equal(afterFirstQa.candidates.length, 1, '已删除候选不应被异步 QA 复活');
+    assert.equal(afterFirstQa.candidates[0]?.qaReview?.status, 'error');
+
+    // 客户端脱敏：过滤密钥/URL/内部信息并返回稳定 errorCode 与 actionHint
+    const sanitized = sanitizePhotoShootForClient(afterFirstQa);
+    const serialized = JSON.stringify(sanitized);
+    assert.equal(serialized.includes('sk-secret-token-12345'), false);
+    assert.equal(serialized.includes('https://internal.invalid'), false);
+    assert.equal(sanitized.candidates[0]?.qaReview?.errorCode, 'qa_provider_unavailable');
+    assert.equal(sanitized.candidates[0]?.qaReview?.actionHint, 'retry_qa');
+    assert.equal(sanitized.candidates[0]?.qaReview?.hasAutoFix, false);
+
+    // 2) 重复点击重新质检：仅执行 1 次审图，不调用生图，且防止并发重入
+    let releaseRetryQa!: () => void;
+    const retryGate = new Promise<void>((resolve) => {
+      releaseRetryQa = resolve;
+    });
+    let retryQaCalls = 0;
+
+    const retry1 = await retryPhotoShootCandidateQa(
+      { shootId: out.shoot.id, candidateId: cand1Id },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: MOCK_SETTINGS,
+        generateImageFn: async () => {
+          throw new Error('重新质检严禁调用生图接口');
+        },
+        runQaFn: async () => {
+          retryQaCalls += 1;
+          await retryGate;
+          return {
+            status: 'pass',
+            summary: '复检通过',
+            issues: [],
+            checkedAt: new Date().toISOString(),
+            rubricSource: 'ip-photo-qa',
+          };
+        },
+      }
+    );
+    assert.equal(retry1.deduped, false);
+
+    const retry2 = await retryPhotoShootCandidateQa(
+      { shootId: out.shoot.id, candidateId: cand1Id },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: MOCK_SETTINGS,
+        runQaFn: async () => {
+          retryQaCalls += 1;
+          return {
+            status: 'error',
+            summary: '不应触发的重复调用',
+            issues: [],
+            checkedAt: new Date().toISOString(),
+            rubricSource: 'ip-photo-qa',
+          };
+        },
+      }
+    );
+    assert.equal(retry2.deduped, true, '重复点击重试必须防重入');
+    releaseRetryQa();
+    await retry1.qaPromise;
+    assert.equal(retryQaCalls, 1);
+
+    const afterRetry = getPhotoShootById(out.shoot.id, tmpStore)!;
+    assert.equal(afterRetry.candidates[0]?.qaReview?.status, 'pass');
+    assert.equal(afterRetry.candidates[0]?.qaReview?.runVersion, 2);
+    assert.equal(genCalls, 2, '重试质检后生图次数必须保持不变');
+
+    // 3) 过期版本回调不覆盖最新结果
+    let releaseStale!: () => void;
+    const staleGate = new Promise<void>((resolve) => {
+      releaseStale = resolve;
+    });
+    const r3 = await retryPhotoShootCandidateQa(
+      { shootId: out.shoot.id, candidateId: cand1Id },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: MOCK_SETTINGS,
+        runQaFn: async () => {
+          await staleGate;
+          return {
+            status: 'error',
+            summary: '过期旧结果',
+            issues: [],
+            errorCode: 'qa_timeout',
+            checkedAt: new Date().toISOString(),
+            rubricSource: 'ip-photo-qa',
+          };
+        },
+      }
+    );
+    // 模拟外部已写入更高版本（runVersion=5）
+    mutateStore((s) => {
+      const sh = (s.photoShoots || []).find((x) => x.id === out.shoot.id);
+      const c = sh?.candidates.find((x) => x.id === cand1Id);
+      if (c) {
+        c.qaReview = {
+          status: 'pass',
+          summary: '最新版本已通过',
+          issues: [],
+          runVersion: 5,
+          checkedAt: new Date().toISOString(),
+          rubricSource: 'ip-photo-qa',
+        };
+      }
+    }, tmpStore);
+    releaseStale();
+    await r3.qaPromise;
+
+    const afterStale = getPhotoShootById(out.shoot.id, tmpStore)!;
+    assert.equal(afterStale.candidates[0]?.qaReview?.runVersion, 5);
+    assert.equal(afterStale.candidates[0]?.qaReview?.summary, '最新版本已通过');
+
+    // 4) 前端组件回归门禁：显示「质检未完成」「重新质检」，且移除前端硬编码 photorealistic-prompt 覆盖
+    const viewCode = fs.readFileSync(
+      path.join(PROJECT_ROOT, 'src', 'components', 'PhotoShootView.tsx'),
+      'utf8'
+    );
+    assert.ok(viewCode.includes('质检未完成'));
+    assert.ok(viewCode.includes('重新质检'));
+    assert.ok(viewCode.includes('未质检'));
+    assert.equal(
+      viewCode.includes("skill.id === 'photorealistic-prompt'"),
+      false,
+      '前端不得重复按摄影包 ID 硬编码覆盖 photoFinish，应只展示服务端下发字段'
+    );
+
+    // 额外验证 sanitizeVisionQaForClient 对 warning/pass/error 的稳定输出
+    const sanErr = sanitizeVisionQaForClient({
+      status: 'error',
+      summary: 'error sk-abcdef1234567890',
+      issues: [],
+      suggestedFixPrompt: 'MUST_NOT_ENABLE_AUTOFIX',
+      errorCode: 'qa_invalid_output',
+      checkedAt: new Date().toISOString(),
+      rubricSource: 'secret-path',
+    });
+    assert.equal(sanErr?.hasAutoFix, false);
+    assert.equal(sanErr?.errorCode, 'qa_invalid_output');
+    assert.equal(JSON.stringify(sanErr).includes('sk-abcdef1234567890'), false);
+    assert.equal(JSON.stringify(sanErr).includes('secret-path'), false);
+  } finally {
+    fs.rmSync(tmpStore, { force: true });
+  }
+});
+
+test('场景写真 13（P1 结构化拍摄计划 + 统一管线 + 意图审图与重修重绑定复审）', async () => {
+  const persona = createPersonaEntity({
+    name: '林知夏',
+    initialImageUrl: '/media/face-lock.png',
+  });
+
+  // 1) 独立策略开关默认 legacy，与基线等价；开启 structured_plan 加载 ip-photo-shot-plan
+  assert.equal(resolvePhotoShootDirectorStrategy(undefined, undefined), 'legacy');
+  assert.equal(resolvePhotoShootDirectorStrategy(undefined, 'structured_plan'), 'structured_plan');
+  assert.equal(resolvePhotoShootDirectorStrategy('legacy', 'structured_plan'), 'legacy');
+
+  const slots = buildPhotoShootReferenceSlots({
+    persona,
+    productImageUrl: '/media/serum.png',
+    productName: '草本精华液',
+  });
+
+  const legacyCtx = buildPhotoShootDirectorContext({
+    persona,
+    aspectRatio: '3:4',
+    customPromptNote: '早上在厨房切面包，朋友从侧面拍半身',
+    directorStrategy: 'legacy',
+    slots,
+  });
+  assert.equal(legacyCtx.loadedOverlays.includes('ip-photo-shot-plan'), false);
+
+  const planCtx = buildPhotoShootDirectorContext({
+    persona,
+    aspectRatio: '3:4',
+    customPromptNote: '早上在厨房切面包，朋友从侧面拍半身',
+    directorStrategy: 'structured_plan',
+    slots,
+  });
+  assert.ok(planCtx.loadedOverlays.includes('ip-photo-shot-plan'));
+  assert.ok(planCtx.instructions.includes('allowTextOnProduct'));
+
+  // 2) parseAndValidateShotPlan：缺失兼容、合法保留、越界/错配重建分工
+  assert.equal(parseAndValidateShotPlan(undefined, slots), undefined);
+  const validPlan = parseAndValidateShotPlan(
+    {
+      framing: 'waist_up',
+      cameraPosition: '右前方约一米，胸口高度',
+      gazeTarget: '刀刃与面包的接触点',
+      contact: '一手握刀柄，另一手扶稳面包远端，手指避开刀刃',
+      lightEvidence: ['左窗照亮袖口和面包上沿', '面包底部在砧板上形成接触阴影'],
+      focus: '眼睛和手部可辨，远处柜门略软',
+      subjectCount: 1,
+      allowTextOnProduct: true,
+      references: [
+        { tag: '<Picture 1>', kind: 'face_lock' },
+        { tag: '<Picture 2>', kind: 'product' },
+      ],
+    },
+    slots
+  );
+  assert.ok(validPlan);
+  assert.equal(validPlan.referenceReconciled, undefined);
+  assert.equal(validPlan.references.length, 2);
+
+  // 引用冲突：越界 <Picture 5> + 错配 kind => 用实际槽位重建分工
+  const conflictPlan = parseAndValidateShotPlan(
+    {
+      framing: 'full_length',
+      references: [
+        { tag: '<Picture 1>', kind: 'product' },
+        { tag: '<Picture 5>', kind: 'face_lock' },
+      ],
+    },
+    slots
+  );
+  assert.equal(conflictPlan?.referenceReconciled, true);
+  assert.deepEqual(conflictPlan?.references, [
+    { tag: '<Picture 1>', kind: 'face_lock' },
+    { tag: '<Picture 2>', kind: 'product' },
+  ]);
+
+  // 3) 提示词越界标签检测（不做全局字符串替换）
+  assert.equal(
+    validatePromptReferenceTagsAgainstSlots('Keep <Picture 1> and <Picture 2>', slots).valid,
+    true
+  );
+  const badTags = validatePromptReferenceTagsAgainstSlots('Use <Picture 3> here', slots);
+  assert.equal(badTags.valid, false);
+  assert.deepEqual(badTags.invalidTags, ['<Picture 3>']);
+
+  // 4) 统一请求构造在越界标签时拒绝
+  assert.throws(
+    () =>
+      buildPhotoShootImageRequest({
+        prep: {
+          aspectRatio: '3:4',
+          isRealisticStyle: true,
+          slots,
+        },
+        prompt: 'Bad <Picture 9>',
+        settings: MOCK_SETTINGS,
+      }),
+    /未挂载的参考图编号/
+  );
+
+  // 5) 意图审图上下文 + 审图有氛围图/重修无氛围图时的标签重绑定 + 复审上下文
+  const qaWithPlan = buildPhotoShootQaContext({
+    sceneName: '厨房切面包',
+    aspectRatio: '3:4',
+    attachments: [
+      { index: 1, kind: 'candidate', label: '待检场景写真成片' },
+      { index: 2, kind: 'face_lock', label: '【锁脸母版】' },
+      { index: 3, kind: 'style_ref', label: '【实拍氛围参考图】' },
+      { index: 4, kind: 'product', label: '【同框商品原图】' },
+    ],
+    shotPlan: validPlan,
+  });
+  assert.ok(qaWithPlan.promptText.includes('刀刃与面包的接触点'));
+  assert.ok(qaWithPlan.promptText.includes('第 4 张（<Picture 4>）'));
+
+  const rebound = rebindQaFixPromptReferences(
+    'Change: fix bottle label from <Picture 4> on <Picture 1>. Preserve face from <Picture 2> and lighting from <Picture 3>.',
+    ['face_lock', 'style_ref', 'product'],
+    ['face_lock', 'product']
+  );
+  assert.equal(rebound.remapped, true);
+  assert.ok(rebound.prompt.includes('bottle label from <Picture 3>'));
+  assert.ok(rebound.prompt.includes('face from <Picture 2>'));
+  assert.equal(rebound.prompt.includes('<Picture 4>'), false);
+  assert.deepEqual(rebound.droppedKinds, ['style_ref']);
+
+  // 端到端重修：保留原图和重修图、记录 editScope、复审收到 priorFixContext + shotPlan
+  const tmpStore = path.join(os.tmpdir(), `avator-photo-intent-fix-${Date.now()}.json`);
+  try {
+    mutateStore((s) => {
+      s.personas = [persona];
+      s.photoShoots = [];
+    }, tmpStore);
+
+    const seenFixPrompts: string[] = [];
+    const seenQaPayloads: Array<{
+      hasShotPlan: boolean;
+      hasPriorFix: boolean;
+      editScope?: string;
+    }> = [];
+
+    const created = await createAndGeneratePhotoShoot(
+      {
+        personaId: persona.id,
+        aspectRatio: '3:4',
+        customPromptNote: '早上在厨房切面包',
+        styleReferenceImageUrl: '/media/style-ref.png',
+        productImageUrl: '/media/serum.png',
+        productName: '草本精华液',
+        directorStrategy: 'structured_plan',
+        batchCount: 1,
+      },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: MOCK_SETTINGS,
+        extractReferenceDnaFn: async () => null,
+        planPromptFn: async () => ({
+          directorSummary: '厨房窗边切面包半身抓拍',
+          imagePrompt: 'Kitchen bread <Picture 1> <Picture 2> <Picture 3>',
+          shotPlan: validPlan,
+        }),
+        generateImageFn: async () => ({
+          imageUrl: '/media/kitchen-first.png',
+          modelLabel: 'gpt-image-2.6-sunburst',
+          aspectRatio: '3:4',
+        }),
+        runQaFn: async (p) => {
+          seenQaPayloads.push({
+            hasShotPlan: Boolean(p.shotPlan?.gazeTarget),
+            hasPriorFix: Boolean(p.priorFixContext),
+            editScope: p.priorFixContext?.editScope,
+          });
+          return {
+            status: 'warning',
+            summary: '视线略偏离面包',
+            issues: [
+              {
+                category: '拍摄意图',
+                severity: 'medium',
+                region: '视线',
+                evidence: '计划看向面包，但画面视线偏向画外',
+                description: '视线未落向面包',
+                fixHint: '让眼神看向刀刃与面包接触点',
+                targetFix: '视线朝下看向面包',
+              },
+            ],
+            suggestedFixPrompt:
+              'Change: adjust gaze to bread and match product <Picture 4> on <Picture 1>. Preserve <Picture 2> and <Picture 3>.',
+            checkedReferenceKinds: ['face_lock', 'style_ref', 'product'],
+            checkedAt: new Date().toISOString(),
+            rubricSource: 'ip-photo-qa',
+          };
+        },
+      }
+    );
+    await created.qaPromise;
+
+    // 脱敏检查：shotPlan 与 generationDiagnostics 绝不泄露给前端
+    const sanCreated = sanitizePhotoShootForClient(getPhotoShootById(created.shoot.id, tmpStore)!);
+    assert.equal(JSON.stringify(sanCreated).includes('刀刃与面包的接触点'), false);
+
+    const fixed = await applyPhotoShootQaFix(
+      {
+        shootId: created.shoot.id,
+        candidateId: created.shoot.candidates[0]!.id,
+      },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: MOCK_SETTINGS,
+        generateImageFn: async (p) => {
+          seenFixPrompts.push(p.prompt);
+          return {
+            imageUrl: '/media/kitchen-fixed.png',
+            modelLabel: 'gpt-image-2.6-sunburst',
+            aspectRatio: '3:4',
+          };
+        },
+        runQaFn: async (p) => {
+          seenQaPayloads.push({
+            hasShotPlan: Boolean(p.shotPlan?.gazeTarget),
+            hasPriorFix: Boolean(p.priorFixContext),
+            editScope: p.priorFixContext?.editScope,
+          });
+          return {
+            status: 'pass',
+            summary: '视线已修正，身份与构图稳定',
+            issues: [],
+            checkedAt: new Date().toISOString(),
+            rubricSource: 'ip-photo-qa',
+          };
+        },
+      }
+    );
+    await fixed.qaPromise;
+
+    // 原图与重修图均保留，且标签已重绑定（商品从 <Picture 4> -> <Picture 3>）
+    assert.equal(fixed.shoot.candidates.length, 2);
+    assert.equal(fixed.fixedCandidate.editScope, 'whole_image_constrained');
+    assert.equal(fixed.fixedCandidate.parentCandidateId, created.shoot.candidates[0]!.id);
+    assert.ok(seenFixPrompts[0]?.includes('product <Picture 3>'));
+    assert.equal(seenFixPrompts[0]?.includes('<Picture 4>'), false);
+
+    // 首次 QA 收到 shotPlan 无 priorFix，复审 QA 同时收到 shotPlan 与 priorFixContext
+    assert.deepEqual(seenQaPayloads, [
+      { hasShotPlan: true, hasPriorFix: false, editScope: undefined },
+      { hasShotPlan: true, hasPriorFix: true, editScope: 'whole_image_constrained' },
+    ]);
   } finally {
     fs.rmSync(tmpStore, { force: true });
   }
