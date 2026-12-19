@@ -11913,3 +11913,56 @@ button {
   color: #fff;
   border-color: transparent;
 }
+
+/* 窄屏与平板响应式适配（修复 < 860px 时顶栏横向溢出与按钮挤压） */
+@media (max-width: 860px) {
+  .studio-shell {
+    flex-direction: column;
+    height: auto;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  .studio-sidebar {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-right: none;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+
+  .studio-stage.ip-home .stage-topbar {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 12px 14px;
+    gap: 8px;
+  }
+
+  .studio-stage.ip-home .stage-heading {
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .studio-stage.ip-home .stage-serif-title {
+    white-space: nowrap;
+  }
+
+  .op-home-mode-switch {
+    max-width: 100%;
+  }
+
+  .op-header-bar {
+    padding: 10px 12px;
+  }
+
+  .op-two-col {
+    grid-template-columns: 1fr;
+  }
+}
