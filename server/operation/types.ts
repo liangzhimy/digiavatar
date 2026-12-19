@@ -392,3 +392,99 @@ export interface OperationCalendarDay {
   contentPlans: OperationContentPlanRecord[];
   jobs: OperationJobRecord[];
 }
+
+// ==================== Stage 2: Photography, Curation, Grounded Post ====================
+
+export type PhotographyMethodId =
+  | 'front_selfie'
+  | 'mirror_selfie'
+  | 'full_body_mirror_selfie'
+  | 'rear_timer_selfie'
+  | 'phone_stand_shot'
+  | 'friend_candid'
+  | 'natural_candid'
+  | 'distant_street'
+  | 'back_view'
+  | 'first_person_pov'
+  | 'hand_pov'
+  | 'detail_closeup'
+  | 'food_photo'
+  | 'still_life'
+  | 'empty_environment'
+  | 'pet_photo'
+  | 'fixed_camera'
+  | 'life_fragment'
+  | 'video_frame_style';
+
+export type PhotoStyleTag = 'natural' | 'film' | 'video_frame' | 'polaroid';
+
+export type ShotNarrativeRole = 'opening' | 'process' | 'detail' | 'climax' | 'closing';
+
+export interface PhotographyMethodSpec {
+  id: PhotographyMethodId;
+  label: string;
+  category: 'selfie' | 'third_person' | 'pov' | 'no_person' | 'atmospheric';
+  defaultRequiresPerson: boolean;
+  defaultRequiresFaceLock: boolean;
+  requiresCompanion: boolean;
+  requiresSupportDevice: boolean;
+  description: string;
+}
+
+export interface OperationShotPlanRecord {
+  id: string;
+  ownerUserId: string;
+  personaId: string;
+  runId: string | null;
+  planId: string;
+  shootId: string | null;
+  shotIndex: number;
+  shotId: string;
+  methodId: PhotographyMethodId;
+  photoStyle: PhotoStyleTag;
+  shotTitle: string;
+  cameraOwner: 'self' | 'friend' | 'tripod' | 'fixed' | 'none';
+  device: string;
+  distance: string;
+  angle: string;
+  framing: string;
+  action: string;
+  expression: string;
+  outfit: string;
+  location: string;
+  lighting: string;
+  subject: string;
+  requiresPerson: boolean;
+  requiresFaceLock: boolean;
+  assetIds: string[];
+  narrativeRole: ShotNarrativeRole;
+  required: boolean;
+  sceneDetail: string;
+  reshootCount: number;
+  status: 'planned' | 'generated' | 'selected' | 'failed' | 'reshot';
+  candidateId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CurationRejectedCandidate {
+  candidateId: string;
+  shotId?: string;
+  reason: string;
+}
+
+export interface OperationCurationRecord {
+  id: string;
+  ownerUserId: string;
+  personaId: string;
+  planId: string;
+  shootId: string;
+  selectedCandidateIds: string[];
+  coverCandidateId: string | null;
+  rejectedCandidates: CurationRejectedCandidate[];
+  missingRequiredShotIds: string[];
+  needsHumanReview: boolean;
+  reviewReason: string | null;
+  rationaleSummary: string;
+  createdAt: string;
+}

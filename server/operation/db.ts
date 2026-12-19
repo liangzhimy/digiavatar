@@ -265,6 +265,69 @@ const MIGRATIONS: OperationMigration[] = [
         ON operation_content_plans (owner_user_id, persona_id, local_date, status);
     `,
   },
+  {
+    version: 3,
+    name: 'stage2_photography_and_curation',
+    upSql: `
+      CREATE TABLE IF NOT EXISTS operation_shot_plans (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        run_id TEXT,
+        plan_id TEXT NOT NULL,
+        shoot_id TEXT,
+        shot_index INTEGER NOT NULL,
+        shot_id TEXT NOT NULL,
+        method_id TEXT NOT NULL,
+        photo_style TEXT NOT NULL DEFAULT 'natural',
+        shot_title TEXT NOT NULL,
+        camera_owner TEXT NOT NULL,
+        device TEXT NOT NULL,
+        distance TEXT NOT NULL,
+        angle TEXT NOT NULL,
+        framing TEXT NOT NULL,
+        action TEXT NOT NULL,
+        expression TEXT NOT NULL DEFAULT '',
+        outfit TEXT NOT NULL DEFAULT '',
+        location TEXT NOT NULL,
+        lighting TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        requires_person INTEGER NOT NULL DEFAULT 1,
+        requires_face_lock INTEGER NOT NULL DEFAULT 1,
+        asset_ids_json TEXT NOT NULL DEFAULT '[]',
+        narrative_role TEXT NOT NULL DEFAULT 'process',
+        required INTEGER NOT NULL DEFAULT 1,
+        scene_detail TEXT NOT NULL,
+        reshoot_count INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'planned',
+        candidate_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_op_shot_plans_plan
+        ON operation_shot_plans (owner_user_id, persona_id, plan_id, shot_index);
+
+      CREATE TABLE IF NOT EXISTS operation_curation_records (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        plan_id TEXT NOT NULL,
+        shoot_id TEXT NOT NULL,
+        selected_candidate_ids_json TEXT NOT NULL,
+        cover_candidate_id TEXT,
+        rejected_candidates_json TEXT NOT NULL DEFAULT '[]',
+        missing_required_shot_ids_json TEXT NOT NULL DEFAULT '[]',
+        needs_human_review INTEGER NOT NULL DEFAULT 0,
+        review_reason TEXT,
+        rationale_summary TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_op_curation_plan
+        ON operation_curation_records (owner_user_id, persona_id, plan_id, created_at);
+    `,
+  },
 ];
 
 export class OperationDatabase {
