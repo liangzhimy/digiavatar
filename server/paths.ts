@@ -12,6 +12,7 @@ export const YOLIOKU_MEDIA_DIR = path.join(YOLIOKU_DIR, 'media');
 export const YOLIOKU_CATALOG_PATH = path.join(YOLIOKU_DIR, 'catalog.json');
 export const STORE_FILE_PATH = path.join(DATA_DIR, 'store.json');
 export const BILLING_FILE_PATH = path.join(DATA_DIR, 'billing.json');
+export const OPERATIONS_DB_PATH = path.join(DATA_DIR, 'operations.db');
 
 export const SKILLS_ROOT_DIR = path.join(PROJECT_ROOT, 'server', 'skills');
 export const BUILTIN_SKILLS_DIR = path.join(SKILLS_ROOT_DIR, 'builtin');
@@ -22,3 +23,4 @@ export const STAGE_TEMPLATES_DIR = path.join(SKILLS_ROOT_DIR, 'stage-templates')
 export const IP_PLATFORMS_DIR = path.join(SKILLS_ROOT_DIR, 'ip-platforms');
 export const PHOTO_SCENES_DIR = path.join(SKILLS_ROOT_DIR, 'photo-scenes');
 export const PHOTO_REALISM_DIR = path.join(SKILLS_ROOT_DIR, 'photo-realism');
+export const OPERATIONS_SKILLS_DIR = path.join(SKILLS_ROOT_DIR, 'operations');

@@ -10,4 +10,5 @@ data/store.json
 data/store.json.bak
 data/billing.json
 data/billing.json.bak
+data/operations.db*
 .DS_Store

@@ -1,0 +1,239 @@
+import { z } from 'zod';
+
+export type AutonomyMode = 'strict_plan' | 'flexible_daily' | 'explore_interests';
+
+export const AutonomyModeSchema = z.enum([
+  'strict_plan',
+  'flexible_daily',
+  'explore_interests',
+]);
+
+export interface PersonaLifeExtension {
+  city: string;
+  occupation: string;
+  personality: string;
+  values: string[];
+  interests: string[];
+  hobbies: string[];
+  strengths: string[];
+  flaws: string[];
+  lifestyleHabits: string[];
+  spendingHabits: string;
+  socialHabits: string;
+  expressionStyle: string;
+  longTermGoals: string[];
+  currentGoal: string;
+  tabooZones: string[];
+  disclosureText: string;
+  companionSummary?: string;
+}
+
+export const PersonaLifeExtensionSchema = z.object({
+  city: z.string().max(60).default(''),
+  occupation: z.string().max(80).default(''),
+  personality: z.string().max(240).default(''),
+  values: z.array(z.string().max(80)).max(10).default([]),
+  interests: z.array(z.string().max(60)).max(15).default([]),
+  hobbies: z.array(z.string().max(60)).max(15).default([]),
+  strengths: z.array(z.string().max(80)).max(10).default([]),
+  flaws: z.array(z.string().max(80)).max(10).default([]),
+  lifestyleHabits: z.array(z.string().max(100)).max(12).default([]),
+  spendingHabits: z.string().max(160).default(''),
+  socialHabits: z.string().max(160).default(''),
+  expressionStyle: z.string().max(200).default(''),
+  longTermGoals: z.array(z.string().max(120)).max(8).default([]),
+  currentGoal: z.string().max(160).default(''),
+  tabooZones: z.array(z.string().max(80)).max(15).default([]),
+  disclosureText: z.string().max(160).default('本内容由虚拟数字人 AI 创作，属虚构生活企划'),
+  companionSummary: z.string().max(160).optional(),
+});
+
+export interface OperationBudgetConfig {
+  perPostUnits: number;
+  dailyUnits: number;
+  monthlyUnits: number;
+}
+
+export const OperationBudgetConfigSchema = z.object({
+  perPostUnits: z.number().int().min(0).max(10_000),
+  dailyUnits: z.number().int().min(0).max(50_000),
+  monthlyUnits: z.number().int().min(0).max(500_000),
+});
+
+export interface OperationProfileRecord {
+  personaId: string;
+  ownerUserId: string;
+  revision: number;
+  enabled: boolean;
+  autonomyMode: AutonomyMode;
+  timezone: string;
+  wakeTimeLocal: string;
+  postsPerWeek: number;
+  maxPostsPerDay: number;
+  restWeekdays: number[];
+  budget: OperationBudgetConfig;
+  allowAutoReshoot: boolean;
+  maxReshootPerShot: number;
+  primaryPlatformId: string;
+  personaExtension: PersonaLifeExtension;
+  lockedFields: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OperationActivationValidation {
+  valid: boolean;
+  missingFields: Array<{
+    field: string;
+    message: string;
+    remediation: string;
+  }>;
+}
+
+export interface OperationPreviewDay {
+  dayIndex: number;
+  localDate: string;
+  weekday: number;
+  weekdayLabel: string;
+  isRestDay: boolean;
+  plannedCreation: boolean;
+  focusPillar?: string;
+  summary: string;
+  estimatedMinUnits: number;
+  estimatedMaxUnits: number;
+}
+
+export interface OperationPreviewResult {
+  personaId: string;
+  profileRevision: number;
+  timezone: string;
+  startDate: string;
+  days: OperationPreviewDay[];
+  plannedPostCount: number;
+  estimatedWeeklyMinUnits: number;
+  estimatedWeeklyMaxUnits: number;
+  budgetCheck: {
+    withinMonthlyLimit: boolean;
+    withinDailyLimit: boolean;
+    warnings: string[];
+  };
+}
+
+export type OperationRunStatus =
+  | 'planned'
+  | 'running'
+  | 'pausing'
+  | 'paused'
+  | 'cancelled'
+  | 'completed';
+
+export interface OperationRunRecord {
+  id: string;
+  ownerUserId: string;
+  personaId: string;
+  profileRevision: number;
+  profileSnapshot: OperationProfileRecord;
+  status: OperationRunStatus;
+  startLocalDate: string;
+  endLocalDate: string;
+  timezone: string;
+  nextRunAt: string | null;
+  randomSeed: number;
+  lastHeartbeatAt: string | null;
+  pauseReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type OperationJobStep =
+  | 'wake_tick'
+  | 'plan_day_life'
+  | 'plan_content_topic'
+  | 'plan_photography'
+  | 'execute_shoot'
+  | 'wait_qa_and_curate'
+  | 'reshoot_shot'
+  | 'generate_post_work'
+  | 'review_check'
+  | 'update_memory'
+  | 'catchup_life_summary';
+
+export type OperationJobStatus =
+  | 'queued'
+  | 'running'
+  | 'reconciling'
+  | 'succeeded'
+  | 'failed'
+  | 'skipped'
+  | 'cancelled';
+
+export interface OperationJobRecord {
+  id: string;
+  runId: string;
+  ownerUserId: string;
+  personaId: string;
+  localDate: string;
+  step: OperationJobStep;
+  planRevision: number;
+  shotId: string;
+  variant: number;
+  dedupeKey: string;
+  status: OperationJobStatus;
+  leaseOwner: string | null;
+  leaseVersion: number;
+  leaseUntil: string | null;
+  attempt: number;
+  maxAttempts: number;
+  nextRunAt: string;
+  payload: Record<string, unknown>;
+  resultRef: Record<string, unknown> | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  providerRequestId: string | null;
+  providerTaskId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type CostReservationStatus = 'reserved' | 'settled' | 'released' | 'reconciling';
+
+export interface CostReservationRecord {
+  id: string;
+  ownerUserId: string;
+  personaId: string;
+  runId: string | null;
+  jobId: string | null;
+  postKey: string | null;
+  operationKey: string;
+  billingPeriodMonth: string;
+  billingPeriodDate: string;
+  reservedUnits: number;
+  actualUnits: number | null;
+  billingRef: string | null;
+  status: CostReservationStatus;
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BudgetSummary {
+  personaId: string;
+  localDate: string;
+  localMonth: string;
+  limits: OperationBudgetConfig;
+  dailySettled: number;
+  dailyReserved: number;
+  dailyRemaining: number;
+  monthlySettled: number;
+  monthlyReserved: number;
+  monthlyRemaining: number;
+  accountCreditsRemaining: number;
+  reconcilingCount: number;
+}
+
+export interface OperationGlobalState {
+  emergencyStop: boolean;
+  reason: string | null;
+  updatedBy: string | null;
+  updatedAt: string;
+}

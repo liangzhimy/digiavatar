@@ -1,0 +1,305 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { OPERATIONS_DB_PATH } from '../paths.js';
+
+export interface OperationMigration {
+  version: number;
+  name: string;
+  upSql: string;
+}
+
+const MIGRATIONS: OperationMigration[] = [
+  {
+    version: 1,
+    name: 'stage0_core_infrastructure',
+    upSql: `
+      CREATE TABLE IF NOT EXISTS operation_global_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        emergency_stop INTEGER NOT NULL DEFAULT 0,
+        reason TEXT,
+        updated_by TEXT,
+        updated_at TEXT NOT NULL
+      );
+
+      INSERT OR IGNORE INTO operation_global_state (id, emergency_stop, reason, updated_by, updated_at)
+      VALUES (1, 0, NULL, 'system', '1970-01-01T00:00:00.000Z');
+
+      CREATE TABLE IF NOT EXISTS operation_profiles (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        is_latest INTEGER NOT NULL DEFAULT 1,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        autonomy_mode TEXT NOT NULL,
+        timezone TEXT NOT NULL,
+        wake_time_local TEXT NOT NULL DEFAULT '09:00',
+        posts_per_week INTEGER NOT NULL,
+        max_posts_per_day INTEGER NOT NULL DEFAULT 1,
+        rest_weekdays_json TEXT NOT NULL,
+        budget_per_post INTEGER NOT NULL,
+        budget_daily INTEGER NOT NULL,
+        budget_monthly INTEGER NOT NULL,
+        allow_auto_reshoot INTEGER NOT NULL DEFAULT 0,
+        max_reshoot_per_shot INTEGER NOT NULL DEFAULT 1,
+        primary_platform_id TEXT NOT NULL DEFAULT 'xiaohongshu',
+        persona_extension_json TEXT NOT NULL,
+        locked_fields_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(owner_user_id, persona_id, revision)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_op_profiles_latest
+        ON operation_profiles (owner_user_id, persona_id, is_latest);
+
+      CREATE TABLE IF NOT EXISTS operation_runs (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        profile_revision INTEGER NOT NULL,
+        profile_snapshot_json TEXT NOT NULL,
+        status TEXT NOT NULL,
+        start_local_date TEXT NOT NULL,
+        end_local_date TEXT NOT NULL,
+        timezone TEXT NOT NULL,
+        next_run_at TEXT,
+        random_seed INTEGER NOT NULL,
+        last_heartbeat_at TEXT,
+        pause_reason TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_op_runs_owner_persona
+        ON operation_runs (owner_user_id, persona_id, status);
+
+      CREATE TABLE IF NOT EXISTS operation_jobs (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES operation_runs(id),
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        local_date TEXT NOT NULL,
+        step TEXT NOT NULL,
+        plan_revision INTEGER NOT NULL DEFAULT 1,
+        shot_id TEXT NOT NULL DEFAULT '',
+        variant INTEGER NOT NULL DEFAULT 0,
+        dedupe_key TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL,
+        lease_owner TEXT,
+        lease_version INTEGER NOT NULL DEFAULT 0,
+        lease_until TEXT,
+        attempt INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 3,
+        next_run_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        result_ref_json TEXT,
+        error_code TEXT,
+        error_message TEXT,
+        provider_request_id TEXT,
+        provider_task_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_op_jobs_queue
+        ON operation_jobs (status, next_run_at, created_at);
+
+      CREATE INDEX IF NOT EXISTS idx_op_jobs_run
+        ON operation_jobs (run_id, local_date, step);
+
+      CREATE TABLE IF NOT EXISTS cost_reservations (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        run_id TEXT,
+        job_id TEXT,
+        post_key TEXT,
+        operation_key TEXT NOT NULL UNIQUE,
+        billing_period_month TEXT NOT NULL,
+        billing_period_date TEXT NOT NULL,
+        reserved_units INTEGER NOT NULL,
+        actual_units INTEGER,
+        billing_ref TEXT,
+        status TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_cost_res_budget_month
+        ON cost_reservations (owner_user_id, persona_id, billing_period_month, status);
+
+      CREATE INDEX IF NOT EXISTS idx_cost_res_budget_date
+        ON cost_reservations (owner_user_id, persona_id, billing_period_date, status);
+
+      CREATE TABLE IF NOT EXISTS idempotency_requests (
+        request_key TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL,
+        endpoint TEXT NOT NULL,
+        response_status INTEGER NOT NULL,
+        response_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    `,
+  },
+];
+
+export class OperationDatabase {
+  readonly dbPath: string;
+  readonly raw: DatabaseSync;
+  private inTransaction = false;
+
+  constructor(customPath?: string) {
+    this.dbPath = customPath || OPERATIONS_DB_PATH;
+    if (this.dbPath !== ':memory:') {
+      fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
+    }
+    this.raw = new DatabaseSync(this.dbPath);
+    this.raw.exec('PRAGMA journal_mode = WAL;');
+    this.raw.exec('PRAGMA foreign_keys = ON;');
+    this.raw.exec('PRAGMA busy_timeout = 5000;');
+    this.runMigrations();
+  }
+
+  private runMigrations(): void {
+    this.raw.exec(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        version INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        applied_at TEXT NOT NULL
+      );
+    `);
+
+    const appliedRows = this.raw
+      .prepare('SELECT version FROM schema_migrations ORDER BY version ASC')
+      .all() as Array<{ version: number }>;
+    const applied = new Set(appliedRows.map((r) => Number(r.version)));
+
+    for (const mig of MIGRATIONS) {
+      if (applied.has(mig.version)) continue;
+      this.transaction(() => {
+        this.raw.exec(mig.upSql);
+        this.raw
+          .prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+          .run(mig.version, mig.name, new Date().toISOString());
+      });
+    }
+  }
+
+  getSchemaVersion(): number {
+    const row = this.raw
+      .prepare('SELECT MAX(version) AS v FROM schema_migrations')
+      .get() as { v: number | null } | undefined;
+    return Number(row?.v ?? 0);
+  }
+
+  transaction<T>(fn: () => T): T {
+    if (this.inTransaction) {
+      return fn();
+    }
+    this.raw.exec('BEGIN IMMEDIATE;');
+    this.inTransaction = true;
+    try {
+      const result = fn();
+      this.raw.exec('COMMIT;');
+      return result;
+    } catch (err) {
+      try {
+        this.raw.exec('ROLLBACK;');
+      } catch {
+        // ignore rollback failure if connection already rolled back
+      }
+      throw err;
+    } finally {
+      this.inTransaction = false;
+    }
+  }
+
+  /**
+   * 幂等请求存储：重复 requestId 直接返回首次响应。
+   */
+  getIdempotentResponse(
+    ownerUserId: string,
+    personaId: string,
+    endpoint: string,
+    requestId: string
+  ): { status: number; body: unknown } | null {
+    const key = `${ownerUserId}:${personaId}:${endpoint}:${requestId}`;
+    const row = this.raw
+      .prepare(
+        'SELECT response_status, response_json FROM idempotency_requests WHERE request_key = ?'
+      )
+      .get(key) as { response_status: number; response_json: string } | undefined;
+    if (!row) return null;
+    try {
+      return { status: Number(row.response_status), body: JSON.parse(row.response_json) };
+    } catch {
+      return null;
+    }
+  }
+
+  saveIdempotentResponse(
+    ownerUserId: string,
+    personaId: string,
+    endpoint: string,
+    requestId: string,
+    status: number,
+    body: unknown
+  ): void {
+    const key = `${ownerUserId}:${personaId}:${endpoint}:${requestId}`;
+    this.raw
+      .prepare(
+        `INSERT OR IGNORE INTO idempotency_requests
+         (request_key, owner_user_id, persona_id, endpoint, response_status, response_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(key, ownerUserId, personaId, endpoint, status, JSON.stringify(body), new Date().toISOString());
+  }
+
+  backupTo(backupPath: string): void {
+    if (this.dbPath === ':memory:') {
+      throw new Error('Cannot file-backup an in-memory SQLite database');
+    }
+    fs.mkdirSync(path.dirname(backupPath), { recursive: true });
+    // Flush WAL into main db file before copying
+    this.raw.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    const tmp = `${backupPath}.tmp.${crypto.randomUUID().slice(0, 8)}`;
+    fs.copyFileSync(this.dbPath, tmp);
+    fs.renameSync(tmp, backupPath);
+  }
+
+  close(): void {
+    this.raw.close();
+  }
+}
+
+export function restoreOperationDatabaseFromBackup(backupPath: string, targetPath: string): void {
+  if (!fs.existsSync(backupPath)) {
+    throw new Error(`Backup file not found: ${backupPath}`);
+  }
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  for (const suffix of ['-wal', '-shm']) {
+    const aux = `${targetPath}${suffix}`;
+    if (fs.existsSync(aux)) fs.rmSync(aux, { force: true });
+  }
+  const tmp = `${targetPath}.restore.${crypto.randomUUID().slice(0, 8)}`;
+  fs.copyFileSync(backupPath, tmp);
+  fs.renameSync(tmp, targetPath);
+}
+
+let singletonDb: OperationDatabase | null = null;
+
+export function getOperationDb(): OperationDatabase {
+  if (!singletonDb) {
+    singletonDb = new OperationDatabase();
+  }
+  return singletonDb;
+}
+
+export function createOperationDb(customPath: string): OperationDatabase {
+  return new OperationDatabase(customPath);
+}
