@@ -381,3 +381,58 @@ test('多通道路由 4：双通道各自拥有独立并发槽位，总吞吐并
     resetImageChannelRouterState();
   }
 });
+
+test('多通道路由 5：支持透传 quality 参数，并在旧中转站拒绝 quality 时自动降级记忆', async () => {
+  resetImageChannelRouterState();
+  const tinyB64 = await makeTinyPngBase64();
+  const seenQualityValues: Array<string | null> = [];
+  const createdUrls: string[] = [];
+
+  const mockFetch: typeof fetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body || '{}')) as { quality?: string };
+    seenQualityValues.push(body.quality ?? null);
+    if (body.quality) {
+      return new Response(
+        JSON.stringify({
+          error: { message: 'unknown_parameter: quality is unsupported' },
+        }),
+        { status: 400 }
+      );
+    }
+    return new Response(JSON.stringify({ data: [{ b64_json: tinyB64 }] }), { status: 200 });
+  };
+
+  const settings = makeBaseSettings([
+    {
+      id: 'legacy-relay',
+      baseUrl: 'https://legacy-relay.example.com/v1',
+      apiKey: 'sk-legacy',
+      model: 'gpt-image-2.6-sunburst',
+    },
+  ]);
+
+  try {
+    const r1 = await generateImageWithProvider({
+      prompt: 'portrait 1',
+      aspectRatio: '9:16',
+      quality: 'high',
+      settings,
+      fetchImpl: mockFetch,
+    });
+    createdUrls.push(r1.imageUrl);
+    assert.deepEqual(seenQualityValues, ['high', null]);
+
+    const r2 = await generateImageWithProvider({
+      prompt: 'portrait 2',
+      aspectRatio: '9:16',
+      quality: 'high',
+      settings,
+      fetchImpl: mockFetch,
+    });
+    createdUrls.push(r2.imageUrl);
+    assert.deepEqual(seenQualityValues, ['high', null, null]);
+  } finally {
+    await Promise.all(createdUrls.map(cleanupMediaUrl));
+    resetImageChannelRouterState();
+  }
+});

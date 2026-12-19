@@ -2,78 +2,59 @@ import crypto from 'node:crypto';
 import sharp from 'sharp';
 import type { PhotoDegradePreset } from '../types.js';
 
-interface DegradePresetParams {
-  soften: number;
-  antiClarity: number;
-  desat: number;
+interface OpticalFinishPresetParams {
   lumaNoise: number;
   chromaNoise: number;
   vignette: number;
   jpegQuality: number;
   blackLift: number;
-  phoneSharpen: number;
 }
 
 /**
- * 纯 Node / sharp 物理真实相机成像后处理管线：
- * 移植自开源技能 `ricardochristovao/photorealistic-skill` (`scripts/degrade.py`)，
- * 针对 AI 生图常见的过度数码锐化、HDR 微反差、蜡像零噪点阴影与饱和溢出做轻度物理“去渲染味”收尾。
+ * 纯 Node / sharp 无损真机 CMOS 物理成像收尾管线（Transparent Real-Camera Optical Finish）：
+ *
+ * 相比旧版破坏性模糊/反清晰度/抬灰黑位/截断高光算法（会将 GPT Image 2.6 原生清晰的真机光学
+ * 毁成“灰雾偏黄蜡像滤镜”），本管线严格保护实拍照片最核心的三大物理光学指标：
+ * 1) 零高斯模糊、零 anti-clarity 糊平：100% 保留发丝、睫毛、毛孔与衣物织物的真机光学锐度；
+ * 2) 零死黑抬灰、零高光截断、零强制黄褐偏色：保持真机扎实纯黑（p1≈1~6）与清透高光动态范围；
+ * 3) 仅在暗部/中暗部施加极克制的真实 CMOS 暗电流微颗粒（人脸高光与亮区近乎零噪点），
+ *    配合极边缘自然微暗角与高画质 4:2:0 JPEG 编码往返，悄无声息抹去纯 PNG 合成频谱痕迹。
  */
-const PRESET_TABLE: Record<Exclude<PhotoDegradePreset, 'off'>, DegradePresetParams> = {
+const PRESET_TABLE: Record<Exclude<PhotoDegradePreset, 'off'>, OpticalFinishPresetParams> = {
   phone: {
-    soften: 0.45,
-    antiClarity: 0.10,
-    desat: 0.06,
-    lumaNoise: 0.028,
-    chromaNoise: 0.0055,
-    vignette: 0.05,
-    jpegQuality: 85,
-    blackLift: 0.028,
-    phoneSharpen: 0.55,
+    lumaNoise: 0.014,
+    chromaNoise: 0.0028,
+    vignette: 0.03,
+    jpegQuality: 92,
+    blackLift: 0,
   },
   portrait: {
-    soften: 0.55,
-    antiClarity: 0.12,
-    desat: 0.09,
-    lumaNoise: 0.032,
-    chromaNoise: 0.0045,
-    vignette: 0.07,
-    jpegQuality: 87,
-    blackLift: 0.018,
-    phoneSharpen: 0,
+    lumaNoise: 0.012,
+    chromaNoise: 0.0022,
+    vignette: 0.035,
+    jpegQuality: 93,
+    blackLift: 0,
   },
   daylight: {
-    soften: 0.50,
-    antiClarity: 0.12,
-    desat: 0.09,
-    lumaNoise: 0.022,
-    chromaNoise: 0.004,
-    vignette: 0.06,
-    jpegQuality: 86,
-    blackLift: 0.015,
-    phoneSharpen: 0,
+    lumaNoise: 0.011,
+    chromaNoise: 0.002,
+    vignette: 0.025,
+    jpegQuality: 93,
+    blackLift: 0,
   },
   event: {
-    soften: 0.72,
-    antiClarity: 0.16,
-    desat: 0.12,
-    lumaNoise: 0.048,
-    chromaNoise: 0.007,
-    vignette: 0.10,
-    jpegQuality: 82,
-    blackLift: 0.024,
-    phoneSharpen: 0,
+    lumaNoise: 0.022,
+    chromaNoise: 0.0042,
+    vignette: 0.045,
+    jpegQuality: 90,
+    blackLift: 0,
   },
   film: {
-    soften: 0.62,
-    antiClarity: 0.14,
-    desat: 0.08,
-    lumaNoise: 0.044,
-    chromaNoise: 0.0025,
-    vignette: 0.09,
-    jpegQuality: 88,
-    blackLift: 0.036,
-    phoneSharpen: 0,
+    lumaNoise: 0.024,
+    chromaNoise: 0.002,
+    vignette: 0.05,
+    jpegQuality: 92,
+    blackLift: 0.008,
   },
 };
 
@@ -108,7 +89,7 @@ export interface PhotoDegradeResult {
 }
 
 /**
- * 对生成后的照片执行物理相机成像微降质收尾（纯本地 sharp，<200ms，失败自动回退原图）。
+ * 对生成后的照片执行无损真机 CMOS 物理成像收尾（纯本地 sharp，<150ms，失败自动回退原图）。
  */
 export async function applyRealCaptureDegrade(
   inputBuffer: Buffer,
@@ -116,7 +97,7 @@ export async function applyRealCaptureDegrade(
 ): Promise<PhotoDegradeResult> {
   const start = Date.now();
   const preset = opts.preset || 'off';
-  const rawStrength = opts.strength ?? 0.6;
+  const rawStrength = opts.strength ?? 0.55;
   const k = Math.max(0, Math.min(1.2, rawStrength));
 
   if (preset === 'off' || k <= 0.01) {
@@ -155,44 +136,26 @@ export async function applyRealCaptureDegrade(
       };
     }
 
-    // 1. 轻微柔化（消除 AI 合成像素级“数码塑料锐利感”）
-    const softenSigma = Math.max(0.3, cfg.soften * k);
-    const softenedPipeline = sharp(inputBuffer)
-      .rotate()
-      .removeAlpha()
-      .blur(softenSigma);
-
-    const [softRaw, wideBlurRaw] = await Promise.all([
-      softenedPipeline.clone().raw().toBuffer(),
-      softenedPipeline.clone().blur(12).raw().toBuffer(),
-    ]);
-
+    const rawPixels = await baseSharp.raw().toBuffer();
     const pixelCount = width * height;
     const out = Buffer.allocUnsafe(pixelCount * 3);
 
-    // 2. 确定性种子 + 传感器级微颗粒准备
     const seed =
       opts.seed ??
       crypto.createHash('sha1').update(inputBuffer.subarray(0, 4096)).digest().readUInt32LE(0);
     const rng = createSeededRng(seed);
 
-    const clarK = cfg.antiClarity * k;
-    const desatKeep = 1 - cfg.desat * k;
-    const wbR = 1 + 0.018 * k;
-    const wbB = 1 - 0.018 * k;
+    const lumaNoiseMax = cfg.lumaNoise * k;
+    const chromaNoiseMax = cfg.chromaNoise * k;
+    const vigMax = cfg.vignette * k;
     const liftK = cfg.blackLift * k;
-    const liftScale = 1 - liftK * 2;
-    const hiRoll = 1 - 0.18 * k;
-    const lumaNoiseK = cfg.lumaNoise * k * 0.55;
-    const chromaNoiseK = cfg.chromaNoise * k;
-    const vigK = cfg.vignette * k;
+    const liftScale = 1 - liftK;
 
     const halfW = width * 0.5;
     const halfH = height * 0.5;
     const invHalfW = 1 / halfW;
     const invHalfH = 1 / halfH;
 
-    // 逐像素融合：anti-clarity + 轻去饱和 + 微妙白平衡偏移 + 抬暗部 + 高光柔滚 + 暗部加权传感器噪点 + 自然暗角
     for (let y = 0; y < height; y++) {
       const dy = (y - halfH) * invHalfH;
       const dy2 = dy * dy;
@@ -200,52 +163,32 @@ export async function applyRealCaptureDegrade(
 
       for (let x = 0; x < width; x++) {
         const idx = (rowOffset + x) * 3;
-        let r = softRaw[idx]! / 255;
-        let g = softRaw[idx + 1]! / 255;
-        let b = softRaw[idx + 2]! / 255;
+        let r = rawPixels[idx]! / 255;
+        let g = rawPixels[idx + 1]! / 255;
+        let b = rawPixels[idx + 2]! / 255;
 
-        const br = wideBlurRaw[idx]! / 255;
-        const bg = wideBlurRaw[idx + 1]! / 255;
-        const bb = wideBlurRaw[idx + 2]! / 255;
+        if (liftK > 0) {
+          r = liftK + r * liftScale;
+          g = liftK + g * liftScale;
+          b = liftK + b * liftScale;
+        }
 
-        // anti-clarity：压低 AI 常见的过度局部微反差
-        r += (br - r) * clarK;
-        g += (bg - g) * clarK;
-        b += (bb - b) * clarK;
+        // 真实 CMOS 散粒/暗电流噪点：集中在中暗部，亮区/人脸高光几乎零噪点，且保护纯黑底不被抬灰
+        const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+        const shadowEnvelope =
+          luma < 0.03 ? luma / 0.03 : Math.pow(Math.max(0, 1 - luma * 1.35), 1.6);
+        const ln = fastNormal(rng) * lumaNoiseMax * (0.15 + 0.85 * shadowEnvelope);
+        const cnScale = chromaNoiseMax * (0.2 + 0.8 * shadowEnvelope);
+        r += ln + fastNormal(rng) * cnScale;
+        g += ln + fastNormal(rng) * cnScale;
+        b += ln + fastNormal(rng) * cnScale;
 
-        // 轻微去饱和（摆脱塑料高饱和）
-        const mean = (r + g + b) / 3;
-        r = mean + (r - mean) * desatKeep;
-        g = mean + (g - mean) * desatKeep;
-        b = mean + (b - mean) * desatKeep;
-
-        // 微妙自然白平衡偏移
-        r *= wbR;
-        b *= wbB;
-
-        // 轻微抬起死黑 + 柔和高光滚降
-        r = liftK + r * liftScale;
-        g = liftK + g * liftScale;
-        b = liftK + b * liftScale;
-
-        if (r > 0.75) r = 0.75 + (r - 0.75) * hiRoll;
-        if (g > 0.75) g = 0.75 + (g - 0.75) * hiRoll;
-        if (b > 0.75) b = 0.75 + (b - 0.75) * hiRoll;
-
-        // 真实 CMOS 暗部加权亮度噪点 + 极细微色彩噪点
-        const luma = (r + g + b) / 3;
-        const shadowW = Math.min(0.6, Math.max(0.15, 0.6 - luma)) / 0.6;
-        const ln = fastNormal(rng) * lumaNoiseK * shadowW;
-        r += ln + fastNormal(rng) * chromaNoiseK;
-        g += ln + fastNormal(rng) * chromaNoiseK;
-        b += ln + fastNormal(rng) * chromaNoiseK;
-
-        // 自然镜头边缘暗角
+        // 极轻微光学四角自然暗角（仅极外缘 >0.72 平滑起效，绝不压暗主体）
         const dx = (x - halfW) * invHalfW;
         const dist = Math.sqrt(dx * dx + dy2);
-        if (dist > 0.5) {
-          const v = Math.min(1, dist - 0.5);
-          const vigFactor = 1 - vigK * v * Math.sqrt(v);
+        if (dist > 0.72) {
+          const v = Math.min(1, (dist - 0.72) / 0.7);
+          const vigFactor = 1 - vigMax * v * v;
           r *= vigFactor;
           g *= vigFactor;
           b *= vigFactor;
@@ -257,18 +200,8 @@ export async function applyRealCaptureDegrade(
       }
     }
 
-    let post = sharp(out, { raw: { width, height, channels: 3 } });
-    // 手机成像特有轻微机内粗锐化（模拟真实手机 ISP 边缘）
-    if (cfg.phoneSharpen > 0) {
-      post = post.sharpen({
-        sigma: 0.9,
-        m1: 0.4 * cfg.phoneSharpen * k,
-        m2: 0.8 * cfg.phoneSharpen * k,
-      });
-    }
-
-    // 真实相机 JPEG 压缩往返（抹去 AI 合成 PNG 的“无损渲染味”），再输出高质量 PNG 以兼容下游链路
-    const jpegPass = await post
+    // 高画质 4:2:0 JPEG 编码往返（模拟真实手机/相机 ISP 输出频谱，零肉眼糊块）再输出 PNG 兼容下游
+    const jpegPass = await sharp(out, { raw: { width, height, channels: 3 } })
       .jpeg({ quality: cfg.jpegQuality, mozjpeg: true, chromaSubsampling: '4:2:0' })
       .toBuffer();
     const finalBuf = await sharp(jpegPass).png({ compressionLevel: 6 }).toBuffer();

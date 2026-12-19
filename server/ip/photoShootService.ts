@@ -408,6 +408,7 @@ interface PreparedShootContext {
   styleReferenceDna?: PhotoReferenceDna | null;
   realismSkillId?: string;
   realismSkillName?: string;
+  isRealisticStyle: boolean;
   colabRefinerStrength: PhotoRealismRefinerStrength;
   realismDegrade?: {
     preset: PhotoDegradePreset;
@@ -569,6 +570,7 @@ async function prepareShootContext(
     styleReferenceMode,
     realismSkillId: effectiveRealismId,
     realismSkillName: effectiveRealismName,
+    isRealisticStyle,
     colabRefinerStrength,
     realismDegrade,
     plannedShots: effectivePlannedShots,
@@ -720,6 +722,7 @@ async function executeShotsWithStreamingPersistence(params: {
         referenceUrls,
         cropRightFaceUrls: cropRightFaceUrls.size > 0 ? cropRightFaceUrls : undefined,
         inputFidelity: referenceUrls.length > 0 ? 'high' : undefined,
+        quality: prep.isRealisticStyle ? 'high' : undefined,
         realismDegrade: prep.realismDegrade,
         settings,
       });
@@ -856,6 +859,7 @@ async function executePlannedShotsStreamingPipeline(params: {
         referenceUrls,
         cropRightFaceUrls: cropRightFaceUrls.size > 0 ? cropRightFaceUrls : undefined,
         inputFidelity: referenceUrls.length > 0 ? 'high' : undefined,
+        quality: prep.isRealisticStyle ? 'high' : undefined,
         realismDegrade: prep.realismDegrade,
         settings,
       });
@@ -1665,6 +1669,7 @@ export async function applyPhotoShootQaFix(
     prompt: fixNote,
     aspectRatio: shoot.aspectRatio,
     referenceUrls,
+    quality: fixIsRealistic ? 'high' : undefined,
     realismDegrade: fixDegrade,
     settings,
   });
