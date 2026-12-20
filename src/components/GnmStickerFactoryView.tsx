@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/client.js';
-import type { PersonaEntity } from '../types.js';
+import type { IpPhotoShootEntity, PersonaEntity } from '../types.js';
 import type {
   GnmProductsOverviewResponse,
+  GnmStickerItem,
   GnmStickerJobStatus,
   GnmStickerPackRecord,
   GnmStickerScriptId,
@@ -17,8 +18,10 @@ import type {
 } from '../types/gnmLab.js';
 import {
   copyStickerImageToClipboard,
+  downloadFavoriteStickersZip,
   downloadStickerPackZip,
 } from '../utils/stickerZipBuilder.js';
+import type { IpWorkspaceMode } from './IpHomeView.js';
 import { PersonaSwitcher } from './PersonaSwitcher.js';
 import {
   CAPTION_STYLE_OPTIONS,
@@ -37,6 +40,8 @@ interface GnmStickerFactoryViewProps {
   personas: PersonaEntity[];
   onSelectPersona: (personaId: string) => void;
   onNotify: (msg: string) => void;
+  onShootUpserted?: (shoot: IpPhotoShootEntity) => void;
+  onNavigateWorkspace?: (mode: IpWorkspaceMode) => void;
 }
 
 const STYLE_PILLS: Array<{ id: GnmStickerStyleId; label: string; fullLabel: string }> = [
@@ -245,6 +250,8 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   personas,
   onSelectPersona,
   onNotify,
+  onShootUpserted,
+  onNavigateWorkspace,
 }) => {
   const [health, setHealth] = useState<GnmWorkerHealth | null>(null);
   const [loadingInit, setLoadingInit] = useState(true);
@@ -273,12 +280,15 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   const [sourceMode, setSourceMode] = useState<'persona' | 'selfie'>('persona');
   const [selfieDataUrl, setSelfieDataUrl] = useState('');
   const [selfieName, setSelfieName] = useState('');
+  const [selfieDragOver, setSelfieDragOver] = useState(false);
 
   // 生成任务与舞台状态
   const [activeJob, setActiveJob] = useState<GnmStickerJobStatus | null>(null);
   const [startingJob, setStartingJob] = useState(false);
   const [activePack, setActivePack] = useState<GnmStickerPackRecord | null>(null);
-  const [stageView, setStageView] = useState<'stickers' | 'poster' | 'wechat'>('stickers');
+  const [stageView, setStageView] = useState<'stickers' | 'poster' | 'wechat' | 'favorites'>(
+    'stickers'
+  );
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [editorInitialTab, setEditorInitialTab] = useState<StickerStudioEditorTab>('craft');
 
@@ -291,6 +301,10 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   const [previewGifItemIds, setPreviewGifItemIds] = useState<Record<string, boolean>>({});
   const [updatingPoster, setUpdatingPoster] = useState(false);
   const [zipping, setZipping] = useState(false);
+  const [zippingFavorites, setZippingFavorites] = useState(false);
+  const [togglingFavKey, setTogglingFavKey] = useState<string | null>(null);
+  const [savingToShoot, setSavingToShoot] = useState(false);
+  const [upgradingPack, setUpgradingPack] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [posterVersion, setPosterVersion] = useState<string>('');
   const [pendingDeletePackId, setPendingDeletePackId] = useState<string | null>(null);
@@ -389,6 +403,77 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
 
   const isOnline = Boolean(health?.reachable);
   const isGenerating = startingJob || activeJob?.status === 'running';
+
+  const loadSelfieFile = useCallback(
+    async (file: File, sourceHint: 'select' | 'drop' | 'paste' = 'select') => {
+      if (!file.type.startsWith('image/')) {
+        setErrorMsg('请上传常见图片格式（JPG / PNG / WebP）的清晰正面自拍');
+        return;
+      }
+      try {
+        setErrorMsg(null);
+        const dataUrl = await fileToDataUrl(file);
+        setSelfieDataUrl(dataUrl);
+        if (file.name && !/^image\.(png|jpe?g|webp)$/i.test(file.name)) {
+          setSelfieName((prev) => prev || file.name.replace(/\.[^.]+$/, ''));
+        }
+        if (sourceHint === 'paste') {
+          onNotify('已粘贴自拍照片，点击一键生成即可制作专属表情包！');
+        } else if (sourceHint === 'drop') {
+          onNotify('已拖入自拍照片，点击一键生成即可制作专属表情包！');
+        }
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : '读取自拍图片失败');
+      }
+    },
+    [onNotify]
+  );
+
+  // 自拍模式下支持直接 Cmd+V / Ctrl+V 粘贴截图或照片
+  useEffect(() => {
+    if (sourceMode !== 'selfie' || !showAdvanced || isGenerating) return;
+    const handlePaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items || items.length === 0) return;
+      for (let i = 0; i < items.length; i++) {
+        const clipItem = items[i];
+        if (clipItem && clipItem.type.startsWith('image/')) {
+          const file = clipItem.getAsFile();
+          if (file) {
+            e.preventDefault();
+            void loadSelfieFile(file, 'paste');
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  }, [sourceMode, showAdvanced, isGenerating, loadSelfieFile]);
+
+  // 聚合所有历史套包中已收藏的精选贴纸
+  const favoriteEntries = useMemo(() => {
+    const packs = productsData?.stickerPacks || [];
+    const list: Array<{
+      packId: string;
+      packSubject: string;
+      packScript: string;
+      item: GnmStickerItem;
+    }> = [];
+    for (const pack of packs) {
+      for (const item of pack.items) {
+        if (item.favorited) {
+          list.push({
+            packId: pack.id,
+            packSubject: pack.subjectLabel,
+            packScript: pack.scriptTitle,
+            item,
+          });
+        }
+      }
+    }
+    return list;
+  }, [productsData]);
 
   const syncUpdatedPack = useCallback((updated: GnmStickerPackRecord) => {
     setActivePack(updated);
@@ -494,10 +579,12 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
     setEditingItemId(null);
     setStageView('stickers');
 
+    // Omit `decal` so backend auto-assigns tailored mood decals (or AI-planned per-slot decals)
     const stylePayload: Partial<StickerStyleConfig> = {
-      ...DEFAULT_STICKER_STYLE_CONFIG,
       cutoutShape,
       captionStyle,
+      textPosition: DEFAULT_STICKER_STYLE_CONFIG.textPosition,
+      textSize: DEFAULT_STICKER_STYLE_CONFIG.textSize,
     };
 
     const customSlotsPayload =
@@ -587,6 +674,110 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
       setErrorMsg(err instanceof Error ? err.message : '打包 ZIP 失败');
     } finally {
       setZipping(false);
+    }
+  };
+
+  const handleToggleFavorite = async (
+    packId: string,
+    itemId: string,
+    nextFavorited?: boolean
+  ) => {
+    const favKey = `${packId}:${itemId}`;
+    if (togglingFavKey === favKey) return;
+    setTogglingFavKey(favKey);
+    setErrorMsg(null);
+    try {
+      const { pack, item } = await api.toggleGnmStickerItemFavorite(
+        packId,
+        itemId,
+        nextFavorited
+      );
+      setProductsData((prev) =>
+        prev
+          ? {
+              ...prev,
+              stickerPacks: prev.stickerPacks.map((p) => (p.id === pack.id ? pack : p)),
+            }
+          : prev
+      );
+      setActivePack((prev) => (prev && prev.id === pack.id ? pack : prev));
+      onNotify(
+        item.favorited
+          ? `已收藏「${item.caption}」到精选收藏库！`
+          : `已将「${item.caption}」移出精选收藏库`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '更新收藏状态失败');
+    } finally {
+      setTogglingFavKey(null);
+    }
+  };
+
+  const handleDownloadFavoritesZip = async () => {
+    if (favoriteEntries.length === 0 || zippingFavorites) return;
+    setZippingFavorites(true);
+    setErrorMsg(null);
+    try {
+      await downloadFavoriteStickersZip(
+        favoriteEntries.map((entry) => ({
+          item: entry.item,
+          packSubject: entry.packSubject,
+          packScript: entry.packScript,
+        }))
+      );
+      onNotify(
+        `已打包下载 ${favoriteEntries.length} 枚精选表情合集（我的精选表情包合集.zip）`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '打包精选合集 ZIP 失败');
+    } finally {
+      setZippingFavorites(false);
+    }
+  };
+
+  const handleSavePackToPhotoShoot = async () => {
+    if (!activePack || savingToShoot) return;
+    setSavingToShoot(true);
+    setErrorMsg(null);
+    try {
+      const { shoot, pack } = await api.saveGnmStickerPackToPhotoShoot(
+        activePack.id,
+        activePack.personaId || persona?.id
+      );
+      onShootUpserted?.(shoot);
+      syncUpdatedPack(pack);
+      onNotify(
+        `已将「${pack.subjectLabel} · ${pack.scriptTitle}」存入 IP 素材库，可直接去图文工坊配爆款文案！`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '存入 IP 素材库失败');
+    } finally {
+      setSavingToShoot(false);
+    }
+  };
+
+  const handleUpgradeLegacyPack = async () => {
+    if (!activePack || upgradingPack) return;
+    const firstItem = activePack.items[0];
+    if (!firstItem) return;
+    setUpgradingPack(true);
+    setErrorMsg(null);
+    try {
+      const { pack } = await api.updateGnmStickerItem(activePack.id, firstItem.id, {
+        styleConfig: {
+          cutoutShape: 'die-cut',
+          captionStyle: 'meme-pop',
+          textPosition: 'bottom',
+          textSize: 'normal',
+        },
+        applyStyleToAll: true,
+      });
+      syncUpdatedPack(pack);
+      onNotify('已 0 算力无损升级整套贴纸为真透明白边 + 爆款描边花字，炫耀海报已同步刷新！');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '一键升级旧版贴纸失败');
+    } finally {
+      setUpgradingPack(false);
     }
   };
 
@@ -823,7 +1014,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
           <div className="gnm-card gnm-control-stack gnm-sticker-left-card">
             <div className="gnm-field">
               <div className="gnm-field-label">
-                <span>1. 选择表情包主题（7 爆款 + AI 定制）</span>
+                <span>1. 选择主题</span>
                 {activeBuiltinTheme && (
                   <span className="gnm-theme-hint-inline" title={activeBuiltinTheme.subtitle}>
                     {activeBuiltinTheme.captions.slice(0, 2).join(' · ')}
@@ -1172,14 +1363,31 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                         disabled={isGenerating}
                       />
                       {selfieDataUrl ? (
-                        <div className="gnm-selfie-preview-row">
+                        <div
+                          className={`gnm-selfie-preview-row ${selfieDragOver ? 'drag-over' : ''}`}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            if (!isGenerating) setSelfieDragOver(true);
+                          }}
+                          onDragLeave={(e) => {
+                            e.preventDefault();
+                            setSelfieDragOver(false);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setSelfieDragOver(false);
+                            if (isGenerating) return;
+                            const f = e.dataTransfer.files?.[0];
+                            if (f) void loadSelfieFile(f, 'drop');
+                          }}
+                        >
                           <img
                             src={selfieDataUrl}
                             alt="自拍预览"
                             className="gnm-selfie-thumb"
                           />
                           <div className="gnm-selfie-meta">
-                            <span>已上传自拍</span>
+                            <span>已载入自拍（支持拖入或 Cmd+V 替换）</span>
                             <div className="gnm-chip-row">
                               <label className="gnm-btn small">
                                 更换
@@ -1187,13 +1395,10 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                                   type="file"
                                   accept="image/*"
                                   style={{ display: 'none' }}
-                                  onChange={async (e) => {
+                                  onChange={(e) => {
                                     const f = e.target.files?.[0];
-                                    if (!f) return;
-                                    setSelfieDataUrl(await fileToDataUrl(f));
-                                    if (!selfieName) {
-                                      setSelfieName(f.name.replace(/\.[^.]+$/, ''));
-                                    }
+                                    if (f) void loadSelfieFile(f, 'select');
+                                    e.target.value = '';
                                   }}
                                 />
                               </label>
@@ -1208,19 +1413,40 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                           </div>
                         </div>
                       ) : (
-                        <label className="gnm-btn small">
-                          选择正面自拍照片
+                        <label
+                          className={`gnm-selfie-dropzone ${selfieDragOver ? 'drag-over' : ''}`}
+                          data-testid="sticker-selfie-dropzone"
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            if (!isGenerating) setSelfieDragOver(true);
+                          }}
+                          onDragLeave={(e) => {
+                            e.preventDefault();
+                            setSelfieDragOver(false);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setSelfieDragOver(false);
+                            if (isGenerating) return;
+                            const f = e.dataTransfer.files?.[0];
+                            if (f) void loadSelfieFile(f, 'drop');
+                          }}
+                        >
+                          <span className="gnm-selfie-dropzone-title">
+                            {selfieDragOver ? '松手即可载入这张自拍' : '📷 拖入 / 点击选择正面自拍'}
+                          </span>
+                          <span className="gnm-selfie-dropzone-hint">
+                            支持直接按 <code>Cmd+V</code> / <code>Ctrl+V</code> 粘贴截图或照片
+                          </span>
                           <input
                             type="file"
                             accept="image/*"
                             style={{ display: 'none' }}
-                            onChange={async (e) => {
+                            disabled={isGenerating}
+                            onChange={(e) => {
                               const f = e.target.files?.[0];
-                              if (!f) return;
-                              setSelfieDataUrl(await fileToDataUrl(f));
-                              if (!selfieName) {
-                                setSelfieName(f.name.replace(/\.[^.]+$/, ''));
-                              }
+                              if (f) void loadSelfieFile(f, 'select');
+                              e.target.value = '';
                             }}
                           />
                         </label>
@@ -1320,7 +1546,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                   </div>
 
                   <div className="gnm-stage-toolbar">
-                    <div className="gnm-stage-switcher gnm-stage-switcher-3" role="tablist">
+                    <div className="gnm-stage-switcher gnm-stage-switcher-4" role="tablist">
                       <button
                         type="button"
                         role="tab"
@@ -1348,6 +1574,16 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                         data-testid="sticker-stage-tab-wechat"
                       >
                         💬 微信试发
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={stageView === 'favorites'}
+                        className={`gnm-segmented-btn ${stageView === 'favorites' ? 'active' : ''}`}
+                        onClick={() => setStageView('favorites')}
+                        data-testid="sticker-stage-tab-favorites"
+                      >
+                        ⭐ 收藏库 ({favoriteEntries.length})
                       </button>
                     </div>
 
@@ -1384,12 +1620,49 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                       >
                         📥 下载海报
                       </a>
+                      {activePack.savedShootId ? (
+                        <span
+                          className="gnm-saved-handoff-group"
+                          data-testid="sticker-saved-shoot-pill"
+                        >
+                          <span className="gnm-success-pill">✓ 已入库</span>
+                          {onNavigateWorkspace && (
+                            <>
+                              <button
+                                type="button"
+                                className="gnm-text-link gnm-handoff-link-btn"
+                                onClick={() => onNavigateWorkspace('post-studio')}
+                              >
+                                去图文工坊 →
+                              </button>
+                              <button
+                                type="button"
+                                className="gnm-text-link gnm-handoff-link-btn"
+                                onClick={() => onNavigateWorkspace('asset-hub')}
+                              >
+                                去素材库 →
+                              </button>
+                            </>
+                          )}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="gnm-btn small"
+                          disabled={savingToShoot}
+                          onClick={() => void handleSavePackToPhotoShoot()}
+                          data-testid="sticker-save-to-photoshoot-btn"
+                          title="将整套表情包与炫耀海报一键存入 IP 素材库，可直接去图文工坊配爆款文案"
+                        >
+                          {savingToShoot ? '入库中…' : '📁 存入素材库'}
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
 
-                {/* 内联整套变脸合集 GIF 预览横幅 */}
-                {showPackGifBanner && activePackGifSrc && (
+                {/* 内联整套变脸合集 GIF 预览横幅（仅在贴纸套包页签展示，避免挤压微信试发与海报空间） */}
+                {stageView === 'stickers' && showPackGifBanner && activePackGifSrc && (
                   <div className="gnm-pack-gif-banner" data-testid="sticker-pack-gif-banner">
                     <div className="gnm-pack-gif-preview-frame">
                       <img
@@ -1436,6 +1709,23 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
 
                 {stageView === 'stickers' ? (
                   <>
+                    {!activePack.defaultStyleConfig && (
+                      <div className="gnm-upgrade-banner" data-testid="sticker-legacy-upgrade-banner">
+                        <span className="gnm-upgrade-banner-text">
+                          ✨ 检测到旧版方框贴纸 · 0 算力一键升级为真透明白边 + 爆款描边花字
+                        </span>
+                        <button
+                          type="button"
+                          className="gnm-btn primary small gnm-upgrade-banner-btn"
+                          disabled={upgradingPack || !activePack.items[0]}
+                          onClick={() => void handleUpgradeLegacyPack()}
+                          data-testid="sticker-legacy-upgrade-btn"
+                        >
+                          {upgradingPack ? '升级中…' : '✨ 立即升级整套'}
+                        </button>
+                      </div>
+                    )}
+
                     {editingItem && (
                       <StickerStudioEditor
                         item={editingItem}
@@ -1465,6 +1755,8 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                         const showingGif = Boolean(gifImgSrc && previewGifItemIds[item.id]);
                         const displaySrc = showingGif ? gifImgSrc : staticImgSrc;
                         const isCopied = copiedId === item.id;
+                        const isFavorited = Boolean(item.favorited);
+                        const isTogglingFav = togglingFavKey === `${activePack.id}:${item.id}`;
 
                         return (
                           <div
@@ -1479,9 +1771,24 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                                 title="点击进入花字与贴纸精修"
                               >
                                 <img src={displaySrc} alt={item.caption} />
-                                <span className="gnm-sticker-hover-hint">
-                                  {isSelected ? '正在精修' : '点击精修'}
-                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                className={`gnm-fav-star-btn ${isFavorited ? 'active' : ''}`}
+                                disabled={isTogglingFav}
+                                aria-pressed={isFavorited}
+                                aria-label={isFavorited ? '取消收藏' : '收藏到精选库'}
+                                title={
+                                  isFavorited ? '已收藏 · 点击移出精选库' : '收藏到跨套包精选库'
+                                }
+                                data-testid={`sticker-fav-btn-${item.id}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleToggleFavorite(activePack.id, item.id);
+                                }}
+                              >
+                                {isFavorited ? '★' : '☆'}
                               </button>
 
                               {gifImgSrc && (
@@ -1628,13 +1935,170 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                       </button>
                     </div>
                   </div>
-                ) : (
+                ) : stageView === 'wechat' ? (
                   <WechatStickerPreview
                     pack={activePack}
                     cacheVersion={posterVersion}
                     copiedId={copiedId}
                     onCopyImage={handleCopyImage}
                   />
+                ) : (
+                  <div className="gnm-favorites-stage" data-testid="sticker-favorites-stage">
+                    <div className="gnm-favorites-header">
+                      <div>
+                        <div className="gnm-card-title">
+                          <span>⭐ 跨套包精选收藏库</span>
+                          <span className="gnm-lab-badge">{favoriteEntries.length} 枚</span>
+                        </div>
+                        <div className="gnm-card-sub">
+                          汇总你在各个表情包套装中点亮星标的满意贴纸，支持一键导出专属精选合集
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="gnm-btn primary small"
+                        disabled={favoriteEntries.length === 0 || zippingFavorites}
+                        onClick={() => void handleDownloadFavoritesZip()}
+                        data-testid="sticker-favorites-zip-btn"
+                      >
+                        {zippingFavorites ? '打包中…' : '📦 打包精选合集 (.zip)'}
+                      </button>
+                    </div>
+
+                    {favoriteEntries.length === 0 ? (
+                      <div className="gnm-favorites-empty" data-testid="sticker-favorites-empty">
+                        <div className="gnm-favorites-empty-icon">☆</div>
+                        <div className="gnm-favorites-empty-title">还没有收藏满意的贴纸</div>
+                        <div className="gnm-favorites-empty-desc">
+                          在任意表情包套包中点击贴纸右上角的 <strong>☆</strong>{' '}
+                          星标，即可把跨套包的精品表情统一收进这里并一键打包微信合集。
+                        </div>
+                        <button
+                          type="button"
+                          className="gnm-btn small"
+                          onClick={() => setStageView('stickers')}
+                        >
+                          去当前套包挑选收藏
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="gnm-four-grid">
+                        {favoriteEntries.map((entry) => {
+                          const { item, packId, packSubject, packScript } = entry;
+                          const version = item.updatedAt || posterVersion;
+                          const staticImgSrc = withStickerCacheBust(item.stickerUrl, version);
+                          const gifImgSrc = item.gifUrl
+                            ? withStickerCacheBust(item.gifUrl, version)
+                            : '';
+                          const favPreviewKey = `fav-${packId}-${item.id}`;
+                          const showingGif = Boolean(gifImgSrc && previewGifItemIds[favPreviewKey]);
+                          const displaySrc = showingGif ? gifImgSrc : staticImgSrc;
+                          const isCopied = copiedId === favPreviewKey;
+                          const isTogglingFav = togglingFavKey === `${packId}:${item.id}`;
+
+                          return (
+                            <div
+                              key={`${packId}-${item.id}`}
+                              className="gnm-sticker-card"
+                              data-testid={`sticker-fav-card-${item.id}`}
+                            >
+                              <div className="gnm-sticker-thumb-wrap">
+                                <div className="gnm-sticker-checkerboard">
+                                  <img src={displaySrc} alt={item.caption} />
+                                </div>
+
+                                <button
+                                  type="button"
+                                  className="gnm-fav-star-btn active"
+                                  disabled={isTogglingFav}
+                                  aria-pressed={true}
+                                  aria-label="取消收藏"
+                                  title="点击取消收藏"
+                                  onClick={() => void handleToggleFavorite(packId, item.id, false)}
+                                >
+                                  ★
+                                </button>
+
+                                {gifImgSrc && (
+                                  <button
+                                    type="button"
+                                    className={`gnm-sticker-gif-badge ${showingGif ? 'playing' : ''}`}
+                                    onClick={() =>
+                                      setPreviewGifItemIds((prev) => ({
+                                        ...prev,
+                                        [favPreviewKey]: !prev[favPreviewKey],
+                                      }))
+                                    }
+                                    title={
+                                      showingGif
+                                        ? '正在预览动态 GIF，点击切回静态白边 PNG'
+                                        : '已合成动态 GIF，点击立即预览动效'
+                                    }
+                                  >
+                                    {showingGif ? 'GIF ▶' : 'GIF'}
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="gnm-sticker-card-footer">
+                                <div className="gnm-sticker-caption-row">
+                                  <span className="gnm-sticker-caption-text" title={item.caption}>
+                                    {item.caption}
+                                  </span>
+                                  <span className="gnm-sticker-mood-tag">{item.moodLabel}</span>
+                                </div>
+
+                                <div
+                                  className="gnm-fav-source-tag"
+                                  title={`${packSubject} · ${packScript}`}
+                                >
+                                  {packSubject} · {packScript}
+                                </div>
+
+                                <div className="gnm-sticker-actions">
+                                  <button
+                                    type="button"
+                                    className={`gnm-mini-action-btn ${isCopied ? 'copied' : ''}`}
+                                    onClick={() =>
+                                      void handleCopyImage(
+                                        staticImgSrc,
+                                        favPreviewKey,
+                                        item.caption
+                                      )
+                                    }
+                                    title="复制透明 PNG 到剪贴板（可直接粘贴到微信）"
+                                  >
+                                    {isCopied ? '已复制!' : '📋 复制'}
+                                  </button>
+                                  <a
+                                    className="gnm-mini-action-btn"
+                                    href={displaySrc}
+                                    download={`${packSubject}-${item.caption}.${
+                                      showingGif ? 'gif' : 'png'
+                                    }`}
+                                    title={showingGif ? '下载动态 GIF' : '下载高清 PNG'}
+                                  >
+                                    ↓ 下载
+                                  </a>
+                                  <button
+                                    type="button"
+                                    className="gnm-mini-action-btn gnm-unfav-btn"
+                                    disabled={isTogglingFav}
+                                    onClick={() =>
+                                      void handleToggleFavorite(packId, item.id, false)
+                                    }
+                                    title="从精选收藏库移出"
+                                  >
+                                    ★ 取消收藏
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {filteredPacks.length > 0 && (

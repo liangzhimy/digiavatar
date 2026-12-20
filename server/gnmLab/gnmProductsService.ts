@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
 import { GNM_LAB_DIR, MEDIA_DIR, OVERLAYS_DIR } from '../paths.js';
-import { getEffectiveSettings, mutateStore } from '../store.js';
+import { getEffectiveSettings, loadStore, mutateStore } from '../store.js';
 import {
   generateImageWithProvider,
   loadImageUrlAsBuffer,
@@ -137,6 +137,7 @@ export interface GnmStickerItem {
   rollDeg?: number;
   exprDesc?: string;
   styleConfig?: StickerStyleConfig;
+  favorited?: boolean;
   updatedAt?: string;
 }
 
@@ -155,6 +156,7 @@ export interface GnmStickerPackRecord {
   posterTheme?: StickerPosterTheme;
   defaultStyleConfig?: StickerStyleConfig;
   modelLabel?: string;
+  savedShootId?: string;
   timingSec: number;
   createdAt: string;
 }
@@ -1827,16 +1829,22 @@ export async function updateGnmStickerItem(
   const indicesToRender: number[] = [];
 
   if (params.applyStyleToAll && params.styleConfig) {
+    const stylePatch = params.styleConfig;
+    const hasExplicitDecal = stylePatch.decal !== undefined;
     pack.defaultStyleConfig = normalizeStickerStyleConfig({
       ...(pack.defaultStyleConfig || DEFAULT_STICKER_STYLE_CONFIG),
-      ...params.styleConfig,
+      ...stylePatch,
     });
     for (let i = 0; i < pack.items.length; i += 1) {
       const it = pack.items[i]!;
+      const resolvedDecal = hasExplicitDecal
+        ? stylePatch.decal
+        : (it.styleConfig?.decal ?? suggestDecalForMood(it.expressionPreset, it.caption));
       it.styleConfig = normalizeStickerStyleConfig({
         ...(pack.defaultStyleConfig || DEFAULT_STICKER_STYLE_CONFIG),
         ...(it.styleConfig || {}),
-        ...params.styleConfig,
+        ...stylePatch,
+        decal: resolvedDecal,
       });
       indicesToRender.push(i);
     }
@@ -2174,6 +2182,124 @@ export async function generateGnmStickerPackGif(
   saveProductsState(labDir, state);
 
   return { pack, packGifUrl };
+}
+
+/** 切换单枚贴纸收藏状态 */
+export function toggleGnmStickerItemFavorite(
+  params: { packId: string; itemId: string; favorited?: boolean },
+  deps: GnmLabDeps = {}
+): { pack: GnmStickerPackRecord; item: GnmStickerItem } {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const state = loadProductsState(labDir);
+  const pack = state.stickerPacks.find((p) => p.id === params.packId);
+  if (!pack) {
+    throw new Error(`未找到表情包套装 (${params.packId})`);
+  }
+  const item = pack.items.find((it) => it.id === params.itemId);
+  if (!item) {
+    throw new Error(`未找到对应贴纸 (${params.itemId})`);
+  }
+
+  item.favorited =
+    typeof params.favorited === 'boolean' ? params.favorited : !Boolean(item.favorited);
+  item.updatedAt = new Date().toISOString();
+  saveProductsState(labDir, state);
+  return { pack, item };
+}
+
+/** 一键将整套表情包（炫耀海报 + 全部贴纸）存入正式 IP 素材库 / 场景写真 */
+export function saveStickerPackToPhotoShoot(
+  params: { packId: string; personaIdOverride?: string },
+  deps: GnmLabDeps = {}
+): { shoot: IpPhotoShootEntity; pack: GnmStickerPackRecord } {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const state = loadProductsState(labDir);
+  const pack = state.stickerPacks.find((p) => p.id === params.packId);
+  if (!pack) {
+    throw new Error(`未找到表情包套装 (${params.packId})`);
+  }
+
+  const store = (deps.loadStoreFn ?? loadStore)();
+  let targetPersonaId = (params.personaIdOverride || '').trim() || (pack.personaId || '').trim();
+  if (!targetPersonaId) {
+    targetPersonaId = store.personas[0]?.id || '';
+  }
+  if (!targetPersonaId) {
+    throw new Error('请先选择或创建一位数字人再存入 IP 素材库');
+  }
+  const matchedPersona = store.personas.find((p) => p.id === targetPersonaId);
+  const personaName = matchedPersona?.name || pack.subjectLabel;
+
+  const now = new Date().toISOString();
+  const shootId = `shoot-stk-${crypto.randomUUID().slice(0, 8)}`;
+  const candidates: CandidateImage[] = [];
+
+  if (pack.posterUrl) {
+    candidates.push({
+      id: `cand-${crypto.randomUUID().slice(0, 8)}`,
+      imageUrl: pack.posterUrl,
+      prompt: `表情包工厂 · ${pack.subjectLabel} · ${pack.scriptTitle} · 炫耀海报`,
+      viewSpec: '1:1',
+      aspectRatio: '1:1',
+      skillIdUsed: 'gnm-lab-products',
+      skillHashSignature: 'gnm-sticker-pack',
+      modelLabel: pack.modelLabel || 'GNM 表情包工厂',
+      referenceUrls: pack.sourceImageUrl ? [pack.sourceImageUrl] : [],
+      shotTitle: `${pack.scriptTitle} · 炫耀海报`,
+      shotType: '炫耀海报',
+      sceneDetail: `${pack.styleTitle} · 共 ${pack.items.length} 枚 3D 精准微表情贴纸`,
+      createdAt: now,
+    });
+  }
+
+  for (const item of pack.items) {
+    candidates.push({
+      id: `cand-${crypto.randomUUID().slice(0, 8)}`,
+      imageUrl: item.stickerUrl,
+      prompt: `表情包贴纸 · ${item.caption} (${item.moodLabel})`,
+      viewSpec: '1:1',
+      aspectRatio: '1:1',
+      skillIdUsed: 'gnm-lab-products',
+      skillHashSignature: 'gnm-sticker-pack',
+      modelLabel: pack.modelLabel || 'GNM 表情包工厂',
+      referenceUrls: pack.sourceImageUrl ? [pack.sourceImageUrl] : [],
+      shotTitle: `${item.caption} (${item.moodLabel})`,
+      shotType: item.expressionPreset || item.moodLabel,
+      sceneDetail: `${pack.styleTitle} · ${pack.scriptTitle}`,
+      createdAt: now,
+    });
+  }
+
+  const shoot: IpPhotoShootEntity = {
+    id: shootId,
+    personaId: targetPersonaId,
+    personaName,
+    title: `表情包套包 · ${pack.subjectLabel} · ${pack.scriptTitle}`,
+    sceneId: 'gnm-sticker-pack',
+    sceneName: '表情包工厂',
+    aspectRatio: '1:1',
+    customPromptNote: `${pack.styleTitle} · ${pack.scriptTitle}`,
+    directorSummary: `表情包工厂一键存入 IP 素材库（炫耀海报 + ${pack.items.length} 枚贴纸）`,
+    plannedShotCount: candidates.length,
+    completedShotCount: candidates.length,
+    failedShotCount: 0,
+    candidates,
+    selectedCandidateId: candidates[0]?.id,
+    generationStatus: 'ready',
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const doMutate = deps.mutateStoreFn ?? mutateStore;
+  doMutate((draftStore) => {
+    if (!draftStore.photoShoots) draftStore.photoShoots = [];
+    draftStore.photoShoots.unshift(shoot);
+    return shoot;
+  });
+
+  pack.savedShootId = shoot.id;
+  saveProductsState(labDir, state);
+  return { shoot, pack };
 }
 
 /** 删除指定表情包套装 */

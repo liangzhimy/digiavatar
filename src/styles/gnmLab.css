@@ -977,7 +977,7 @@
 .gnm-sticker-hover-hint {
   position: absolute;
   right: 8px;
-  top: 8px;
+  bottom: 8px;
   padding: 3px 8px;
   border-radius: 999px;
   font-size: 11px;
@@ -986,7 +986,7 @@
   color: var(--ink-primary);
   border: 1px solid var(--border-hairline);
   opacity: 0;
-  transform: translateY(-2px);
+  transform: translateY(2px);
   transition: opacity 0.15s ease, transform 0.15s ease;
   pointer-events: none;
 }
@@ -1025,8 +1025,8 @@
 }
 
 .gnm-sticker-mood-tag {
-  font-size: 10.5px;
-  color: var(--ink-muted);
+  font-size: 11px;
+  color: var(--ink-secondary);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -1387,7 +1387,7 @@
 
 .gnm-style-pill-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 }
 
@@ -1985,7 +1985,7 @@
 
 .gnm-motion-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 7px;
 }
 
@@ -2407,7 +2407,7 @@
 
 .gnm-wechat-tray-gif-badge {
   position: absolute;
-  right: -2px;
+  left: -2px;
   top: -2px;
   padding: 1px 4px;
   border-radius: 4px;
@@ -2424,4 +2424,278 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ============================================================================
+   8. 表情包工厂 Iteration 3（收藏精选库 / 素材库闭环 / 旧版一键升级 / 拖拽粘贴自拍）
+   ============================================================================ */
+
+/* 右侧舞台 4 Tab 切换器 */
+.gnm-stage-switcher-4 {
+  grid-template-columns: repeat(4, auto);
+}
+
+@media (max-width: 680px) {
+  .gnm-stage-switcher-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+}
+
+/* 已入库生态流转组合 */
+.gnm-saved-handoff-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gnm-handoff-link-btn {
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+
+.gnm-handoff-link-btn:hover {
+  color: var(--ink-primary);
+}
+
+/* 贴纸右上角星标收藏按钮 */
+.gnm-fav-star-btn {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  z-index: 2;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid rgba(24, 21, 18, 0.14);
+  background: rgba(255, 253, 249, 0.88);
+  color: var(--ink-secondary);
+  font-size: 15px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 2px 6px rgba(22, 21, 19, 0.08);
+  transition: transform 0.14s ease, background-color 0.14s ease, color 0.14s ease,
+    border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.gnm-fav-star-btn:hover:not(:disabled) {
+  transform: scale(1.08);
+  border-color: rgba(217, 119, 6, 0.55);
+  color: #d97706;
+  background: #fffbeb;
+}
+
+.gnm-fav-star-btn.active {
+  background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
+  border-color: rgba(217, 119, 6, 0.65);
+  color: #b45309;
+  box-shadow: 0 3px 10px rgba(217, 119, 6, 0.24);
+}
+
+.gnm-fav-star-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+[data-theme='darkroom'] .gnm-fav-star-btn {
+  background: rgba(28, 25, 22, 0.84);
+  border-color: rgba(255, 245, 230, 0.16);
+  color: rgba(244, 238, 228, 0.72);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
+}
+
+[data-theme='darkroom'] .gnm-fav-star-btn:hover:not(:disabled) {
+  background: rgba(58, 44, 22, 0.92);
+  border-color: rgba(245, 158, 11, 0.65);
+  color: #fbbf24;
+}
+
+[data-theme='darkroom'] .gnm-fav-star-btn.active {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.28) 0%, rgba(217, 119, 6, 0.36) 100%);
+  border-color: rgba(251, 191, 36, 0.75);
+  color: #fcd34d;
+  box-shadow: 0 3px 12px rgba(245, 158, 11, 0.26);
+}
+
+/* 旧版方框贴纸 0 算力一键升级横幅（香槟暖色双主题） */
+.gnm-upgrade-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(217, 149, 58, 0.38);
+  background: linear-gradient(
+    135deg,
+    rgba(248, 237, 216, 0.82) 0%,
+    rgba(255, 251, 244, 0.95) 100%
+  );
+  color: #6b4512;
+  flex-wrap: wrap;
+}
+
+[data-theme='darkroom'] .gnm-upgrade-banner {
+  border-color: rgba(245, 184, 84, 0.35);
+  background: linear-gradient(
+    135deg,
+    rgba(180, 122, 34, 0.18) 0%,
+    rgba(38, 33, 27, 0.85) 100%
+  );
+  color: #f6d59c;
+}
+
+.gnm-upgrade-banner-text {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.gnm-upgrade-banner-btn {
+  flex-shrink: 0;
+}
+
+/* 自拍零摩擦拖拽 + Cmd+V 粘贴上传区 */
+.gnm-selfie-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 14px 12px;
+  border-radius: 11px;
+  border: 1.5px dashed var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.gnm-selfie-dropzone:hover {
+  border-color: var(--ink-primary);
+  background: var(--bg-surface-soft);
+}
+
+.gnm-selfie-dropzone.drag-over,
+.gnm-selfie-preview-row.drag-over {
+  border-style: solid;
+  border-color: var(--amber);
+  background: var(--amber-soft);
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.14);
+}
+
+[data-theme='darkroom'] .gnm-selfie-dropzone.drag-over,
+[data-theme='darkroom'] .gnm-selfie-preview-row.drag-over {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.14);
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.18);
+}
+
+.gnm-selfie-dropzone-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.gnm-selfie-dropzone-hint {
+  font-size: 11px;
+  color: var(--ink-muted);
+  line-height: 1.4;
+}
+
+.gnm-selfie-dropzone-hint code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-hairline);
+  font-size: 10.5px;
+  color: var(--ink-secondary);
+}
+
+/* 跨套包精选收藏库舞台 */
+.gnm-favorites-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.gnm-favorites-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-hairline);
+  flex-wrap: wrap;
+}
+
+.gnm-favorites-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 44px 20px;
+  border-radius: 14px;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-surface-soft);
+  text-align: center;
+}
+
+.gnm-favorites-empty-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  background: var(--amber-soft);
+  color: var(--amber);
+  border: 1px solid rgba(217, 119, 6, 0.25);
+}
+
+.gnm-favorites-empty-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.gnm-favorites-empty-desc {
+  max-width: 420px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  line-height: 1.55;
+  margin-bottom: 4px;
+}
+
+.gnm-fav-source-tag {
+  font-size: 11px;
+  color: var(--ink-muted);
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gnm-unfav-btn {
+  color: var(--amber);
+  border-color: rgba(217, 119, 6, 0.3);
+}
+
+.gnm-unfav-btn:hover:not(:disabled) {
+  border-color: var(--amber);
+  background: var(--amber-soft);
+  color: var(--amber);
 }

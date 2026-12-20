@@ -27,7 +27,9 @@ import {
   runGnmPoseStealShoot,
   runGnmStickerPack,
   savePoseStealToPhotoShoot,
+  saveStickerPackToPhotoShoot,
   startGnmStickerPackJob,
+  toggleGnmStickerItemFavorite,
   updateGnmStickerItem,
   updateGnmStickerPoster,
 } from './gnmProductsService.js';
@@ -529,6 +531,45 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
     } catch (err) {
       const msg = err instanceof Error ? err.message : '合成合集动图 GIF 失败';
       const status = msg.includes('未找到') ? 404 : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.patch('/api/labs/gnm/products/stickers/:packId/items/:itemId/favorite', (req, res) => {
+    try {
+      const packId = String(req.params.packId || '').trim();
+      const itemId = String(req.params.itemId || '').trim();
+      const result = toggleGnmStickerItemFavorite(
+        {
+          packId,
+          itemId,
+          favorited: typeof req.body?.favorited === 'boolean' ? req.body.favorited : undefined,
+        },
+        deps
+      );
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '更新贴纸收藏状态失败';
+      const status = msg.includes('未找到') ? 404 : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.post('/api/labs/gnm/products/stickers/:packId/save-to-photoshoot', (req, res) => {
+    try {
+      const packId = String(req.params.packId || '').trim();
+      const result = saveStickerPackToPhotoShoot(
+        {
+          packId,
+          personaIdOverride:
+            typeof req.body?.personaId === 'string' ? req.body.personaId : undefined,
+        },
+        deps
+      );
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '存入 IP 素材库失败';
+      const status = msg.includes('未找到') ? 404 : msg.includes('请先选择或创建') ? 400 : 500;
       res.status(status).json({ error: msg });
     }
   });
