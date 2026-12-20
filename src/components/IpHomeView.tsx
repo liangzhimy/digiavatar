@@ -24,7 +24,9 @@ export type IpWorkspaceMode =
   | 'video'
   | 'avatar-stage'
   | 'asset-hub'
-  | 'gnm-lab';
+  | 'gnm-lab'
+  | 'gnm-stickers'
+  | 'gnm-mirror';
 
 export interface IpWorkshopEntry {
   mode: IpWorkspaceMode;

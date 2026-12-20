@@ -15,6 +15,13 @@ import {
   updateGnmLabWorkerUrl,
   type GnmLabDeps,
 } from './gnmLabService.js';
+import {
+  getGnmProductsOverview,
+  runGnmMirrorSession,
+  runGnmPoseStealShoot,
+  runGnmStickerPack,
+  savePoseStealToPhotoShoot,
+} from './gnmProductsService.js';
 
 export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void {
   const labDir = deps.labDir || GNM_LAB_DIR;
@@ -250,6 +257,99 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
       res.json(result);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : '应用到数字人失败' });
+    }
+  });
+
+  // ===== 衍生实验产品 A / B / C 路由 =====
+  app.get('/api/labs/gnm/products/overview', (_req, res) => {
+    try {
+      res.json(getGnmProductsOverview(deps));
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '获取实验产品数据失败' });
+    }
+  });
+
+  app.post('/api/labs/gnm/products/pose-steal', async (req, res) => {
+    try {
+      const personaId = typeof req.body?.personaId === 'string' ? req.body.personaId.trim() : '';
+      if (!personaId) {
+        res.status(400).json({ error: '请选择目标数字人' });
+        return;
+      }
+      const steal = await runGnmPoseStealShoot(
+        {
+          personaId,
+          referenceImageDataUrl:
+            typeof req.body?.referenceImageDataUrl === 'string'
+              ? req.body.referenceImageDataUrl
+              : undefined,
+          referenceImageUrl:
+            typeof req.body?.referenceImageUrl === 'string'
+              ? req.body.referenceImageUrl
+              : undefined,
+          sceneNote: typeof req.body?.sceneNote === 'string' ? req.body.sceneNote : undefined,
+          aspectRatio: req.body?.aspectRatio,
+          expressionScale: req.body?.expressionScale,
+        },
+        deps
+      );
+      res.json({ steal });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '爆款图神态复刻失败' });
+    }
+  });
+
+  app.post('/api/labs/gnm/products/pose-steal/save-to-photoshoot', (req, res) => {
+    try {
+      const stealId = typeof req.body?.stealId === 'string' ? req.body.stealId.trim() : '';
+      if (!stealId) {
+        res.status(400).json({ error: '缺少 stealId' });
+        return;
+      }
+      const result = savePoseStealToPhotoShoot(stealId, deps);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '存入场景写真失败' });
+    }
+  });
+
+  app.post('/api/labs/gnm/products/stickers', async (req, res) => {
+    try {
+      const pack = await runGnmStickerPack(
+        {
+          personaId: typeof req.body?.personaId === 'string' ? req.body.personaId : undefined,
+          selfieDataUrl:
+            typeof req.body?.selfieDataUrl === 'string' ? req.body.selfieDataUrl : undefined,
+          subjectName: typeof req.body?.subjectName === 'string' ? req.body.subjectName : undefined,
+          scriptId: req.body?.scriptId || 'office',
+          styleId: req.body?.styleId || 'realistic',
+          count: req.body?.count,
+        },
+        deps
+      );
+      res.json({ pack });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '生成表情包失败' });
+    }
+  });
+
+  app.post('/api/labs/gnm/products/mirror', async (req, res) => {
+    try {
+      const session = await runGnmMirrorSession(
+        {
+          personaId: typeof req.body?.personaId === 'string' ? req.body.personaId : undefined,
+          selfieDataUrl:
+            typeof req.body?.selfieDataUrl === 'string' ? req.body.selfieDataUrl : undefined,
+          subjectName: typeof req.body?.subjectName === 'string' ? req.body.subjectName : undefined,
+          category: req.body?.category || 'hairstyle',
+          presetId: typeof req.body?.presetId === 'string' ? req.body.presetId : undefined,
+          customNote: typeof req.body?.customNote === 'string' ? req.body.customNote : undefined,
+        },
+        deps
+      );
+      res.json({ session });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '3D 多角度试镜失败' });
     }
   });
 }

@@ -18,6 +18,13 @@ import {
   type GnmLabDeps,
 } from '../gnmLab/gnmLabService.js';
 import {
+  getGnmProductsOverview,
+  runGnmMirrorSession,
+  runGnmPoseStealShoot,
+  runGnmStickerPack,
+  savePoseStealToPhotoShoot,
+} from '../gnmLab/gnmProductsService.js';
+import {
   probeGnmWorkerHealth,
   resolveGnmWorkerBaseUrl,
   saveGnmWorkerBaseUrl,
@@ -497,6 +504,179 @@ test('GNM 3D 导演棚门禁 4：静默建档 + 一键 A/B 擂台 / 4 连拍 + �
     );
     assert.equal(updatedXt.coverImageUrl, castingRandom.portraitImageUrl);
     assert.equal(updatedXt.variants[0]?.committedImageUrl, castingRandom.portraitImageUrl);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('GNM 实验产品 A / B / C 门禁 5：爆款偷神态 + 表情包贴纸海报 + 3D 三视角魔镜沟通卡全链路', async () => {
+  // 1. 校验 gnm-lab-products.md 外带模板动态加载（零硬编码）
+  const stealPrompt = renderGnmLabPromptFromDisk({
+    templateName: 'gnm-pose-steal-shoot',
+    slots: { YAW_DEG: '32', PITCH_DEG: '-4', ROLL_DEG: '3', SCENE_NOTE: '街角夕阳' },
+  });
+  assert.match(stealPrompt, /yaw 32°/);
+  const mirrorPrompt = renderGnmLabPromptFromDisk({
+    templateName: 'gnm-mirror-3view',
+    slots: {
+      VIEW_LABEL: '右侧颜 45°',
+      YAW_DEG: '45',
+      PITCH_DEG: '-2',
+      CATEGORY_LABEL: '发型定制',
+      TRYON_INSTRUCTION: '法式八字刘海',
+    },
+  });
+  assert.match(mirrorPrompt, /法式八字刘海/);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-gnm-abc-'));
+  const labDir = path.join(tmpDir, 'gnm-lab');
+  const tunnelFile = path.join(tmpDir, 'current_gnm_tunnel_url.txt');
+  saveGnmWorkerBaseUrl('http://mock-gnm.local:8190', tunnelFile);
+
+  const mockStore = makeMockStore();
+  const mockFetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith('/gnm/fit-identity')) {
+      return new Response(
+        JSON.stringify({
+          quality: 'fast',
+          identity: Array.from({ length: 253 }, () => 0.02),
+          expression: Array.from({ length: 383 }, () => 0),
+          rotations: [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]],
+          translation: [0, 0, 0.65],
+          poseDeg: { yaw: 1.5, pitch: -0.5, roll: 0.2 },
+          vertexCount: 17821,
+          faceMetrics: {
+            faceShape: '精致心形/瓜子脸',
+            profileLabel: '流畅自然东亚侧颜',
+            faceAspectRatio: 1.34,
+            jawTaperRatio: 0.7,
+            profileDepthRatio: 0.51,
+            recommendedHairstyles: ['法式八字刘海长卷发', '轻盈层次锁骨发'],
+            avoidHairstyles: ['贴头皮中分直发'],
+            summary: '3D 头骨测算：精致心形/瓜子脸。',
+          },
+          overlayPngBase64: TINY_PNG_B64,
+          landmarksPngBase64: TINY_PNG_B64,
+          canonicalClayPngBase64: TINY_PNG_B64,
+          canonicalDepthPngBase64: TINY_PNG_B64,
+          objText: 'v 0 0 0\nf 1 1 1\n',
+          openxr: { top: [], weights68: Array(68).fill(0) },
+          timingSec: 2.2,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.endsWith('/gnm/transfer-pose')) {
+      return new Response(
+        JSON.stringify({
+          poseDeg: { yaw: 34.2, pitch: -5.1, roll: 3.4 },
+          tags: ['右侧脸 34°', '平视机位', '明显微笑'],
+          openxr: { top: [{ index: 38, label: '微笑', value: 0.72 }], weights68: Array(68).fill(0) },
+          clayPngBase64: TINY_PNG_B64,
+          depthPngBase64: TINY_PNG_B64,
+          normalPngBase64: TINY_PNG_B64,
+          timingSec: 1.8,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.endsWith('/gnm/render-prior')) {
+      return new Response(
+        JSON.stringify({
+          clayPngBase64: TINY_PNG_B64,
+          depthPngBase64: TINY_PNG_B64,
+          normalPngBase64: TINY_PNG_B64,
+          effectiveIdentity: Array.from({ length: 253 }, () => 0.02),
+          openxr: { top: [], weights68: Array(68).fill(0) },
+          timingSec: 0.28,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected mock URL: ${url}`);
+  }) as typeof fetch;
+
+  let seq = 0;
+  const deps: GnmLabDeps = {
+    labDir,
+    tunnelFile,
+    fetchFn: mockFetch,
+    loadStoreFn: () => mockStore,
+    mutateStoreFn: (mutator) => mutator(mockStore),
+    getSettingsFn: () => ({} as ProviderSettings),
+    loadImageBufferFn: async () => TINY_PNG_BUF,
+    generateImageFn: async (params) => {
+      seq += 1;
+      return {
+        imageUrl: `/media/abc-${seq}.png`,
+        modelLabel: 'mock-sunburst',
+        aspectRatio: params.aspectRatio,
+      };
+    },
+  };
+
+  try {
+    // 产品 C：爆款图偷机位 & 偷表情 + 存入场景写真
+    const steal = await runGnmPoseStealShoot(
+      {
+        personaId: 'p-xt',
+        referenceImageDataUrl: `data:image/png;base64,${TINY_PNG_B64}`,
+        sceneNote: '午后咖啡馆',
+      },
+      deps
+    );
+    assert.equal(steal.stolenPoseDeg.yaw, 34.2);
+    assert.ok(steal.stolenTags.includes('右侧脸 34°'));
+    const { shoot: stealShoot } = savePoseStealToPhotoShoot(steal.id, deps);
+    assert.equal(stealShoot.personaId, 'p-xt');
+    assert.equal(stealShoot.candidates.length, 1);
+
+    // 产品 A：表情包工厂（支持上传自拍 + 4 枚贴纸 + 合成炫耀海报 PNG 落盘）
+    const stickerPack = await runGnmStickerPack(
+      {
+        selfieDataUrl: `data:image/png;base64,${TINY_PNG_B64}`,
+        subjectName: '打工人小王',
+        scriptId: 'office',
+        styleId: 'film-anime',
+        count: 4,
+      },
+      deps
+    );
+    assert.equal(stickerPack.items.length, 4);
+    assert.match(stickerPack.posterUrl, /^\/gnm-lab-media\/stickers\/.+-poster\.png$/);
+    assert.equal(
+      fs.existsSync(path.join(labDir, stickerPack.posterUrl.replace('/gnm-lab-media/', ''))),
+      true
+    );
+
+    // 产品 B：3D 多角度魔镜（正面/左30°/右45° 三视角 + 3D 骨相诊断 + 托尼沟通卡落盘）
+    const mirror = await runGnmMirrorSession(
+      {
+        personaId: 'p-xt',
+        category: 'hairstyle',
+        presetId: 'french-bangs-wave',
+        customNote: '刘海轻薄一些',
+      },
+      deps
+    );
+    assert.deepEqual(
+      mirror.views.map((v) => v.angleKey),
+      ['front', 'left30', 'right45']
+    );
+    assert.equal(mirror.faceMetrics.faceShape, '精致心形/瓜子脸');
+    assert.match(mirror.tonyCardUrl, /^\/gnm-lab-media\/mirror\/.+-tony-card\.png$/);
+    assert.equal(
+      fs.existsSync(path.join(labDir, mirror.tonyCardUrl.replace('/gnm-lab-media/', ''))),
+      true
+    );
+
+    // 概览查询正常
+    const prodOv = getGnmProductsOverview(deps);
+    assert.equal(prodOv.poseSteals.length, 1);
+    assert.equal(prodOv.stickerPacks.length, 1);
+    assert.equal(prodOv.mirrorSessions.length, 1);
+    assert.equal(prodOv.catalogs.stickerScripts.length, 4);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
