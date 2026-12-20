@@ -1,43 +1,100 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api/client.js';
-import type { AspectRatio, PersonaEntity } from '../types.js';
+import type { AspectRatio, IpPhotoShootEntity, PersonaEntity } from '../types.js';
 import type {
   GnmLabOverviewResponse,
   GnmPoseAnalysisRecord,
-  GnmPriorRenderRecord,
+  GnmStudioCastingRecord,
+  GnmStudioPackRecord,
+  GnmStudioPackType,
   GnmVideoTransferRecord,
 } from '../types/gnmLab.js';
+import type { IpWorkspaceMode } from './IpHomeView.js';
 import { PersonaSwitcher } from './PersonaSwitcher.js';
 import '../styles/gnmLab.css';
 
-type GnmLabTab = 'director' | 'blend' | 'video' | 'pose';
+type MainStudioTab = 'director' | 'casting';
+type FrontierToolTab = 'video' | 'pose' | 'config';
 
 interface GnmLabViewProps {
   persona: PersonaEntity | null;
   personas: PersonaEntity[];
   onSelectPersona: (personaId: string) => void;
+  onShootUpserted: (shoot: IpPhotoShootEntity) => void;
+  onPersonaUpserted: (persona: PersonaEntity, select?: boolean) => void;
+  onNavigateWorkspace: (mode: IpWorkspaceMode) => void;
   onNotify: (msg: string) => void;
 }
 
-const ANGLE_PRESETS = [
-  { label: '正面 0°', yaw: 0, pitch: 0, roll: 0 },
-  { label: '左侧颜 -30°', yaw: -30, pitch: 0, roll: 0 },
-  { label: '右侧颜 +30°', yaw: 30, pitch: 0, roll: 0 },
-  { label: '45° 回眸', yaw: 45, pitch: -4, roll: 4 },
-  { label: '微仰拍 +15°', yaw: 8, pitch: 15, roll: 0 },
-  { label: '微俯拍 -15°', yaw: -8, pitch: -15, roll: 0 },
+const AB_POSE_PRESETS = [
+  {
+    id: 'right-smile',
+    shotTitle: '右侧颜 35° + 露齿大笑',
+    poseSummary: '右转 35° · 露齿甜笑',
+    yawDeg: 35,
+    pitchDeg: -5,
+    rollDeg: 0,
+    expressionPreset: 'SMILE_WIDE',
+    expressionIntensity: 1.0,
+  },
+  {
+    id: 'left-wink',
+    shotTitle: '左侧颜 -30° + 俏皮 Wink',
+    poseSummary: '左转 30° · 俏皮眨眼',
+    yawDeg: -30,
+    pitchDeg: 10,
+    rollDeg: -6,
+    expressionPreset: 'WINK_LEFT',
+    expressionIntensity: 1.0,
+  },
+  {
+    id: 'lookback-45',
+    shotTitle: '45° 街角回眸浅笑',
+    poseSummary: '右转 45° · 电影回眸',
+    yawDeg: 45,
+    pitchDeg: -3,
+    rollDeg: 4,
+    expressionPreset: 'HAPPY',
+    expressionIntensity: 0.9,
+  },
+  {
+    id: 'pucker-tilt',
+    shotTitle: '歪头嘟嘴卖萌特写',
+    poseSummary: '左转 18° · 歪头嘟嘴',
+    yawDeg: -18,
+    pitchDeg: 6,
+    rollDeg: 8,
+    expressionPreset: 'PUCKER',
+    expressionIntensity: 1.0,
+  },
 ];
 
-const EXPRESSION_PRESETS = [
+const SCENE_PRESETS = [
+  {
+    label: '午后咖啡馆',
+    text: '午后阳光咖啡馆靠窗座位，自然暖光胶片写实人像，穿米白色针织开衫，温柔浅景深',
+  },
+  {
+    label: '傍晚街角暖灯',
+    text: '傍晚街角暖色路灯氛围感人像，自然松弛抓拍胶片质感，穿淡粉色连衣裙',
+  },
+  {
+    label: '电影级棚拍',
+    text: '极简浅灰电影棚拍肖像，柔和轮廓光，高级时装质感，发丝与皮肤微纹理清晰自然',
+  },
+  {
+    label: '海边微风夕阳',
+    text: '日落黄金时刻海边漫步特写，温柔暖橘逆光吹动发丝，真实生活抓拍胶片感',
+  },
+];
+
+const EXPRESSION_LABELS: Array<{ key: string; label: string }> = [
   { key: 'NEUTRAL', label: '中性高冷' },
   { key: 'HAPPY', label: '自然微笑' },
   { key: 'SMILE_WIDE', label: '露齿大笑' },
   { key: 'WINK_LEFT', label: '左眼 Wink' },
-  { key: 'WINK_RIGHT', label: '右眼 Wink' },
   { key: 'PUCKER', label: '俏皮嘟嘴' },
   { key: 'SURPRISE', label: '微惊讶' },
-  { key: 'CORNERS_DOWN', label: '轻委屈' },
-  { key: 'TONGUE_CENTER', label: '吐舌卖萌' },
 ];
 
 const GENDER_OPTIONS = [
@@ -65,66 +122,61 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
   persona,
   personas,
   onSelectPersona,
+  onShootUpserted,
+  onPersonaUpserted,
+  onNavigateWorkspace,
   onNotify,
 }) => {
-  const [activeTab, setActiveTab] = useState<GnmLabTab>('director');
+  const [mainTab, setMainTab] = useState<MainStudioTab>('director');
   const [overview, setOverview] = useState<GnmLabOverviewResponse | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(false);
-  const [showConfigBox, setShowConfigBox] = useState(false);
-  const [workerUrlDraft, setWorkerUrlDraft] = useState('');
-  const [savingUrl, setSavingUrl] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Shared 3D identity fitting state
-  const [fittingPersonaId, setFittingPersonaId] = useState<string | null>(null);
+  // Collapsible Frontier Lab drawer (Video Transfer / Pose Checkup / Config)
+  const [showFrontierDrawer, setShowFrontierDrawer] = useState(false);
+  const [frontierTab, setFrontierTab] = useState<FrontierToolTab>('video');
+  const [workerUrlDraft, setWorkerUrlDraft] = useState('');
+  const [savingUrl, setSavingUrl] = useState(false);
 
-  // Tab 1: Director 3D Prior Shoot state
-  const [yawDeg, setYawDeg] = useState(30);
-  const [pitchDeg, setPitchDeg] = useState(0);
-  const [rollDeg, setRollDeg] = useState(0);
-  const [eyeYawDeg, setEyeYawDeg] = useState(0);
-  const [eyePitchDeg, setEyePitchDeg] = useState(0);
-  const [exprPreset, setExprPreset] = useState('HAPPY');
-  const [exprIntensity, setExprIntensity] = useState(0.85);
-  const [renderingDirector, setRenderingDirector] = useState(false);
-  const [activeDirectorRender, setActiveDirectorRender] = useState<GnmPriorRenderRecord | null>(
-    null
-  );
-  const [sceneNote, setSceneNote] = useState(
-    '柔和午后咖啡馆窗光，自然真实胶片肖像质感，温柔浅景深'
-  );
-  const [shootRatio, setShootRatio] = useState<AspectRatio>('3:4');
-  const [includeBaseline, setIncludeBaseline] = useState(true);
-  const [generatingShoot, setGeneratingShoot] = useState(false);
+  // ===== Product 1: 多机位 & 情绪特写棚 =====
+  const [packType, setPackType] = useState<GnmStudioPackType>('ab-arena');
+  const [selectedAbPresetId, setSelectedAbPresetId] = useState(AB_POSE_PRESETS[0]!.id);
+  const [showFineTunePose, setShowFineTunePose] = useState(false);
+  const [customYaw, setCustomYaw] = useState(35);
+  const [customPitch, setCustomPitch] = useState(-5);
+  const [customRoll, setCustomRoll] = useState(0);
+  const [customExpr, setCustomExpr] = useState('SMILE_WIDE');
+  const [sceneNote, setSceneNote] = useState(SCENE_PRESETS[0]!.text);
+  const [aspectRatio, setAspectRatio] = useState<AspectRatio>('3:4');
+  const [runningPack, setRunningPack] = useState(false);
+  const [activePack, setActivePack] = useState<GnmStudioPackRecord | null>(null);
+  const [showMoldPreview, setShowMoldPreview] = useState(false);
+  const [savingShoot, setSavingShoot] = useState(false);
 
-  // Tab 2: 3D Bone Blend & Random Original Identity state
-  const [blendSubMode, setBlendSubMode] = useState<'blend' | 'random'>('blend');
-  const [personaBId, setPersonaBId] = useState<string>('');
+  // ===== Product 2: 3D 捏骨选角室 =====
+  const [castingMode, setCastingMode] = useState<'blend' | 'random'>('blend');
+  const [personaBId, setPersonaBId] = useState('');
   const [blendWeight, setBlendWeight] = useState(0.5);
   const [randomGender, setRandomGender] = useState('FEMALE');
   const [randomEthnicity, setRandomEthnicity] = useState('ASIAN');
-  const [randomSeed, setRandomSeed] = useState(() => Math.floor(Math.random() * 9000) + 1000);
-  const [renderingBlend, setRenderingBlend] = useState(false);
-  const [activeBlendRender, setActiveBlendRender] = useState<GnmPriorRenderRecord | null>(null);
-  const [blendExtraNote, setBlendExtraNote] = useState('');
-  const [generatingBlendImg, setGeneratingBlendImg] = useState(false);
+  const [randomSeed, setRandomSeed] = useState(() => Math.floor(Math.random() * 90000) + 1000);
+  const [castingExtraNote, setCastingExtraNote] = useState('');
+  const [runningCasting, setRunningCasting] = useState(false);
+  const [activeCasting, setActiveCasting] = useState<GnmStudioCastingRecord | null>(null);
+  const [newPersonaName, setNewPersonaName] = useState('');
+  const [applyingCasting, setApplyingCasting] = useState(false);
 
-  // Tab 3: Video Performance Transfer & OpenXR state
+  // ===== Frontier Tool: Video Transfer & Pose Checkup =====
   const [videoUseTargetPersona, setVideoUseTargetPersona] = useState(true);
   const [sampleVideoId, setSampleVideoId] = useState('video/set_01/clip_01.mp4');
   const [uploadedVideoDataUrl, setUploadedVideoDataUrl] = useState<string | null>(null);
-  const [uploadedVideoName, setUploadedVideoName] = useState<string>('');
-  const [videoMaxFrames, setVideoMaxFrames] = useState(30);
-  const [videoFps, setVideoFps] = useState(12);
+  const [uploadedVideoName, setUploadedVideoName] = useState('');
+  const [videoMaxFrames, setVideoMaxFrames] = useState(24);
   const [trackingVideo, setTrackingVideo] = useState(false);
   const [activeTransfer, setActiveTransfer] = useState<GnmVideoTransferRecord | null>(null);
 
-  // Tab 4: Batch Pose & Expression Checkup state
   const [analyzingPose, setAnalyzingPose] = useState(false);
   const [poseMaxImages, setPoseMaxImages] = useState(6);
-  const [customPoseImages, setCustomPoseImages] = useState<
-    Array<{ label: string; imageUrl: string }>
-  >([]);
   const [activePoseAnalysis, setActivePoseAnalysis] = useState<GnmPoseAnalysisRecord | null>(null);
 
   const loadOverview = useCallback(async () => {
@@ -134,17 +186,12 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
       const data = await api.getGnmLabOverview();
       setOverview(data);
       setWorkerUrlDraft((prev) => prev || data.health.baseUrl || '');
-
-      // Seed active previews from history if empty
-      const latestDirector = data.priorRenders.find((r) => r.mode === 'director') || null;
-      const latestBlend =
-        data.priorRenders.find((r) => r.mode === 'blend' || r.mode === 'random') || null;
-      setActiveDirectorRender((prev) => prev || latestDirector);
-      setActiveBlendRender((prev) => prev || latestBlend);
+      setActivePack((prev) => prev || data.studioPacks[0] || null);
+      setActiveCasting((prev) => prev || data.studioCastings[0] || null);
       setActiveTransfer((prev) => prev || data.videoTransfers[0] || null);
       setActivePoseAnalysis((prev) => prev || data.poseAnalyses[0] || null);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '加载 3D 实验室状态失败');
+      setErrorMsg(err instanceof Error ? err.message : '加载 3D 导演棚状态失败');
     } finally {
       setLoadingOverview(false);
     }
@@ -154,7 +201,6 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
     void loadOverview();
   }, [loadOverview]);
 
-  // Pick a sensible default second persona for Tab 2 blending
   useEffect(() => {
     if (!personaBId && personas.length >= 2) {
       const other = personas.find((p) => p.id !== persona?.id);
@@ -162,17 +208,164 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
     }
   }, [persona?.id, personaBId, personas]);
 
-  const activeIdentity = useMemo(() => {
-    if (!persona || !overview) return null;
-    return overview.identities[persona.id] || null;
+  const isOnline = Boolean(overview?.health.reachable);
+
+  const activeIdentityCached = useMemo(() => {
+    if (!persona || !overview) return false;
+    return Boolean(overview.identities[persona.id]?.hasIdentityVector);
   }, [overview, persona]);
 
-  const personaBIdentity = useMemo(() => {
-    if (!personaBId || !overview) return null;
-    return overview.identities[personaBId] || null;
-  }, [overview, personaBId]);
+  const handleSelectAbPreset = (presetId: string) => {
+    setSelectedAbPresetId(presetId);
+    const p = AB_POSE_PRESETS.find((x) => x.id === presetId);
+    if (p) {
+      setCustomYaw(p.yawDeg);
+      setCustomPitch(p.pitchDeg);
+      setCustomRoll(p.rollDeg);
+      setCustomExpr(p.expressionPreset);
+    }
+  };
 
-  const isOnline = Boolean(overview?.health.reachable);
+  const handleRunStudioPack = async () => {
+    if (!persona) {
+      setErrorMsg('请先在左上角选择一个数字人');
+      return;
+    }
+    setRunningPack(true);
+    setErrorMsg(null);
+    try {
+      const preset = AB_POSE_PRESETS.find((p) => p.id === selectedAbPresetId) || AB_POSE_PRESETS[0]!;
+      const { pack } = await api.runGnmStudioPack({
+        personaId: persona.id,
+        packType,
+        sceneNote,
+        aspectRatio,
+        abPose:
+          packType === 'ab-arena'
+            ? {
+                shotTitle: showFineTunePose
+                  ? `自定义 Yaw ${customYaw}° / ${customExpr}`
+                  : preset.shotTitle,
+                poseSummary: `Yaw ${customYaw}° · Pitch ${customPitch}° · ${customExpr}`,
+                yawDeg: customYaw,
+                pitchDeg: customPitch,
+                rollDeg: customRoll,
+                expressionPreset: customExpr,
+                expressionIntensity: 1.0,
+              }
+            : undefined,
+      });
+      setActivePack(pack);
+      setOverview((prev) =>
+        prev ? { ...prev, studioPacks: [pack, ...prev.studioPacks].slice(0, 16) } : prev
+      );
+      onNotify(`「${pack.packTitle}」出片完成（${pack.shots.length} 镜 · ${pack.timingSec}s）`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '一键开拍失败');
+    } finally {
+      setRunningPack(false);
+    }
+  };
+
+  const handleSavePackToPhotoShoot = async (pack: GnmStudioPackRecord) => {
+    setSavingShoot(true);
+    setErrorMsg(null);
+    try {
+      const { shoot, pack: updatedPack } = await api.saveGnmPackToPhotoShoot({
+        packId: pack.id,
+      });
+      onShootUpserted(shoot);
+      setActivePack(updatedPack);
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              studioPacks: prev.studioPacks.map((p) => (p.id === updatedPack.id ? updatedPack : p)),
+            }
+          : prev
+      );
+      onNotify(`已存入「${pack.personaName}」的场景写真，可直接去图文工坊发帖`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '存入场景写真失败');
+    } finally {
+      setSavingShoot(false);
+    }
+  };
+
+  const handleRunCasting = async (overrideSeed?: number) => {
+    if (castingMode === 'blend' && (!persona || !personaBId)) {
+      setErrorMsg('请选择两位数字人进行 3D 骨相融合');
+      return;
+    }
+    setRunningCasting(true);
+    setErrorMsg(null);
+    try {
+      const seedToUse = overrideSeed ?? randomSeed;
+      const { casting } = await api.runGnmCastingShot(
+        castingMode === 'blend'
+          ? {
+              mode: 'blend',
+              personaIdA: persona?.id,
+              personaIdB: personaBId,
+              blendWeight,
+              extraNote: castingExtraNote,
+            }
+          : {
+              mode: 'random',
+              gender: randomGender,
+              ethnicity: randomEthnicity,
+              seed: seedToUse,
+              extraNote: castingExtraNote,
+            }
+      );
+      setActiveCasting(casting);
+      setOverview((prev) =>
+        prev ? { ...prev, studioCastings: [casting, ...prev.studioCastings].slice(0, 16) } : prev
+      );
+      onNotify(`3:4 写实定妆照已生成（${casting.timingSec}s）`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '生成 3D 选角定妆照失败');
+    } finally {
+      setRunningCasting(false);
+    }
+  };
+
+  const handleApplyCasting = async (action: 'replace_current' | 'create_new') => {
+    if (!activeCasting) return;
+    setApplyingCasting(true);
+    setErrorMsg(null);
+    try {
+      const { persona: savedPersona, casting: updatedCasting } = await api.applyGnmCastingToPersona(
+        {
+          castingId: activeCasting.id,
+          action,
+          personaId: persona?.id,
+          newPersonaName: action === 'create_new' ? newPersonaName.trim() || undefined : undefined,
+        }
+      );
+      onPersonaUpserted(savedPersona, action === 'create_new');
+      setActiveCasting(updatedCasting);
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              studioCastings: prev.studioCastings.map((c) =>
+                c.id === updatedCasting.id ? updatedCasting : c
+              ),
+            }
+          : prev
+      );
+      onNotify(
+        action === 'create_new'
+          ? `已创建全新数字人「${savedPersona.name}」并完成 3:4 锁脸！`
+          : `已更新「${savedPersona.name}」的 3:4 锁脸母版！`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '应用到数字人失败');
+    } finally {
+      setApplyingCasting(false);
+    }
+  };
 
   const handleSaveWorkerUrl = async () => {
     if (!workerUrlDraft.trim()) return;
@@ -181,165 +374,11 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
     try {
       const { health } = await api.updateGnmLabConfig(workerUrlDraft.trim());
       setOverview((prev) => (prev ? { ...prev, health } : prev));
-      setShowConfigBox(false);
-      onNotify(health.reachable ? `已连接 GNM 3D 算力（${health.gpu || 'GPU'}）` : '已保存地址，但暂未连上');
+      onNotify(health.reachable ? `已连接 3D 算力（${health.gpu || 'GPU'}）` : '已保存地址，但暂未连上');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '保存算力地址失败');
     } finally {
       setSavingUrl(false);
-    }
-  };
-
-  const handleFitIdentity = async (targetPersonaId: string, quality: 'fast' | 'high') => {
-    setFittingPersonaId(targetPersonaId);
-    setErrorMsg(null);
-    try {
-      const { profile } = await api.fitGnmIdentity({ personaId: targetPersonaId, quality });
-      setOverview((prev) =>
-        prev
-          ? {
-              ...prev,
-              identities: { ...prev.identities, [profile.personaId]: profile },
-            }
-          : prev
-      );
-      onNotify(
-        `已建档「${profile.personaName}」3D 骨相（${quality === 'high' ? '高精度 JAX' : '快速'} · ${profile.timingSec}s）`
-      );
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '3D 骨相建档失败');
-    } finally {
-      setFittingPersonaId(null);
-    }
-  };
-
-  const handleRenderDirectorPrior = async () => {
-    if (!persona) return;
-    setRenderingDirector(true);
-    setErrorMsg(null);
-    try {
-      const { render } = await api.renderGnmPrior({
-        mode: 'director',
-        personaId: persona.id,
-        yawDeg,
-        pitchDeg,
-        rollDeg,
-        eyeYawDeg,
-        eyePitchDeg,
-        expressionPreset: exprPreset,
-        expressionIntensity: exprIntensity,
-        includeObj: true,
-      });
-      setActiveDirectorRender(render);
-      setOverview((prev) =>
-        prev ? { ...prev, priorRenders: [render, ...prev.priorRenders].slice(0, 24) } : prev
-      );
-      onNotify(`3D 控头先验已出图（${render.timingSec}s）`);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '渲染 3D 先验失败');
-    } finally {
-      setRenderingDirector(false);
-    }
-  };
-
-  const handleGenerateDirectorShoot = async () => {
-    if (!activeDirectorRender) return;
-    setGeneratingShoot(true);
-    setErrorMsg(null);
-    try {
-      const { render } = await api.generateFromGnmPrior({
-        renderId: activeDirectorRender.id,
-        sceneNote,
-        aspectRatio: shootRatio,
-        includeBaseline,
-      });
-      setActiveDirectorRender(render);
-      onNotify('已完成 3D 先验引导写实对比出图');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '3D 先验引导生图失败');
-    } finally {
-      setGeneratingShoot(false);
-    }
-  };
-
-  const handleRenderBlendOrRandom = async (overrideSeed?: number) => {
-    setRenderingBlend(true);
-    setErrorMsg(null);
-    try {
-      const effectiveSeed = overrideSeed ?? randomSeed;
-      const { render } = await api.renderGnmPrior(
-        blendSubMode === 'blend'
-          ? {
-              mode: 'blend',
-              personaId: persona?.id,
-              personaIdB: personaBId,
-              blendWeight,
-              yawDeg: 0,
-              pitchDeg: 0,
-              expressionPreset: 'NEUTRAL',
-              includeObj: true,
-            }
-          : {
-              mode: 'random',
-              gender: randomGender,
-              ethnicity: randomEthnicity,
-              seed: effectiveSeed,
-              yawDeg: 0,
-              pitchDeg: 0,
-              expressionPreset: 'NEUTRAL',
-              includeObj: true,
-            }
-      );
-      setActiveBlendRender(render);
-      setOverview((prev) =>
-        prev ? { ...prev, priorRenders: [render, ...prev.priorRenders].slice(0, 24) } : prev
-      );
-      onNotify(
-        blendSubMode === 'blend'
-          ? `3D 骨相融合预览完成（${render.timingSec}s）`
-          : `已采样全新原创 3D 骨相（Seed #${effectiveSeed} · ${render.timingSec}s）`
-      );
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '3D 骨相预览失败');
-    } finally {
-      setRenderingBlend(false);
-    }
-  };
-
-  const handleGenerateBlendPortrait = async () => {
-    if (!activeBlendRender) return;
-    setGeneratingBlendImg(true);
-    setErrorMsg(null);
-    try {
-      const { render } = await api.generateFromGnmPrior({
-        renderId: activeBlendRender.id,
-        sceneNote: blendExtraNote,
-        aspectRatio: '3:4',
-        includeBaseline: false,
-      });
-      setActiveBlendRender(render);
-      onNotify('3D 骨相写实 3:4 定妆预览已生成');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '生成 3D 骨相写实预览失败');
-    } finally {
-      setGeneratingBlendImg(false);
-    }
-  };
-
-  const handleUploadVideoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 18 * 1024 * 1024) {
-      setErrorMsg('上传视频请控制在 18 MB 以内（建议 3~8 秒短视频）');
-      return;
-    }
-    try {
-      const dataUrl = await fileToDataUrl(file);
-      setUploadedVideoDataUrl(dataUrl);
-      setUploadedVideoName(file.name);
-      setErrorMsg(null);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '读取视频失败');
     }
   };
 
@@ -348,20 +387,14 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
     setErrorMsg(null);
     try {
       const { transfer } = await api.trackGnmVideo({
-        targetPersonaId: videoUseTargetPersona && activeIdentity ? persona?.id : undefined,
+        targetPersonaId: videoUseTargetPersona && activeIdentityCached ? persona?.id : undefined,
         sampleVideoId: uploadedVideoDataUrl ? undefined : sampleVideoId,
         videoDataUrl: uploadedVideoDataUrl || undefined,
-        sourceLabel: uploadedVideoDataUrl
-          ? `本地视频：${uploadedVideoName}`
-          : overview?.health.presets?.sampleVideos.find((v) => v.id === sampleVideoId)?.label ||
-            sampleVideoId,
+        sourceLabel: uploadedVideoDataUrl ? `本地视频：${uploadedVideoName}` : sampleVideoId,
         maxFrames: videoMaxFrames,
-        fps: videoFps,
+        fps: 12,
       });
       setActiveTransfer(transfer);
-      setOverview((prev) =>
-        prev ? { ...prev, videoTransfers: [transfer, ...prev.videoTransfers].slice(0, 12) } : prev
-      );
       onNotify(`3D 表演迁移完成（${transfer.frameCount} 帧 · ${transfer.timingSec}s）`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '视频表演迁移失败');
@@ -370,37 +403,17 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
     }
   };
 
-  const handleUploadPoseImages = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []).slice(0, 6);
-    if (files.length === 0) return;
-    try {
-      const loaded = await Promise.all(
-        files.map(async (f) => ({
-          label: f.name.replace(/\.[^.]+$/, ''),
-          imageUrl: await fileToDataUrl(f),
-        }))
-      );
-      setCustomPoseImages(loaded);
-      setErrorMsg(null);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '读取图片失败');
-    }
-  };
-
-  const handleAnalyzePose = async (useCustom: boolean) => {
+  const handleAnalyzePose = async () => {
+    if (!persona) return;
     setAnalyzingPose(true);
     setErrorMsg(null);
     try {
-      const { analysis } = await api.analyzeGnmPose(
-        useCustom
-          ? { images: customPoseImages, maxImages: customPoseImages.length }
-          : { personaId: persona?.id, maxImages: poseMaxImages }
-      );
+      const { analysis } = await api.analyzeGnmPose({
+        personaId: persona.id,
+        maxImages: poseMaxImages,
+      });
       setActivePoseAnalysis(analysis);
-      setOverview((prev) =>
-        prev ? { ...prev, poseAnalyses: [analysis, ...prev.poseAnalyses].slice(0, 12) } : prev
-      );
-      onNotify(`已完成 ${analysis.items.length} 张图的 3D 机位与神态体检（${analysis.timingSec}s）`);
+      onNotify(`已完成 ${analysis.items.length} 张图的 3D 机位与神态体检`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '3D 机位体检失败');
     } finally {
@@ -412,12 +425,11 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
     { id: 'video/set_01/clip_01.mp4', label: '官方示例视频 1（自然表情说话）' },
     { id: 'video/set_02/clip_01.mp4', label: '官方示例视频 2（转头与微表情）' },
     { id: 'video/set_03/clip_01.mp4', label: '官方示例视频 3（丰富情绪变化）' },
-    { id: 'video/set_04/clip_01.mp4', label: '官方示例视频 4（动态表演）' },
   ];
 
   return (
     <section className="gnm-lab-shell" data-testid="gnm-lab-view">
-      {/* 顶部栏：角色切换 + Colab 算力状态 */}
+      {/* 极简顶部栏：角色切换 + 一眼看清的算力状态 + 前沿工具抽屉 */}
       <header className="gnm-lab-topbar">
         <div className="gnm-lab-title-group">
           <PersonaSwitcher
@@ -429,508 +441,638 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
           />
           <div>
             <div className="gnm-card-title">
-              <span>3D 骨相实验室</span>
-              <span className="gnm-lab-badge">BETA · 隔离实验</span>
+              <span>角色 3D 导演棚</span>
+              <span className="gnm-lab-badge">BETA</span>
             </div>
             <div className="gnm-card-sub">
-              基于 Google GNM v4（Apache 2.0）· 数据独立存于 data/gnm-lab，不影响正式人设库
+              用 3D 骨相替身控死大侧脸角度与微表情 · 成片一键存入「场景写真」或「锁脸母版」
             </div>
           </div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <div className={`gnm-lab-status-pill ${isOnline ? 'online' : 'offline'}`}>
+          <div
+            className={`gnm-lab-status-pill ${isOnline ? 'online' : 'offline'}`}
+            title={overview?.health.baseUrl || ''}
+          >
             <span className="gnm-lab-dot" />
             {loadingOverview
-              ? '检测 3D 算力中…'
+              ? '检测 3D 算力…'
               : isOnline
-                ? `在线 · ${overview?.health.gpu || 'GPU'} · JAX ${overview?.health.jaxVersion || ''} · ${overview?.health.mitsubaVariant || ''}`
-                : '未连接 Colab 3D 算力'}
+                ? `3D 算力就绪 · ${overview?.health.gpu || 'GPU'}`
+                : '3D 算力离线'}
           </div>
           <button
             type="button"
-            className="gnm-btn small"
-            onClick={() => setShowConfigBox((v) => !v)}
+            className={`gnm-btn small ${showFrontierDrawer ? 'primary' : ''}`}
+            onClick={() => setShowFrontierDrawer((v) => !v)}
           >
-            配置隧道地址
-          </button>
-          <button
-            type="button"
-            className="gnm-btn small"
-            onClick={() => void loadOverview()}
-            disabled={loadingOverview}
-          >
-            刷新
+            {showFrontierDrawer ? '收起前沿工具' : '更多前沿实验 / 配置'}
           </button>
         </div>
       </header>
 
       <div className="gnm-lab-scroll">
-        {showConfigBox && (
-          <div className="gnm-card">
-            <div className="gnm-card-header">
-              <div>
-                <div className="gnm-card-title">GNM 3D 算力服务地址（Colab Tunnel / 本地）</div>
-                <div className="gnm-card-sub">
-                  在 Colab 运行 scripts/colab-deploy-gnm-worker.py 获取 https://*.trycloudflare.com 地址，保存后写入 current_gnm_tunnel_url.txt
-                </div>
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <input
-                className="gnm-input"
-                value={workerUrlDraft}
-                onChange={(e) => setWorkerUrlDraft(e.target.value)}
-                placeholder="https://xxxx.trycloudflare.com 或 http://127.0.0.1:8190"
-              />
-              <button
-                type="button"
-                className="gnm-btn primary"
-                onClick={handleSaveWorkerUrl}
-                disabled={savingUrl}
-              >
-                {savingUrl ? '连接测试中…' : '保存并检测'}
-              </button>
-            </div>
-          </div>
-        )}
-
         {errorMsg && <div className="gnm-error-banner">{errorMsg}</div>}
 
-        {/* 共享角色 3D 骨相档案条 */}
-        <div className="gnm-card">
-          <div className="gnm-identity-bar">
-            <div className="gnm-identity-preview-strip">
-              {activeIdentity ? (
-                <>
-                  <img
-                    className="gnm-mini-thumb"
-                    src={activeIdentity.sourceImageUrl}
-                    alt="锁脸母版"
-                    title="锁脸母版"
-                  />
-                  <img
-                    className="gnm-mini-thumb"
-                    src={activeIdentity.landmarksUrl}
-                    alt="729关键点"
-                    title="729 稠密关键点"
-                  />
-                  <img
-                    className="gnm-mini-thumb"
-                    src={activeIdentity.canonicalClayUrl}
-                    alt="3D骨相素模"
-                    title="规范视角 3D 骨相"
-                  />
-                  <div>
-                    <div className="gnm-card-title">
-                      {activeIdentity.personaName} · 已建 3D 骨相档案
-                      <span className="gnm-tag">
-                        {activeIdentity.quality === 'high' ? '高精度 JAX 拟合' : '极速 GMR'}
-                      </span>
-                    </div>
-                    <div className="gnm-card-sub">
-                      {activeIdentity.vertexCount.toLocaleString()} 顶点 · 原图姿态 Yaw{' '}
-                      {activeIdentity.poseDeg.yaw}° / Pitch {activeIdentity.poseDeg.pitch}° · 耗时{' '}
-                      {activeIdentity.timingSec}s
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <div>
-                  <div className="gnm-card-title">
-                    {persona ? `${persona.name} · 尚未建立 3D 骨相档案` : '请先在左上角选择一个角色'}
-                  </div>
-                  <div className="gnm-card-sub">
-                    每个角色只需拟合一次 3D 头骨 DNA，即可在下方 4 个实验中零重复建档反复使用
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              {activeIdentity && (
-                <a
-                  className="gnm-btn small"
-                  href={activeIdentity.objUrl}
-                  download={`${activeIdentity.personaName}-gnm-head.obj`}
-                >
-                  导出 3D .OBJ
-                </a>
-              )}
-              <button
-                type="button"
-                className="gnm-btn primary small"
-                disabled={!persona || !isOnline || fittingPersonaId !== null}
-                onClick={() => persona && handleFitIdentity(persona.id, 'fast')}
-              >
-                {fittingPersonaId === persona?.id ? '拟合中…' : '极速建档 (~3s)'}
-              </button>
-              <button
-                type="button"
-                className="gnm-btn small"
-                disabled={!persona || !isOnline || fittingPersonaId !== null}
-                onClick={() => persona && handleFitIdentity(persona.id, 'high')}
-              >
-                {fittingPersonaId === persona?.id ? 'JAX 拟合中…' : '高精度 JAX 拟合 (~25s)'}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* 4 个独立子实验 Tab */}
-        <div className="gnm-tabs" role="tablist">
-          <button
-            type="button"
-            className={`gnm-tab-btn ${activeTab === 'director' ? 'active' : ''}`}
-            onClick={() => setActiveTab('director')}
-          >
-            <span>实验 1 · 3D 导演控头拍片</span>
-            <span className="gnm-tab-sub">精准角度/表情深度图 → 对照生成写实图</span>
-          </button>
-          <button
-            type="button"
-            className={`gnm-tab-btn ${activeTab === 'blend' ? 'active' : ''}`}
-            onClick={() => setActiveTab('blend')}
-          >
-            <span>实验 2 · 3D 骨相捏脸与融脸</span>
-            <span className="gnm-tab-sub">双角色比例融骨 / 原创防撞脸 3D 选角</span>
-          </button>
-          <button
-            type="button"
-            className={`gnm-tab-btn ${activeTab === 'video' ? 'active' : ''}`}
-            onClick={() => setActiveTab('video')}
-          >
-            <span>实验 3 · 真人演技迁移 & OpenXR</span>
-            <span className="gnm-tab-sub">视频提 68 维微表情驱动角色 3D 动画</span>
-          </button>
-          <button
-            type="button"
-            className={`gnm-tab-btn ${activeTab === 'pose' ? 'active' : ''}`}
-            onClick={() => setActiveTab('pose')}
-          >
-            <span>实验 4 · 3D 机位与神态体检</span>
-            <span className="gnm-tab-sub">批量测精准角度 + 729 点 + 自动打标</span>
-          </button>
-        </div>
-
-        {/* ==================== TAB 1：3D 导演控头拍片 ==================== */}
-        {activeTab === 'director' && (
-          <div className="gnm-split-grid">
-            <div className="gnm-card gnm-control-stack">
-              <div className="gnm-card-title">导演控头参数</div>
-
-              <div className="gnm-field">
-                <div className="gnm-field-label">
-                  <span>快捷机位预设</span>
-                </div>
-                <div className="gnm-chip-row">
-                  {ANGLE_PRESETS.map((p) => (
-                    <button
-                      key={p.label}
-                      type="button"
-                      className={`gnm-chip ${yawDeg === p.yaw && pitchDeg === p.pitch ? 'active' : ''}`}
-                      onClick={() => {
-                        setYawDeg(p.yaw);
-                        setPitchDeg(p.pitch);
-                        setRollDeg(p.roll);
-                      }}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="gnm-field">
-                <div className="gnm-field-label">
-                  <span>左右转头 (Yaw)</span>
-                  <span>{yawDeg}°</span>
-                </div>
-                <input
-                  type="range"
-                  min={-60}
-                  max={60}
-                  step={1}
-                  value={yawDeg}
-                  onChange={(e) => setYawDeg(Number(e.target.value))}
-                />
-              </div>
-
-              <div className="gnm-field">
-                <div className="gnm-field-label">
-                  <span>仰俯角 (Pitch)</span>
-                  <span>{pitchDeg}°</span>
-                </div>
-                <input
-                  type="range"
-                  min={-30}
-                  max={30}
-                  step={1}
-                  value={pitchDeg}
-                  onChange={(e) => setPitchDeg(Number(e.target.value))}
-                />
-              </div>
-
-              <div className="gnm-field">
-                <div className="gnm-field-label">
-                  <span>歪头角 (Roll)</span>
-                  <span>{rollDeg}°</span>
-                </div>
-                <input
-                  type="range"
-                  min={-25}
-                  max={25}
-                  step={1}
-                  value={rollDeg}
-                  onChange={(e) => setRollDeg(Number(e.target.value))}
-                />
-              </div>
-
-              <div className="gnm-field">
-                <div className="gnm-field-label">
-                  <span>眼球视线偏移 (左右 / 上下)</span>
-                  <span>
-                    {eyeYawDeg}° / {eyePitchDeg}°
-                  </span>
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  <input
-                    type="range"
-                    min={-25}
-                    max={25}
-                    step={1}
-                    value={eyeYawDeg}
-                    onChange={(e) => setEyeYawDeg(Number(e.target.value))}
-                  />
-                  <input
-                    type="range"
-                    min={-15}
-                    max={15}
-                    step={1}
-                    value={eyePitchDeg}
-                    onChange={(e) => setEyePitchDeg(Number(e.target.value))}
-                  />
-                </div>
-              </div>
-
-              <div className="gnm-field">
-                <div className="gnm-field-label">
-                  <span>微表情预设</span>
-                </div>
-                <div className="gnm-chip-row">
-                  {EXPRESSION_PRESETS.map((ex) => (
-                    <button
-                      key={ex.key}
-                      type="button"
-                      className={`gnm-chip ${exprPreset === ex.key ? 'active' : ''}`}
-                      onClick={() => setExprPreset(ex.key)}
-                    >
-                      {ex.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {exprPreset !== 'NEUTRAL' && (
-                <div className="gnm-field">
-                  <div className="gnm-field-label">
-                    <span>表情强度</span>
-                    <span>{Math.round(exprIntensity * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.2}
-                    max={1.4}
-                    step={0.05}
-                    value={exprIntensity}
-                    onChange={(e) => setExprIntensity(Number(e.target.value))}
-                  />
-                </div>
-              )}
-
-              <button
-                type="button"
-                className="gnm-btn primary"
-                disabled={!activeIdentity || !isOnline || renderingDirector}
-                onClick={handleRenderDirectorPrior}
-              >
-                {renderingDirector ? 'Mitsuba GPU 渲染中…' : '1. 渲染 3D 素模 + 深度图 (~0.5s)'}
-              </button>
-
-              <hr style={{ border: 'none', borderTop: '1px solid var(--border-hairline)' }} />
-
-              <div className="gnm-field">
-                <div className="gnm-field-label">
-                  <span>拍片场景描述（读取磁盘 gnm-lab Overlay 模板）</span>
-                </div>
-                <textarea
-                  className="gnm-textarea"
-                  value={sceneNote}
-                  onChange={(e) => setSceneNote(e.target.value)}
-                />
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={includeBaseline}
-                    onChange={(e) => setIncludeBaseline(e.target.checked)}
-                  />
-                  同时生无 3D 先验对照组（A/B 对比）
-                </label>
-                <select
-                  className="gnm-select"
-                  style={{ width: 90 }}
-                  value={shootRatio}
-                  onChange={(e) => setShootRatio(e.target.value as AspectRatio)}
-                >
-                  <option value="3:4">3:4</option>
-                  <option value="9:16">9:16</option>
-                  <option value="1:1">1:1</option>
-                </select>
-              </div>
-
-              <button
-                type="button"
-                className="gnm-btn"
-                disabled={!activeDirectorRender || generatingShoot}
-                onClick={handleGenerateDirectorShoot}
-              >
-                {generatingShoot ? '正在调用生图通道对照出片…' : '2. 用 3D 先验生成写实对比图'}
-              </button>
-            </div>
-
-            <div className="gnm-control-stack">
-              <div className="gnm-card">
-                <div className="gnm-card-header">
-                  <div>
-                    <div className="gnm-card-title">3D 几何先验预览（可直接送 ControlNet / FLUX Depth）</div>
-                    <div className="gnm-card-sub">
-                      {activeDirectorRender
-                        ? `${activeDirectorRender.personaName || ''} · Yaw ${activeDirectorRender.yawDeg}° / Pitch ${activeDirectorRender.pitchDeg}° · ${activeDirectorRender.expressionPreset} · 耗时 ${activeDirectorRender.timingSec}s`
-                        : '调节左侧角度/表情后点击渲染'}
-                    </div>
-                  </div>
-                  {activeDirectorRender?.objUrl && (
-                    <a
-                      className="gnm-btn small"
-                      href={activeDirectorRender.objUrl}
-                      download={`${activeDirectorRender.id}.obj`}
-                    >
-                      下载该姿态 .OBJ
-                    </a>
-                  )}
-                </div>
-                {activeDirectorRender ? (
-                  <div className="gnm-triple-preview">
-                    <div className="gnm-media-card">
-                      <img src={activeDirectorRender.clayUrl} alt="3D 素模" />
-                      <div className="gnm-media-caption">
-                        <span>3D 素模（光影与轮廓）</span>
-                      </div>
-                    </div>
-                    <div className="gnm-media-card">
-                      <img src={activeDirectorRender.depthUrl} alt="Depth 深度图" />
-                      <div className="gnm-media-caption">
-                        <span>Depth 深度图</span>
-                        <a href={activeDirectorRender.depthUrl} download="gnm-depth.png">
-                          下载
-                        </a>
-                      </div>
-                    </div>
-                    <div className="gnm-media-card">
-                      <img src={activeDirectorRender.normalUrl} alt="Normal 法线图" />
-                      <div className="gnm-media-caption">
-                        <span>Normal 法线图</span>
-                        <a href={activeDirectorRender.normalUrl} download="gnm-normal.png">
-                          下载
-                        </a>
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="gnm-empty-box">
-                    请先为当前角色点击顶部「极速建档 (~3s)」，再点击左侧「渲染 3D 素模 + 深度图」。
-                  </div>
-                )}
-              </div>
-
-              {activeDirectorRender?.generatedShots && (
-                <div className="gnm-card">
-                  <div className="gnm-card-header">
-                    <div className="gnm-card-title">
-                      A/B 写实成片对比（{activeDirectorRender.generatedShots.modelLabel || '主生图通道'}）
-                    </div>
-                  </div>
-                  <div className="gnm-dual-preview">
-                    {activeDirectorRender.generatedShots.guidedImageUrl && (
-                      <div className="gnm-media-card">
-                        <img
-                          src={activeDirectorRender.generatedShots.guidedImageUrl}
-                          alt="带 3D 先验引导"
-                        />
-                        <div className="gnm-media-caption">
-                          <span>实验组：锁脸母版 + GNM 3D 素模 & 深度图引导</span>
-                        </div>
-                      </div>
-                    )}
-                    {activeDirectorRender.generatedShots.baselineImageUrl && (
-                      <div className="gnm-media-card">
-                        <img
-                          src={activeDirectorRender.generatedShots.baselineImageUrl}
-                          alt="无 3D 先验对照"
-                        />
-                        <div className="gnm-media-caption">
-                          <span>对照组：仅锁脸母版 + 文字角度提示词</span>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* ==================== TAB 2：3D 骨相捏脸与可视化融脸 ==================== */}
-        {activeTab === 'blend' && (
-          <div className="gnm-split-grid">
-            <div className="gnm-card gnm-control-stack">
-              <div className="gnm-card-title">3D 骨相构造模式</div>
+        {/* 可折叠的前沿实验工具抽屉（不干扰创作者主舞台） */}
+        {showFrontierDrawer && (
+          <div className="gnm-card">
+            <div className="gnm-card-header">
               <div className="gnm-chip-row">
                 <button
                   type="button"
-                  className={`gnm-chip ${blendSubMode === 'blend' ? 'active' : ''}`}
-                  onClick={() => setBlendSubMode('blend')}
+                  className={`gnm-chip ${frontierTab === 'video' ? 'active' : ''}`}
+                  onClick={() => setFrontierTab('video')}
                 >
-                  双角色 3D 骨相融脸
+                  真人表演迁移（OpenXR 68 维）
                 </button>
                 <button
                   type="button"
-                  className={`gnm-chip ${blendSubMode === 'random' ? 'active' : ''}`}
-                  onClick={() => setBlendSubMode('random')}
+                  className={`gnm-chip ${frontierTab === 'pose' ? 'active' : ''}`}
+                  onClick={() => setFrontierTab('pose')}
                 >
-                  原创防撞脸 3D 选角
+                  图库 3D 机位批量体检
+                </button>
+                <button
+                  type="button"
+                  className={`gnm-chip ${frontierTab === 'config' ? 'active' : ''}`}
+                  onClick={() => setFrontierTab('config')}
+                >
+                  Colab 算力隧道配置
+                </button>
+              </div>
+              <button
+                type="button"
+                className="gnm-btn small"
+                onClick={() => void loadOverview()}
+                disabled={loadingOverview}
+              >
+                刷新状态
+              </button>
+            </div>
+
+            {frontierTab === 'config' && (
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input
+                  className="gnm-input"
+                  value={workerUrlDraft}
+                  onChange={(e) => setWorkerUrlDraft(e.target.value)}
+                  placeholder="https://xxxx.trycloudflare.com"
+                />
+                <button
+                  type="button"
+                  className="gnm-btn primary"
+                  onClick={handleSaveWorkerUrl}
+                  disabled={savingUrl}
+                >
+                  {savingUrl ? '检测中…' : '保存并检测'}
+                </button>
+              </div>
+            )}
+
+            {frontierTab === 'video' && (
+              <div className="gnm-split-grid">
+                <div className="gnm-control-stack">
+                  <div className="gnm-card-sub">
+                    从真人视频逐帧提取 68 维 OpenXR 微表情并驱动角色 3D 骨相（适合未来 3D 实时直播或深度控视频管线）
+                  </div>
+                  <select
+                    className="gnm-select"
+                    value={sampleVideoId}
+                    onChange={(e) => {
+                      setSampleVideoId(e.target.value);
+                      setUploadedVideoDataUrl(null);
+                    }}
+                  >
+                    {sampleVideos.map((sv) => (
+                      <option key={sv.id} value={sv.id}>
+                        {sv.label}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="file"
+                    accept="video/mp4,video/quicktime,video/webm"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      setUploadedVideoDataUrl(await fileToDataUrl(f));
+                      setUploadedVideoName(f.name);
+                    }}
+                  />
+                  <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                    <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <input
+                        type="checkbox"
+                        checked={videoUseTargetPersona}
+                        onChange={(e) => setVideoUseTargetPersona(e.target.checked)}
+                      />
+                      驱动「{persona?.name || '当前角色'}」3D 骨相
+                    </label>
+                    <select
+                      className="gnm-select"
+                      style={{ width: 110 }}
+                      value={videoMaxFrames}
+                      onChange={(e) => setVideoMaxFrames(Number(e.target.value))}
+                    >
+                      <option value={18}>18 帧</option>
+                      <option value={24}>24 帧</option>
+                      <option value={36}>36 帧</option>
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    className="gnm-btn primary"
+                    disabled={!isOnline || trackingVideo}
+                    onClick={handleTrackVideo}
+                  >
+                    {trackingVideo ? '提取 68 维表情与渲染中…' : '运行视频演技迁移'}
+                  </button>
+                </div>
+                <div>
+                  {activeTransfer ? (
+                    <div className="gnm-media-card">
+                      <video
+                        key={activeTransfer.comparisonVideoUrl}
+                        src={activeTransfer.comparisonVideoUrl}
+                        controls
+                        loop
+                        autoPlay
+                        muted
+                        playsInline
+                      />
+                      <div className="gnm-media-caption">
+                        <span>
+                          {activeTransfer.targetPersonaName} · {activeTransfer.frameCount} 帧
+                        </span>
+                        <a
+                          href={activeTransfer.openxrJsonUrl}
+                          download={`${activeTransfer.id}-openxr.json`}
+                        >
+                          下载 OpenXR 68 维 JSON
+                        </a>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="gnm-empty-box">运行后展示真人原视频 vs 3D 驱动对比动画。</div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {frontierTab === 'pose' && (
+              <div className="gnm-control-stack">
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <select
+                    className="gnm-select"
+                    style={{ width: 110 }}
+                    value={poseMaxImages}
+                    onChange={(e) => setPoseMaxImages(Number(e.target.value))}
+                  >
+                    <option value={4}>最多 4 张</option>
+                    <option value={6}>最多 6 张</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="gnm-btn primary small"
+                    disabled={!persona || !isOnline || analyzingPose}
+                    onClick={handleAnalyzePose}
+                  >
+                    {analyzingPose ? '体检中…' : `一键体检「${persona?.name || '当前角色'}」图库角度`}
+                  </button>
+                </div>
+                {activePoseAnalysis && (
+                  <div className="gnm-pose-grid">
+                    {activePoseAnalysis.items.map((item) => (
+                      <div key={item.id} className="gnm-media-card">
+                        <img
+                          src={item.landmarksUrl || item.sourceImageUrl}
+                          alt={item.label}
+                          style={{ aspectRatio: '3 / 4' }}
+                        />
+                        <div style={{ fontSize: 12, fontWeight: 600 }}>{item.label}</div>
+                        {item.detected && item.poseDeg && (
+                          <div className="gnm-chip-row">
+                            <span className="gnm-tag">
+                              Yaw {item.poseDeg.yaw}° / Pitch {item.poseDeg.pitch}°
+                            </span>
+                            {(item.tags || []).slice(0, 2).map((t) => (
+                              <span key={t} className="gnm-tag">
+                                {t}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 两大核心创作者产品入口 */}
+        <div className="gnm-tabs" role="tablist">
+          <button
+            type="button"
+            className={`gnm-tab-btn ${mainTab === 'director' ? 'active' : ''}`}
+            onClick={() => setMainTab('director')}
+          >
+            <span>📸 多机位 & 情绪特写棚</span>
+            <span className="gnm-tab-sub">
+              A/B 效果擂台 · 小红书 4 连拍 · 粉丝表情包 4 格（一键存回场景写真）
+            </span>
+          </button>
+          <button
+            type="button"
+            className={`gnm-tab-btn ${mainTab === 'casting' ? 'active' : ''}`}
+            onClick={() => setMainTab('casting')}
+          >
+            <span>🧬 3D 捏骨选角室</span>
+            <span className="gnm-tab-sub">
+              双角色精准融脸 · 防撞脸原创商业新 IP（一键建新数字人 / 换锁脸母版）
+            </span>
+          </button>
+        </div>
+
+        {/* ==================== 产品 1：多机位 & 情绪特写棚 ==================== */}
+        {mainTab === 'director' && (
+          <div className="gnm-control-stack">
+            <div className="gnm-card gnm-control-stack">
+              {/* Step 1: 选内容套餐 */}
+              <div className="gnm-pack-cards">
+                <button
+                  type="button"
+                  className={`gnm-pack-card ${packType === 'ab-arena' ? 'active' : ''}`}
+                  onClick={() => setPackType('ab-arena')}
+                >
+                  <div className="gnm-pack-card-title">
+                    <span>🔍 同屏 A/B 效果擂台</span>
+                    <span className="gnm-tag">最直观</span>
+                  </div>
+                  <div className="gnm-pack-card-desc">
+                    同一句提示词，同时出「普通纯文字」vs「3D 骨相锁定」2 张真人照，一眼看穿差距。
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  className={`gnm-pack-card ${packType === 'xhs-4shot' ? 'active' : ''}`}
+                  onClick={() => setPackType('xhs-4shot')}
+                >
+                  <div className="gnm-pack-card-title">
+                    <span>📸 小红书电影感 4 连拍</span>
+                    <span className="gnm-tag">4 张成组</span>
+                  </div>
+                  <div className="gnm-pack-card-desc">
+                    一次连拍正脸、右侧颜 32°、42° 街角回眸、微仰露齿大笑，全组锁脸不漂移。
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  className={`gnm-pack-card ${packType === 'emoji-4pack' ? 'active' : ''}`}
+                  onClick={() => setPackType('emoji-4pack')}
+                >
+                  <div className="gnm-pack-card-title">
+                    <span>😍 IP 粉丝表情包 4 格</span>
+                    <span className="gnm-tag">高网感</span>
+                  </div>
+                  <div className="gnm-pack-card-desc">
+                    一键生成 Wink 眨眼、露齿大笑、嘟嘴卖萌、惊喜挑眉 4 格生动特写。
+                  </div>
                 </button>
               </div>
 
-              {blendSubMode === 'blend' ? (
+              {/* 若选 A/B 擂台，选挑战姿势 */}
+              {packType === 'ab-arena' && (
+                <div className="gnm-field">
+                  <div className="gnm-field-label">
+                    <span>选择高难度挑战机位 / 表情</span>
+                    <button
+                      type="button"
+                      className="gnm-chip"
+                      onClick={() => setShowFineTunePose((v) => !v)}
+                    >
+                      {showFineTunePose ? '收起精确微调' : '精确微调角度'}
+                    </button>
+                  </div>
+                  <div className="gnm-chip-row">
+                    {AB_POSE_PRESETS.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={`gnm-chip ${selectedAbPresetId === p.id && !showFineTunePose ? 'active' : ''}`}
+                        onClick={() => {
+                          setShowFineTunePose(false);
+                          handleSelectAbPreset(p.id);
+                        }}
+                      >
+                        {p.shotTitle}
+                      </button>
+                    ))}
+                  </div>
+                  {showFineTunePose && (
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+                        gap: 10,
+                        marginTop: 6,
+                      }}
+                    >
+                      <div className="gnm-field">
+                        <div className="gnm-field-label">
+                          <span>左右转头</span>
+                          <span>{customYaw}°</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-55}
+                          max={55}
+                          value={customYaw}
+                          onChange={(e) => setCustomYaw(Number(e.target.value))}
+                        />
+                      </div>
+                      <div className="gnm-field">
+                        <div className="gnm-field-label">
+                          <span>仰俯角</span>
+                          <span>{customPitch}°</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-25}
+                          max={25}
+                          value={customPitch}
+                          onChange={(e) => setCustomPitch(Number(e.target.value))}
+                        />
+                      </div>
+                      <div className="gnm-field">
+                        <div className="gnm-field-label">
+                          <span>表情</span>
+                        </div>
+                        <select
+                          className="gnm-select"
+                          value={customExpr}
+                          onChange={(e) => setCustomExpr(e.target.value)}
+                        >
+                          {EXPRESSION_LABELS.map((ex) => (
+                            <option key={ex.key} value={ex.key}>
+                              {ex.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 场景氛围 + 一键开拍 */}
+              <div className="gnm-field">
+                <div className="gnm-field-label">
+                  <span>拍摄场景与穿搭氛围</span>
+                  <div className="gnm-chip-row">
+                    {SCENE_PRESETS.map((sc) => (
+                      <button
+                        key={sc.label}
+                        type="button"
+                        className={`gnm-chip ${sceneNote === sc.text ? 'active' : ''}`}
+                        onClick={() => setSceneNote(sc.text)}
+                      >
+                        {sc.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <input
+                    className="gnm-input"
+                    style={{ flex: 1, minWidth: 240 }}
+                    value={sceneNote}
+                    onChange={(e) => setSceneNote(e.target.value)}
+                    placeholder="描述你想拍的场景、光线和穿搭…"
+                  />
+                  <select
+                    className="gnm-select"
+                    style={{ width: 92 }}
+                    value={aspectRatio}
+                    onChange={(e) => setAspectRatio(e.target.value as AspectRatio)}
+                  >
+                    <option value="3:4">3:4 竖版</option>
+                    <option value="9:16">9:16 满屏</option>
+                    <option value="1:1">1:1 方形</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="gnm-btn primary"
+                    style={{ minWidth: 180 }}
+                    disabled={!persona || !isOnline || runningPack}
+                    onClick={handleRunStudioPack}
+                  >
+                    {runningPack
+                      ? packType === 'ab-arena'
+                        ? '正在同屏双出图 (~25s)…'
+                        : '正在 3D 锁定连拍 4 张 (~45s)…'
+                      : `✨ 为「${persona?.name || '角色'}」一键开拍`}
+                  </button>
+                </div>
+                <div className="gnm-card-sub">
+                  {activeIdentityCached
+                    ? `「${persona?.name}」3D 骨相已缓存，点击直接出片（0 建档等待）`
+                    : `首次拍摄将自动在后台静默提取「${persona?.name || '角色'}」3D 骨相（约 +3 秒），之后永久复用`}
+                </div>
+              </div>
+            </div>
+
+            {/* ===== 成片主舞台（只展示真人成片，3D 模具默认隐藏可展开） ===== */}
+            {activePack ? (
+              <div className="gnm-card gnm-control-stack">
+                <div className="gnm-card-header">
+                  <div>
+                    <div className="gnm-card-title">
+                      {activePack.personaName} · {activePack.packTitle}
+                      <span className="gnm-tag">{activePack.timingSec}s</span>
+                    </div>
+                    <div className="gnm-card-sub">{activePack.sceneNote}</div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="gnm-btn small"
+                      onClick={() => setShowMoldPreview((v) => !v)}
+                    >
+                      {showMoldPreview ? '隐藏底层 3D 模具' : '查看底层 3D 引导模具'}
+                    </button>
+
+                    {activePack.savedShootId ? (
+                      <>
+                        <span className="gnm-success-pill">✓ 已存入场景写真</span>
+                        <button
+                          type="button"
+                          className="gnm-btn primary small"
+                          onClick={() => onNavigateWorkspace('photo-shoot')}
+                        >
+                          去「场景写真」查看 →
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="gnm-btn primary small"
+                        disabled={savingShoot}
+                        onClick={() => handleSavePackToPhotoShoot(activePack)}
+                      >
+                        {savingShoot
+                          ? '正在写入场景写真…'
+                          : `✨ 一键存入「${activePack.personaName}」的场景写真`}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* A/B 擂台专属对比视图 */}
+                {activePack.packType === 'ab-arena' && activePack.shots[0] ? (
+                  <div className="gnm-ab-stage">
+                    <div className="gnm-ab-card">
+                      <div className="gnm-media-caption">
+                        <span style={{ fontWeight: 600 }}>对照组 · 普通纯文字生图</span>
+                        <span className="gnm-tag">无 3D 引导</span>
+                      </div>
+                      <img
+                        src={activePack.shots[0].baselineImageUrl || activePack.sourceImageUrl}
+                        alt="普通纯文字生图"
+                      />
+                    </div>
+
+                    <div className="gnm-ab-card winner">
+                      <div className="gnm-media-caption">
+                        <span style={{ fontWeight: 600 }}>实验组 · GNM 3D 骨相锁定生图</span>
+                        <span className="gnm-winner-pill">
+                          {activePack.shots[0].poseSummary}
+                        </span>
+                      </div>
+                      <img
+                        src={activePack.shots[0].guidedImageUrl}
+                        alt="GNM 3D 骨相锁定生图"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  /* 4 连拍 / 表情包 4 格成品画廊 */
+                  <div className="gnm-four-grid">
+                    {activePack.shots.map((s) => (
+                      <div key={s.id} className="gnm-media-card">
+                        <img src={s.guidedImageUrl} alt={s.shotTitle} />
+                        <div className="gnm-media-caption">
+                          <span style={{ fontWeight: 600 }}>{s.shotTitle}</span>
+                          <a href={s.guidedImageUrl} download={`${activePack.personaName}-${s.shotTitle}.png`}>
+                            下载
+                          </a>
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{s.poseSummary}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* 可选展开：看看背后 GNM 3D 模具是如何按住角度的 */}
+                {showMoldPreview && (
+                  <div className="gnm-mold-strip">
+                    <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginRight: 6 }}>
+                      幕后 3D 引导参考（锁脸母版 + 3D 模具）：
+                    </div>
+                    <img
+                      className="gnm-mold-thumb"
+                      src={activePack.sourceImageUrl}
+                      alt="原锁脸母版"
+                      title="原锁脸母版"
+                    />
+                    {activePack.shots.map((s) => (
+                      <React.Fragment key={s.id}>
+                        <img
+                          className="gnm-mold-thumb"
+                          src={s.clayUrl}
+                          alt={`${s.shotTitle} 3D素模`}
+                          title={`${s.shotTitle} · 3D 素模`}
+                        />
+                        <img
+                          className="gnm-mold-thumb"
+                          src={s.depthUrl}
+                          alt={`${s.shotTitle} 深度图`}
+                          title={`${s.shotTitle} · Depth 深度图`}
+                        />
+                      </React.Fragment>
+                    ))}
+                  </div>
+                )}
+
+                {/* 历史拍摄快速切换条 */}
+                {overview && overview.studioPacks.length > 1 && (
+                  <div className="gnm-history-strip">
+                    {overview.studioPacks.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={`gnm-history-pill ${activePack.id === p.id ? 'active' : ''}`}
+                        onClick={() => setActivePack(p)}
+                      >
+                        {p.shots[0]?.guidedImageUrl && (
+                          <img src={p.shots[0].guidedImageUrl} alt={p.packTitle} />
+                        )}
+                        <span>
+                          {p.personaName} · {p.packTitle}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="gnm-empty-box">
+                选一个上方套餐，直接点 <strong>「✨ 一键开拍」</strong>，立刻看到普通纯文字生图与 GNM 3D 骨相锁定生图的直观差距，或一键产出 4 连拍并存回你的场景写真！
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ==================== 产品 2：3D 捏骨选角室 ==================== */}
+        {mainTab === 'casting' && (
+          <div className="gnm-split-grid">
+            <div className="gnm-card gnm-control-stack">
+              <div className="gnm-card-title">选择造脸方式</div>
+              <div className="gnm-chip-row">
+                <button
+                  type="button"
+                  className={`gnm-chip ${castingMode === 'blend' ? 'active' : ''}`}
+                  onClick={() => setCastingMode('blend')}
+                >
+                  双角色 3D 精准融脸
+                </button>
+                <button
+                  type="button"
+                  className={`gnm-chip ${castingMode === 'random' ? 'active' : ''}`}
+                  onClick={() => setCastingMode('random')}
+                >
+                  原创防撞脸 3D 新面孔
+                </button>
+              </div>
+
+              {castingMode === 'blend' ? (
                 <>
                   <div className="gnm-field">
                     <div className="gnm-field-label">
-                      <span>角色 A（当前选中）</span>
-                      <span>{activeIdentity ? '已建 3D 档' : '未建档'}</span>
+                      <span>角色 A（当前数字人）</span>
                     </div>
                     <div className="gnm-input" style={{ background: 'var(--bg-surface-soft)' }}>
-                      {persona?.name || '未选择'}
+                      {persona?.name || '请先在左上角选角色'}
                     </div>
                   </div>
-
                   <div className="gnm-field">
                     <div className="gnm-field-label">
-                      <span>角色 B（融骨对象）</span>
-                      <span>{personaBIdentity ? '已建 3D 档' : '未建档'}</span>
+                      <span>角色 B（融合对象）</span>
                     </div>
                     <select
                       className="gnm-select"
@@ -939,53 +1081,49 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
                     >
                       {personas.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.name} {overview?.identities[p.id] ? '（已建 3D 档）' : '（未建档）'}
+                          {p.name}
                         </option>
                       ))}
                     </select>
-                    {personaBId && !personaBIdentity && (
-                      <button
-                        type="button"
-                        className="gnm-btn small"
-                        disabled={!isOnline || fittingPersonaId !== null}
-                        onClick={() => handleFitIdentity(personaBId, 'fast')}
-                      >
-                        {fittingPersonaId === personaBId ? '建档中…' : '为角色 B 极速建 3D 档 (~3s)'}
-                      </button>
-                    )}
                   </div>
-
                   <div className="gnm-field">
                     <div className="gnm-field-label">
-                      <span>骨相融合权重</span>
+                      <span>3D 头骨融合比例</span>
                       <span>
                         A {Math.round((1 - blendWeight) * 100)}% / B {Math.round(blendWeight * 100)}%
                       </span>
                     </div>
+                    <div className="gnm-chip-row">
+                      {[
+                        { label: '偏 A (7:3)', w: 0.3 },
+                        { label: '均衡 (5:5)', w: 0.5 },
+                        { label: '偏 B (3:7)', w: 0.7 },
+                      ].map((opt) => (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          className={`gnm-chip ${Math.abs(blendWeight - opt.w) < 0.01 ? 'active' : ''}`}
+                          onClick={() => setBlendWeight(opt.w)}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
                     <input
                       type="range"
-                      min={0}
-                      max={1}
+                      min={0.1}
+                      max={0.9}
                       step={0.05}
                       value={blendWeight}
                       onChange={(e) => setBlendWeight(Number(e.target.value))}
                     />
                   </div>
-
-                  <button
-                    type="button"
-                    className="gnm-btn primary"
-                    disabled={!activeIdentity || !personaBIdentity || !isOnline || renderingBlend}
-                    onClick={() => handleRenderBlendOrRandom()}
-                  >
-                    {renderingBlend ? '渲染融合骨相中…' : '1. 预览 3D 融合骨相 (~0.5s)'}
-                  </button>
                 </>
               ) : (
                 <>
                   <div className="gnm-field">
                     <div className="gnm-field-label">
-                      <span>性别基底</span>
+                      <span>性别</span>
                     </div>
                     <div className="gnm-chip-row">
                       {GENDER_OPTIONS.map((g) => (
@@ -1000,10 +1138,9 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
                       ))}
                     </div>
                   </div>
-
                   <div className="gnm-field">
                     <div className="gnm-field-label">
-                      <span>族群骨相统计组</span>
+                      <span>骨相统计族群</span>
                     </div>
                     <div className="gnm-chip-row">
                       {ETHNICITY_OPTIONS.map((et) => (
@@ -1018,370 +1155,152 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
                       ))}
                     </div>
                   </div>
-
-                  <div className="gnm-field">
-                    <div className="gnm-field-label">
-                      <span>随机种子</span>
-                      <span>#{randomSeed}</span>
-                    </div>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <button
-                        type="button"
-                        className="gnm-btn primary"
-                        style={{ flex: 1 }}
-                        disabled={!isOnline || renderingBlend}
-                        onClick={() => {
-                          const nextSeed = Math.floor(Math.random() * 90000) + 1000;
-                          setRandomSeed(nextSeed);
-                          void handleRenderBlendOrRandom(nextSeed);
-                        }}
-                      >
-                        {renderingBlend ? '采样骨相中…' : '随机抽一张全新 3D 原创骨相'}
-                      </button>
-                    </div>
+                  <div className="gnm-card-sub">
+                    每次点击都会从 3D 参数空间采样一张现实中不存在的全新原创头骨，天然规避撞脸侵权风险。
                   </div>
                 </>
               )}
 
-              <hr style={{ border: 'none', borderTop: '1px solid var(--border-hairline)' }} />
-
               <div className="gnm-field">
                 <div className="gnm-field-label">
-                  <span>补充发型/妆容要求（可选）</span>
+                  <span>发型与气质补充（可选）</span>
                 </div>
                 <input
                   className="gnm-input"
-                  value={blendExtraNote}
-                  onChange={(e) => setBlendExtraNote(e.target.value)}
-                  placeholder="例如：自然清透黑茶微卷发、干净淡妆"
+                  value={castingExtraNote}
+                  onChange={(e) => setCastingExtraNote(e.target.value)}
+                  placeholder="例如：黑茶色锁骨微卷发、清透日常伪素颜妆"
                 />
-              </div>
-
-              <button
-                type="button"
-                className="gnm-btn"
-                disabled={!activeBlendRender || generatingBlendImg}
-                onClick={handleGenerateBlendPortrait}
-              >
-                {generatingBlendImg ? '正在生成 3:4 写实定妆预览…' : '2. 生成融合/原创写实 3:4 定妆照'}
-              </button>
-            </div>
-
-            <div className="gnm-control-stack">
-              <div className="gnm-card">
-                <div className="gnm-card-header">
-                  <div>
-                    <div className="gnm-card-title">3D 骨相预览与资产导出</div>
-                    <div className="gnm-card-sub">
-                      {activeBlendRender
-                        ? activeBlendRender.mode === 'blend'
-                          ? `${activeBlendRender.personaName} (${Math.round((1 - (activeBlendRender.blendWeight ?? 0.5)) * 100)}%) + ${activeBlendRender.personaNameB} (${Math.round((activeBlendRender.blendWeight ?? 0.5) * 100)}%) · ${activeBlendRender.timingSec}s`
-                          : `原创 3D 骨相（${activeBlendRender.randomSpec?.ethnicity} / ${activeBlendRender.randomSpec?.gender} · Seed #${activeBlendRender.randomSpec?.seed}）`
-                        : '先在左侧预览双角色融骨或抽取随机原创骨相'}
-                    </div>
-                  </div>
-                  {activeBlendRender?.objUrl && (
-                    <a
-                      className="gnm-btn small"
-                      href={activeBlendRender.objUrl}
-                      download={`${activeBlendRender.id}.obj`}
-                    >
-                      下载 3D .OBJ
-                    </a>
-                  )}
-                </div>
-
-                {activeBlendRender ? (
-                  <div className="gnm-triple-preview">
-                    <div className="gnm-media-card">
-                      <img src={activeBlendRender.clayUrl} alt="3D 融合素模" />
-                      <div className="gnm-media-caption">3D 头骨素模</div>
-                    </div>
-                    <div className="gnm-media-card">
-                      <img src={activeBlendRender.depthUrl} alt="3D 融合深度图" />
-                      <div className="gnm-media-caption">Depth 深度图</div>
-                    </div>
-                    <div className="gnm-media-card">
-                      {activeBlendRender.generatedShots?.guidedImageUrl ? (
-                        <>
-                          <img
-                            src={activeBlendRender.generatedShots.guidedImageUrl}
-                            alt="3D 骨相写实定妆照"
-                          />
-                          <div className="gnm-media-caption">3D 骨相驱动写实 3:4 定妆照</div>
-                        </>
-                      ) : (
-                        <>
-                          <img src={activeBlendRender.normalUrl} alt="法线图" />
-                          <div className="gnm-media-caption">Normal 法线图（点左侧第 2 步可出写实照）</div>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="gnm-empty-box">
-                    支持对比任意比例的 3D 头骨混合效果，或直接采样现实中不存在的全新 3D 商业模特骨相。
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* ==================== TAB 3：真人表演迁移 & OpenXR 驱动 ==================== */}
-        {activeTab === 'video' && (
-          <div className="gnm-split-grid">
-            <div className="gnm-card gnm-control-stack">
-              <div className="gnm-card-title">视频演技迁移配置</div>
-
-              <label style={{ fontSize: 13, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={videoUseTargetPersona}
-                  onChange={(e) => setVideoUseTargetPersona(e.target.checked)}
-                />
-                迁移到「{persona?.name || '当前角色'}」的 3D 骨相
-                {!activeIdentity && <span className="gnm-tag">需先建档</span>}
-              </label>
-
-              <div className="gnm-field">
-                <div className="gnm-field-label">
-                  <span>方式 A：一键使用官方示例表演视频</span>
-                </div>
-                <select
-                  className="gnm-select"
-                  value={sampleVideoId}
-                  onChange={(e) => {
-                    setSampleVideoId(e.target.value);
-                    setUploadedVideoDataUrl(null);
-                    setUploadedVideoName('');
-                  }}
-                >
-                  {sampleVideos.map((sv) => (
-                    <option key={sv.id} value={sv.id}>
-                      {sv.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="gnm-field">
-                <div className="gnm-field-label">
-                  <span>方式 B：上传自己的真人表情视频（MP4，≤18MB）</span>
-                </div>
-                <input type="file" accept="video/mp4,video/quicktime,video/webm" onChange={handleUploadVideoFile} />
-                {uploadedVideoName && (
-                  <div className="gnm-card-sub">已选本地视频：{uploadedVideoName}</div>
-                )}
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                <div className="gnm-field">
-                  <div className="gnm-field-label">
-                    <span>抽帧数量</span>
-                    <span>{videoMaxFrames} 帧</span>
-                  </div>
-                  <select
-                    className="gnm-select"
-                    value={videoMaxFrames}
-                    onChange={(e) => setVideoMaxFrames(Number(e.target.value))}
-                  >
-                    <option value={18}>18 帧（极速 ~12s）</option>
-                    <option value={30}>30 帧（标准 ~22s）</option>
-                    <option value={48}>48 帧（长片段 ~35s）</option>
-                  </select>
-                </div>
-                <div className="gnm-field">
-                  <div className="gnm-field-label">
-                    <span>输出帧率</span>
-                  </div>
-                  <select
-                    className="gnm-select"
-                    value={videoFps}
-                    onChange={(e) => setVideoFps(Number(e.target.value))}
-                  >
-                    <option value={12}>12 fps</option>
-                    <option value={15}>15 fps</option>
-                  </select>
-                </div>
               </div>
 
               <button
                 type="button"
                 className="gnm-btn primary"
-                disabled={!isOnline || trackingVideo}
-                onClick={handleTrackVideo}
+                disabled={!isOnline || runningCasting}
+                onClick={() => {
+                  if (castingMode === 'random') {
+                    const nextSeed = Math.floor(Math.random() * 90000) + 1000;
+                    setRandomSeed(nextSeed);
+                    void handleRunCasting(nextSeed);
+                  } else {
+                    void handleRunCasting();
+                  }
+                }}
               >
-                {trackingVideo ? '正在逐帧提取 68 维表情并渲染 3D 动画…' : '开始真人表演迁移'}
+                {runningCasting
+                  ? '正在构骨并渲染 3:4 真人定妆照 (~25s)…'
+                  : castingMode === 'blend'
+                    ? '✨ 一键生成 3D 融合真人定妆照'
+                    : '🎲 抽一张原创防撞脸 3:4 真人定妆照'}
               </button>
             </div>
 
-            <div className="gnm-control-stack">
-              <div className="gnm-card">
-                <div className="gnm-card-header">
-                  <div>
-                    <div className="gnm-card-title">
-                      表演迁移结果（左：真人原视频 ｜ 右：角色 3D 驱动动画）
-                    </div>
-                    <div className="gnm-card-sub">
-                      {activeTransfer
-                        ? `驱动对象：${activeTransfer.targetPersonaName} · ${activeTransfer.frameCount} 帧 @ ${activeTransfer.fps}fps · 头部转角范围 Yaw [${activeTransfer.poseSummary.yawRange[0]}°, ${activeTransfer.poseSummary.yawRange[1]}°] · 耗时 ${activeTransfer.timingSec}s`
-                        : '点击左侧按钮体验真人微表情实时迁移到角色 3D 骨相'}
-                    </div>
-                  </div>
-                  {activeTransfer && (
-                    <a
-                      className="gnm-btn small"
-                      href={activeTransfer.openxrJsonUrl}
-                      download={`${activeTransfer.id}-openxr-68.json`}
-                    >
-                      下载 OpenXR 68 维 JSON
-                    </a>
-                  )}
-                </div>
-
-                {activeTransfer ? (
-                  <>
-                    <div className="gnm-media-card">
-                      <video
-                        key={activeTransfer.comparisonVideoUrl}
-                        src={activeTransfer.comparisonVideoUrl}
-                        controls
-                        loop
-                        autoPlay
-                        muted
-                        playsInline
-                      />
-                    </div>
-
-                    <div style={{ marginTop: 14 }}>
-                      <div className="gnm-card-title" style={{ fontSize: 13 }}>
-                        Top 8 活跃 OpenXR Blendshape 通道（可直接驱动 Unreal / Unity / Three.js 数字人）
-                      </div>
-                      <div className="gnm-oxr-bars">
-                        {activeTransfer.topChannels.map((ch) => (
-                          <div key={ch.index} className="gnm-oxr-row">
-                            <span title={`#${ch.index}`}>{ch.label}</span>
-                            <div className="gnm-oxr-track">
-                              <div
-                                className="gnm-oxr-fill"
-                                style={{ width: `${Math.min(100, Math.round(ch.peak * 100))}%` }}
-                              />
-                            </div>
-                            <span style={{ textAlign: 'right', color: 'var(--ink-secondary)' }}>
-                              {ch.peak.toFixed(2)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </>
-                ) : (
-                  <div className="gnm-empty-box">
-                    无需上传视频也能直接用内置官方示例视频一键体验，输出可直接用于 XR/WebGL 实时直播驱动的标准 68 维 Blendshape JSON。
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* ==================== TAB 4：3D 机位与神态体检 ==================== */}
-        {activeTab === 'pose' && (
-          <div className="gnm-control-stack">
-            <div className="gnm-card">
-              <div className="gnm-card-header">
-                <div>
-                  <div className="gnm-card-title">毫秒级 3D 机位角度 & 神态自动打标体检</div>
-                  <div className="gnm-card-sub">
-                    使用 GLR edge_xxs + GMR 批量检测每张图的精确 3D 转角（Yaw/Pitch/Roll）、729 点贴合度与自动神态标签
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <select
-                    className="gnm-select"
-                    style={{ width: 110 }}
-                    value={poseMaxImages}
-                    onChange={(e) => setPoseMaxImages(Number(e.target.value))}
-                  >
-                    <option value={4}>最多 4 张</option>
-                    <option value={6}>最多 6 张</option>
-                    <option value={8}>最多 8 张</option>
-                  </select>
-                  <button
-                    type="button"
-                    className="gnm-btn primary"
-                    disabled={!persona || !isOnline || analyzingPose}
-                    onClick={() => handleAnalyzePose(false)}
-                  >
-                    {analyzingPose ? '正在批量体检…' : `一键体检「${persona?.name || '当前角色'}」图库`}
-                  </button>
-                  <label className="gnm-btn" style={{ margin: 0 }}>
-                    上传自定义图 ({customPoseImages.length})
-                    <input
-                      type="file"
-                      accept="image/*"
-                      multiple
-                      style={{ display: 'none' }}
-                      onChange={handleUploadPoseImages}
-                    />
-                  </label>
-                  {customPoseImages.length > 0 && (
-                    <button
-                      type="button"
-                      className="gnm-btn"
-                      disabled={!isOnline || analyzingPose}
-                      onClick={() => handleAnalyzePose(true)}
-                    >
-                      体检已上传图
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {activePoseAnalysis ? (
+            {/* 选角室主舞台：直接看 3:4 真人定妆照 + 一键落入数字人库 */}
+            <div className="gnm-card gnm-control-stack">
+              {activeCasting ? (
                 <>
-                  <div className="gnm-card-sub" style={{ marginBottom: 12 }}>
-                    本次共体检 {activePoseAnalysis.items.length} 张 · 总耗时 {activePoseAnalysis.timingSec}s
-                  </div>
-                  <div className="gnm-pose-grid">
-                    {activePoseAnalysis.items.map((item) => (
-                      <div key={item.id} className="gnm-media-card">
-                        <img
-                          src={item.landmarksUrl || item.sourceImageUrl}
-                          alt={item.label}
-                          style={{ aspectRatio: '3 / 4' }}
-                        />
-                        <div style={{ fontWeight: 600, fontSize: 13 }}>{item.label}</div>
-                        {item.detected && item.poseDeg ? (
-                          <>
-                            <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                              Yaw {item.poseDeg.yaw}° · Pitch {item.poseDeg.pitch}° · Roll{' '}
-                              {item.poseDeg.roll}°
-                            </div>
-                            <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                              关键点不确定度 σ = {item.meanSigmaPx} px · {item.timingSec}s
-                            </div>
-                            <div className="gnm-chip-row">
-                              {(item.tags || []).map((tag) => (
-                                <span key={tag} className="gnm-tag">
-                                  {tag}
-                                </span>
-                              ))}
-                            </div>
-                          </>
-                        ) : (
-                          <div style={{ fontSize: 12, color: 'var(--crimson)' }}>
-                            {item.error || '未检测到清晰人脸'}
-                          </div>
-                        )}
+                  <div className="gnm-card-header">
+                    <div>
+                      <div className="gnm-card-title">
+                        {activeCasting.mode === 'blend'
+                          ? `${activeCasting.personaNameA} (${Math.round((1 - (activeCasting.blendWeight ?? 0.5)) * 100)}%) × ${activeCasting.personaNameB} (${Math.round((activeCasting.blendWeight ?? 0.5) * 100)}%)`
+                          : `3D 原创防撞脸新面孔（#${activeCasting.randomSpec?.seed}）`}
                       </div>
-                    ))}
+                      <div className="gnm-card-sub">耗时 {activeCasting.timingSec}s · 3:4 影棚定妆标准</div>
+                    </div>
+                    {activeCasting.objUrl && (
+                      <a
+                        className="gnm-btn small"
+                        href={activeCasting.objUrl}
+                        download={`${activeCasting.id}-head.obj`}
+                      >
+                        下载 3D 骨相 .OBJ
+                      </a>
+                    )}
+                  </div>
+
+                  <div className="gnm-casting-stage">
+                    <div className="gnm-media-card">
+                      <img src={activeCasting.portraitImageUrl} alt="3:4 真人定妆照" />
+                      <div className="gnm-media-caption">
+                        <span style={{ fontWeight: 600 }}>3:4 真人锁脸定妆成品</span>
+                        <a href={activeCasting.portraitImageUrl} download={`${activeCasting.id}.png`}>
+                          下载原图
+                        </a>
+                      </div>
+                    </div>
+
+                    <div className="gnm-control-stack">
+                      <div className="gnm-card" style={{ padding: 12 }}>
+                        <div className="gnm-card-title" style={{ fontSize: 13 }}>
+                          3D 骨相版权/结构证明卡
+                        </div>
+                        <div style={{ display: 'flex', gap: 10, marginTop: 8 }}>
+                          <img
+                            className="gnm-mold-thumb"
+                            src={activeCasting.clayUrl}
+                            alt="3D 骨相素模"
+                          />
+                          <img
+                            className="gnm-mold-thumb"
+                            src={activeCasting.depthUrl}
+                            alt="3D 深度图"
+                          />
+                        </div>
+                      </div>
+
+                      {activeCasting.appliedPersonaId ? (
+                        <div className="gnm-action-bar">
+                          <span className="gnm-success-pill">
+                            ✓ 已应用到数字人「{activeCasting.appliedPersonaName}」
+                          </span>
+                          <button
+                            type="button"
+                            className="gnm-btn primary small"
+                            onClick={() => onNavigateWorkspace('persona')}
+                          >
+                            去「定妆锚点」继续完善 →
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="gnm-control-stack">
+                          <div className="gnm-field">
+                            <div className="gnm-field-label">
+                              <span>新建数字人名称（可选）</span>
+                            </div>
+                            <input
+                              className="gnm-input"
+                              value={newPersonaName}
+                              onChange={(e) => setNewPersonaName(e.target.value)}
+                              placeholder="留空则自动命名，如：林浅"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            className="gnm-btn primary"
+                            disabled={applyingCasting}
+                            onClick={() => handleApplyCasting('create_new')}
+                          >
+                            {applyingCasting ? '写入中…' : '✨ 一键创建为全新数字人（自动锁脸）'}
+                          </button>
+                          {persona && (
+                            <button
+                              type="button"
+                              className="gnm-btn"
+                              disabled={applyingCasting}
+                              onClick={() => handleApplyCasting('replace_current')}
+                            >
+                              设为「{persona.name}」的新 3:4 锁脸母版
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </>
               ) : (
                 <div className="gnm-empty-box">
-                  点击右上角「一键体检当前角色图库」，自动拉取该角色的锁脸母版与近期拍片图进行 3D 机位与神态自动质检打标。
+                  点击左侧按钮，直接产出 3:4 高清真人锁脸定妆照 + 配套 3D 骨相 `.OBJ`，满意后可一键创建为全新数字人并开始拍片！
                 </div>
               )}
             </div>

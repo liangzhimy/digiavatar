@@ -5,12 +5,16 @@ import path from 'node:path';
 import test from 'node:test';
 import { renderGnmLabPromptFromDisk } from '../gnmLab/gnmPromptOverlay.js';
 import {
+  applyGnmCastingToPersona,
   fitPersonaGnmIdentity,
   generateRealisticFromGnmPrior,
   getGnmLabOverview,
   renderGnmPriorView,
+  runGnmCastingShot,
   runGnmPoseAnalysis,
+  runGnmStudioPack,
   runGnmVideoTransfer,
+  saveGnmPackToPhotoShoot,
   type GnmLabDeps,
 } from '../gnmLab/gnmLabService.js';
 import {
@@ -363,6 +367,136 @@ test('GNM Lab 门禁 3：4 个独立实验全链路（建档 / 控头拍片对�
     assert.equal(overview.priorRenders.length, 3);
     assert.equal(overview.videoTransfers.length, 1);
     assert.equal(overview.poseAnalyses.length, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('GNM 3D 导演棚门禁 4：静默建档 + 一键 A/B 擂台 / 4 连拍 + 写入场景写真 + 3D 捏骨选角创建新数字人', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-gnm-studio-'));
+  const labDir = path.join(tmpDir, 'gnm-lab');
+  const tunnelFile = path.join(tmpDir, 'current_gnm_tunnel_url.txt');
+  saveGnmWorkerBaseUrl('http://mock-gnm.local:8190', tunnelFile);
+
+  const mockStore = makeMockStore();
+  let fitCount = 0;
+
+  const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (url.endsWith('/gnm/fit-identity')) {
+      fitCount += 1;
+      return new Response(
+        JSON.stringify({
+          quality: 'fast',
+          identity: Array.from({ length: 253 }, () => 0.05 * fitCount),
+          expression: Array.from({ length: 383 }, () => 0),
+          rotations: [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]],
+          translation: [0, 0, 0.65],
+          poseDeg: { yaw: 1.0, pitch: 0.0, roll: 0.0 },
+          vertexCount: 17821,
+          overlayPngBase64: TINY_PNG_B64,
+          landmarksPngBase64: TINY_PNG_B64,
+          canonicalClayPngBase64: TINY_PNG_B64,
+          canonicalDepthPngBase64: TINY_PNG_B64,
+          objText: 'v 0 0 0\nf 1 1 1\n',
+          openxr: { top: [], weights68: Array(68).fill(0) },
+          timingSec: 2.1,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.endsWith('/gnm/render-prior')) {
+      return new Response(
+        JSON.stringify({
+          clayPngBase64: TINY_PNG_B64,
+          depthPngBase64: TINY_PNG_B64,
+          normalPngBase64: TINY_PNG_B64,
+          effectiveIdentity: Array.from({ length: 253 }, () => 0.1),
+          openxr: { top: [], weights68: Array(68).fill(0) },
+          objText: body.includeObj ? 'v 0 0 0\nf 1 1 1\n' : undefined,
+          timingSec: 0.3,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected mock URL: ${url}`);
+  }) as typeof fetch;
+
+  let imgSeq = 0;
+  const deps: GnmLabDeps = {
+    labDir,
+    tunnelFile,
+    fetchFn: mockFetch,
+    loadStoreFn: () => mockStore,
+    mutateStoreFn: (mutator) => mutator(mockStore),
+    getSettingsFn: () => ({} as ProviderSettings),
+    loadImageBufferFn: async () => TINY_PNG_BUF,
+    generateImageFn: async (params) => {
+      imgSeq += 1;
+      return {
+        imageUrl: `/media/studio-${imgSeq}.png`,
+        modelLabel: 'mock-sunburst',
+        aspectRatio: params.aspectRatio,
+      };
+    },
+  };
+
+  try {
+    // 1. A/B 擂台：无需提前手动建档，自动静默建档 + 并行输出 guided & baseline
+    const abPack = await runGnmStudioPack(
+      { personaId: 'p-xt', packType: 'ab-arena', sceneNote: '午后咖啡馆' },
+      deps
+    );
+    assert.equal(fitCount, 1, '首次应静默自动建档一次');
+    assert.equal(abPack.shots.length, 1);
+    assert.ok(abPack.shots[0]?.guidedImageUrl);
+    assert.ok(abPack.shots[0]?.baselineImageUrl);
+
+    // 2. 小红书 4 连拍：直接复用已缓存 3D 骨相（不重复建档）+ 一次出 4 张
+    const xhsPack = await runGnmStudioPack(
+      { personaId: 'p-xt', packType: 'xhs-4shot', sceneNote: '街角夕阳' },
+      deps
+    );
+    assert.equal(fitCount, 1, '第二次应复用已缓存 3D 骨相，不再重复建档');
+    assert.equal(xhsPack.shots.length, 4);
+
+    // 3. 一键存入正式「场景写真」
+    const { shoot, pack: savedPack } = saveGnmPackToPhotoShoot({ packId: xhsPack.id }, deps);
+    assert.equal(shoot.personaId, 'p-xt');
+    assert.equal(shoot.candidates.length, 4);
+    assert.equal(savedPack.savedShootId, shoot.id);
+    assert.equal(mockStore.photoShoots?.[0]?.id, shoot.id);
+
+    // 4. 3D 捏骨选角（双角色融脸自动静默为角色 B 建档 + 一次出 3:4 写实定妆照）
+    const castingBlend = await runGnmCastingShot(
+      { mode: 'blend', personaIdA: 'p-xt', personaIdB: 'p-sy', blendWeight: 0.4 },
+      deps
+    );
+    assert.equal(fitCount, 2, '应自动为未建档的角色 B 静默建档');
+    assert.ok(castingBlend.portraitImageUrl.startsWith('/media/studio-'));
+    assert.ok(castingBlend.objUrl);
+
+    // 5. 一键创建为全新数字人（自动锁脸）
+    const { persona: createdPersona } = applyGnmCastingToPersona(
+      { castingId: castingBlend.id, action: 'create_new', newPersonaName: '林浅' },
+      deps
+    );
+    assert.equal(createdPersona.name, '林浅');
+    assert.equal(createdPersona.coverImageUrl, castingBlend.portraitImageUrl);
+    assert.equal(mockStore.personas[0]?.id, createdPersona.id);
+
+    // 6. 原创防撞脸随机选角 + 替换现有角色锁脸母版
+    const castingRandom = await runGnmCastingShot(
+      { mode: 'random', gender: 'FEMALE', ethnicity: 'ASIAN', seed: 8888 },
+      deps
+    );
+    const { persona: updatedXt } = applyGnmCastingToPersona(
+      { castingId: castingRandom.id, action: 'replace_current', personaId: 'p-xt' },
+      deps
+    );
+    assert.equal(updatedXt.coverImageUrl, castingRandom.portraitImageUrl);
+    assert.equal(updatedXt.variants[0]?.committedImageUrl, castingRandom.portraitImageUrl);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

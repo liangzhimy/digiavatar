@@ -2,12 +2,16 @@ import fs from 'node:fs';
 import express, { type Express } from 'express';
 import { GNM_LAB_DIR } from '../paths.js';
 import {
+  applyGnmCastingToPersona,
   fitPersonaGnmIdentity,
   generateRealisticFromGnmPrior,
   getGnmLabOverview,
   renderGnmPriorView,
+  runGnmCastingShot,
   runGnmPoseAnalysis,
+  runGnmStudioPack,
   runGnmVideoTransfer,
+  saveGnmPackToPhotoShoot,
   updateGnmLabWorkerUrl,
   type GnmLabDeps,
 } from './gnmLabService.js';
@@ -151,6 +155,101 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
       res.json({ analysis: record });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : '3D 机位与神态体检失败' });
+    }
+  });
+
+  // ===== 产品化一站式路由：一键套餐开拍 / 一键 3D 选角 / 打通数字人主库 =====
+  app.post('/api/labs/gnm/studio/run-pack', async (req, res) => {
+    try {
+      const personaId = typeof req.body?.personaId === 'string' ? req.body.personaId.trim() : '';
+      const rawType = req.body?.packType;
+      const packType =
+        rawType === 'xhs-4shot' || rawType === 'emoji-4pack' ? rawType : 'ab-arena';
+      if (!personaId) {
+        res.status(400).json({ error: '请先选择要拍摄的数字人' });
+        return;
+      }
+      const pack = await runGnmStudioPack(
+        {
+          personaId,
+          packType,
+          sceneNote: typeof req.body?.sceneNote === 'string' ? req.body.sceneNote : undefined,
+          aspectRatio: req.body?.aspectRatio,
+          abPose: req.body?.abPose && typeof req.body.abPose === 'object' ? req.body.abPose : undefined,
+        },
+        deps
+      );
+      res.json({ pack });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '3D 导演棚一键开拍失败' });
+    }
+  });
+
+  app.post('/api/labs/gnm/studio/run-casting', async (req, res) => {
+    try {
+      const mode = req.body?.mode === 'random' ? 'random' : 'blend';
+      const casting = await runGnmCastingShot(
+        {
+          mode,
+          personaIdA: typeof req.body?.personaIdA === 'string' ? req.body.personaIdA : undefined,
+          personaIdB: typeof req.body?.personaIdB === 'string' ? req.body.personaIdB : undefined,
+          blendWeight: req.body?.blendWeight,
+          gender: typeof req.body?.gender === 'string' ? req.body.gender : undefined,
+          ethnicity: typeof req.body?.ethnicity === 'string' ? req.body.ethnicity : undefined,
+          seed: typeof req.body?.seed === 'number' ? req.body.seed : undefined,
+          extraNote: typeof req.body?.extraNote === 'string' ? req.body.extraNote : undefined,
+        },
+        deps
+      );
+      res.json({ casting });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '3D 捏骨选角生成失败' });
+    }
+  });
+
+  app.post('/api/labs/gnm/studio/save-to-photoshoot', (req, res) => {
+    try {
+      const packId = typeof req.body?.packId === 'string' ? req.body.packId.trim() : '';
+      if (!packId) {
+        res.status(400).json({ error: '缺少 packId' });
+        return;
+      }
+      const result = saveGnmPackToPhotoShoot(
+        {
+          packId,
+          shotIds: Array.isArray(req.body?.shotIds) ? req.body.shotIds : undefined,
+          titleOverride:
+            typeof req.body?.titleOverride === 'string' ? req.body.titleOverride : undefined,
+        },
+        deps
+      );
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '存入场景写真失败' });
+    }
+  });
+
+  app.post('/api/labs/gnm/studio/apply-casting', (req, res) => {
+    try {
+      const castingId = typeof req.body?.castingId === 'string' ? req.body.castingId.trim() : '';
+      const action = req.body?.action === 'create_new' ? 'create_new' : 'replace_current';
+      if (!castingId) {
+        res.status(400).json({ error: '缺少 castingId' });
+        return;
+      }
+      const result = applyGnmCastingToPersona(
+        {
+          castingId,
+          action,
+          personaId: typeof req.body?.personaId === 'string' ? req.body.personaId : undefined,
+          newPersonaName:
+            typeof req.body?.newPersonaName === 'string' ? req.body.newPersonaName : undefined,
+        },
+        deps
+      );
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '应用到数字人失败' });
     }
   });
 }
