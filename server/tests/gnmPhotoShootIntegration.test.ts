@@ -34,6 +34,10 @@ import { computePhotoShootContentSignature } from '../skills/skillRegistry.js';
 import { createPersonaEntity, mutateStore } from '../store.js';
 import { sanitizePhotoShootForClient } from '../index.js';
 import { OVERLAYS_DIR } from '../paths.js';
+import {
+  loadImageUrlAsBuffer,
+  resolveGnmLabMediaPath,
+} from '../providers/imageProvider.js';
 import type { ProviderSettings } from '../types.js';
 
 const TINY_PNG_BUF = Buffer.from(
@@ -1007,5 +1011,33 @@ test('Skill-First 门禁联动：新增 3 份磁盘 Overlay .md 修改后立即�
     assert.notEqual(psTweak1, psTweak2, '修改 ip-photo-expression-tweak.md 必须立即改变签名');
   } finally {
     fs.rmSync(tmpOv, { recursive: true, force: true });
+  }
+});
+
+test('图片加载门禁：resolveGnmLabMediaPath 与 loadImageUrlAsBuffer 支持 /gnm-lab-media/ 多级子路径并拦截路径穿越', async () => {
+  const tmpLab = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-gnm-media-'));
+  try {
+    const mvDir = path.join(tmpLab, 'identity-packs', 'p-1', 'multiview');
+    fs.mkdirSync(mvDir, { recursive: true });
+    const mvFile = path.join(mvDir, 'left_profile.png');
+    fs.writeFileSync(mvFile, TINY_PNG_BUF);
+
+    const okPath = resolveGnmLabMediaPath(
+      '/gnm-lab-media/identity-packs/p-1/multiview/left_profile.png?v=1',
+      tmpLab
+    );
+    assert.equal(okPath, mvFile);
+
+    // 路径穿越、反斜杠、隐藏文件全部拦截
+    assert.equal(resolveGnmLabMediaPath('/gnm-lab-media/../secrets.png', tmpLab), null);
+    assert.equal(resolveGnmLabMediaPath('/gnm-lab-media/a/../../etc/passwd', tmpLab), null);
+    assert.equal(resolveGnmLabMediaPath('/gnm-lab-media/.hidden/a.png', tmpLab), null);
+    assert.equal(resolveGnmLabMediaPath('/gnm-lab-media/foo\\bar.png', tmpLab), null);
+
+    // 真实 loadImageUrlAsBuffer 读取不存在文件返回 null 而不抛错
+    const missing = await loadImageUrlAsBuffer('/gnm-lab-media/nonexistent-smoke-check.png');
+    assert.equal(missing, null);
+  } finally {
+    fs.rmSync(tmpLab, { recursive: true, force: true });
   }
 });

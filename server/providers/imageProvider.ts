@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
-import { LOOKBOOK_PUBLIC_DIR, MEDIA_DIR, YOLIOKU_MEDIA_DIR } from '../paths.js';
+import { GNM_LAB_DIR, LOOKBOOK_PUBLIC_DIR, MEDIA_DIR, YOLIOKU_MEDIA_DIR } from '../paths.js';
 import type {
   AspectRatio,
   ImageChannelConfig,
@@ -447,6 +447,37 @@ export function resolveLookbookImagePath(rawUrl?: string): string | null {
   return resolved;
 }
 
+/**
+ * 安全解析本地 `/gnm-lab-media/<subpath>` 静态图路径（支持多级子目录，严格拦截路径穿越与隐藏段）。
+ */
+export function resolveGnmLabMediaPath(
+  rawUrl?: string,
+  labDir = GNM_LAB_DIR
+): string | null {
+  const clean = (rawUrl || '').trim().split('?')[0] || '';
+  if (!clean.startsWith('/gnm-lab-media/')) return null;
+  const encodedRel = clean.slice('/gnm-lab-media/'.length).replace(/^\/+/, '');
+  if (!encodedRel) return null;
+  let rel: string;
+  try {
+    rel = decodeURIComponent(encodedRel);
+  } catch {
+    return null;
+  }
+  if (!rel || rel.includes('..') || rel.includes('\\') || rel.includes('\0')) {
+    return null;
+  }
+  const segments = rel.split('/').filter(Boolean);
+  if (segments.length === 0 || segments.some((seg) => seg === '.' || seg === '..' || seg.startsWith('.'))) {
+    return null;
+  }
+  const resolvedRoot = path.resolve(labDir);
+  const resolved = path.resolve(resolvedRoot, ...segments);
+  const rootPrefix = resolvedRoot + path.sep;
+  if (!resolved.startsWith(rootPrefix)) return null;
+  return resolved;
+}
+
 export async function loadImageUrlAsBuffer(imageUrl: string): Promise<Buffer | null> {
   const clean = (imageUrl || '').trim();
   if (!clean) return null;
@@ -469,6 +500,16 @@ export async function loadImageUrlAsBuffer(imageUrl: string): Promise<Buffer | n
 
   if (clean.startsWith('/lookbook/')) {
     const absPath = resolveLookbookImagePath(clean);
+    if (!absPath) return null;
+    try {
+      return await fs.readFile(absPath);
+    } catch {
+      return null;
+    }
+  }
+
+  if (clean.startsWith('/gnm-lab-media/')) {
+    const absPath = resolveGnmLabMediaPath(clean);
     if (!absPath) return null;
     try {
       return await fs.readFile(absPath);
