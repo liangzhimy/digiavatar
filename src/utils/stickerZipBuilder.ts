@@ -125,9 +125,12 @@ export async function resizeImageUrlToWechatPng(
 }
 
 function buildWechatImportGuideText(pack: GnmStickerPackRecord): string {
+  const gifItems = pack.items.filter((it) => Boolean(it.gifUrl));
   const lines = [
     `【${pack.subjectLabel} · ${pack.scriptTitle}】表情包套装使用说明`,
-    `画风：${pack.styleTitle} | 数量：${pack.items.length} 枚`,
+    `画风：${pack.styleTitle} | 数量：${pack.items.length} 枚${
+      gifItems.length > 0 ? ` | 已合成动图：${gifItems.length} 枚` : ''
+    }`,
     '',
     '========================================',
     '一、目录内容说明',
@@ -135,32 +138,49 @@ function buildWechatImportGuideText(pack: GnmStickerPackRecord): string {
     '1. 01_炫耀海报.png',
     '   适合发朋友圈 / 小红书 / 微博九宫格首图晒出整套表情包。',
     '',
-    '2. 微信表情_240x240/',
+    ...(pack.packGifUrl
+      ? [
+          '2. 02_全套变脸动图.gif',
+          '   整套表情连续变脸循环动图，适合朋友圈/小红书/群聊直接展示。',
+          '',
+        ]
+      : []),
+    '3. 微信表情_240x240/',
     '   已按微信自定义表情黄金规格（240×240 透明底 PNG）无损缩放，',
     '   体积更轻、聊天框显示更锐利，导入不糊边。',
     '',
-    '3. 高清贴纸_512/',
+    '4. 高清贴纸_512/',
     '   高分辨率透明底贴纸，适合小红书 P 图贴纸、短视频剪辑贴片、',
     '   Telegram / Discord 表情包或周边印制。',
     '',
+    ...(gifItems.length > 0
+      ? [
+          '5. 动图表情_GIF/',
+          '   已合成的 240×240 微信规格动态 GIF 表情包，发进微信聊天框即可动起来！',
+          '',
+        ]
+      : []),
     '========================================',
     '二、如何导入微信成为个人表情包',
     '========================================',
     '【方法 A · 电脑版微信（最快）】',
-    '1. 解压本压缩包，打开「微信表情_240x240」文件夹。',
-    '2. 选中图片直接拖进微信“文件传输助手”并发送。',
-    '3. 在聊天记录里右键单张图片 → 选择「添加到表情」，即可永久收藏！',
+    '1. 解压本压缩包，打开「微信表情_240x240」或「动图表情_GIF」文件夹。',
+    '2. 选中图片/动图直接拖进微信“文件传输助手”并发送。',
+    '3. 在聊天记录里右键单张图片/动图 → 选择「添加到表情」，即可永久收藏！',
     '',
     '【方法 B · 手机微信】',
-    '1. 将「微信表情_240x240」中的图片保存到手机相册。',
+    '1. 将「微信表情_240x240」或「动图表情_GIF」中的文件保存到手机相册。',
     '2. 打开任意微信聊天框 → 点开表情面板 → 点底部「❤️ 收藏表情」→ 点「+」。',
-    '3. 选择保存好的贴纸图片即可添加到自定义表情列表。',
+    '3. 选择保存好的贴纸或 GIF 动图即可添加到自定义表情列表。',
     '',
     '========================================',
     '三、本套表情清单',
     '========================================',
     ...pack.items.map(
-      (item, idx) => `${String(idx + 1).padStart(2, '0')}. ${item.caption}（${item.moodLabel}）`
+      (item, idx) =>
+        `${String(idx + 1).padStart(2, '0')}. ${item.caption}（${item.moodLabel}）${
+          item.gifUrl ? ' [含动态 GIF]' : ''
+        }`
     ),
     '',
   ];
@@ -171,8 +191,10 @@ function buildWechatImportGuideText(pack: GnmStickerPackRecord): string {
  * 将整套表情包打包为可直接导入微信/小红书的 .zip 归档：
  * - 00_微信导入说明.txt
  * - 01_炫耀海报.png
+ * - 02_全套变脸动图.gif（若已合成）
  * - 高清贴纸_512/01_<文案>.png ...
  * - 微信表情_240x240/01_<文案>_wechat.png ...
+ * - 动图表情_GIF/01_<文案>.gif ...（若单枚已合成动图）
  */
 export async function buildStickerPackZip(pack: GnmStickerPackRecord): Promise<Blob> {
   const encoder = new TextEncoder();
@@ -196,6 +218,18 @@ export async function buildStickerPackZip(pack: GnmStickerPackRecord): Promise<B
     }
   }
 
+  if (pack.packGifUrl) {
+    try {
+      const packGifBlob = await fetchImageBlob(pack.packGifUrl);
+      entries.push({
+        name: '02_全套变脸动图.gif',
+        data: new Uint8Array(await packGifBlob.arrayBuffer()),
+      });
+    } catch {
+      // Pack GIF missing should not block sticker pack download
+    }
+  }
+
   for (let i = 0; i < pack.items.length; i++) {
     const item = pack.items[i]!;
     const idxStr = String(i + 1).padStart(2, '0');
@@ -213,6 +247,18 @@ export async function buildStickerPackZip(pack: GnmStickerPackRecord): Promise<B
       name: `微信表情_240x240/${idxStr}_${safeCaption}_wechat.png`,
       data: wechatBytes,
     });
+
+    if (item.gifUrl) {
+      try {
+        const gifBlob = await fetchImageBlob(item.gifUrl);
+        entries.push({
+          name: `动图表情_GIF/${idxStr}_${safeCaption}.gif`,
+          data: new Uint8Array(await gifBlob.arrayBuffer()),
+        });
+      } catch {
+        // Individual GIF fetch failure should not block ZIP export
+      }
+    }
   }
 
   const zipBytes = buildZipArchive(entries);

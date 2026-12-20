@@ -4,6 +4,7 @@ import type {
   StickerCaptionStyle,
   StickerCutoutShape,
   StickerDecalId,
+  StickerGifMotion,
   StickerStyleConfig,
   StickerTextPosition,
   StickerTextSize,
@@ -50,6 +51,20 @@ export const DECAL_OPTIONS: Array<{ id: StickerDecalId; label: string }> = [
   { id: 'question', label: '❓问号' },
   { id: 'music', label: '🎵音符' },
   { id: 'clover', label: '🍀锦鲤' },
+];
+
+export const GIF_MOTION_OPTIONS: Array<{
+  id: StickerGifMotion;
+  emoji: string;
+  label: string;
+  hint: string;
+}> = [
+  { id: 'bounce', emoji: '🏀', label: 'Q 弹蹦跳', hint: '弹性跳跃，百搭可爱' },
+  { id: 'wiggle', emoji: '💃', label: '得意摇摆', hint: '左右俏皮晃动' },
+  { id: 'shake', emoji: '⚡', label: '震惊抖动', hint: '高频暴击抖动' },
+  { id: 'pulse', emoji: '💓', label: '心动脉冲', hint: '节奏缩放弹跳' },
+  { id: 'pop-in', emoji: '✨', label: '闪亮登场', hint: '弹出高光定格' },
+  { id: 'party', emoji: '🎉', label: '魔性蹦迪', hint: '摇摆加弹跳整活' },
 ];
 
 const QUICK_SLANG_CHIPS = [
@@ -190,13 +205,18 @@ function matchAnglePresetId(yaw?: number, pitch?: number, roll?: number): string
   return exact?.id || 'front';
 }
 
+export type StickerStudioEditorTab = 'craft' | 'reshoot' | 'gif';
+
 export interface StickerStudioEditorProps {
   item: GnmStickerItem;
   itemIndex: number;
+  subjectLabel?: string;
+  initialTab?: StickerStudioEditorTab;
   defaultStyleConfig?: StickerStyleConfig;
   isOnline: boolean;
   saving: boolean;
   regenerating: boolean;
+  generatingGif?: boolean;
   onClose: () => void;
   onSaveItem: (payload: {
     caption: string;
@@ -213,20 +233,25 @@ export interface StickerStudioEditorProps {
     rollDeg: number;
     styleConfig: StickerStyleConfig;
   }) => Promise<void>;
+  onGenerateItemGif?: (itemId: string, motion: StickerGifMotion) => Promise<void>;
 }
 
 export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
   item,
   itemIndex,
+  subjectLabel,
+  initialTab = 'craft',
   defaultStyleConfig,
   isOnline,
   saving,
   regenerating,
+  generatingGif = false,
   onClose,
   onSaveItem,
   onRegenerateItem,
+  onGenerateItemGif,
 }) => {
-  const [activeTab, setActiveTab] = useState<'craft' | 'reshoot'>('craft');
+  const [activeTab, setActiveTab] = useState<StickerStudioEditorTab>(initialTab);
   const [previewBg, setPreviewBg] = useState<'checker' | 'wechat' | 'dark'>('checker');
 
   const [caption, setCaption] = useState(item.caption);
@@ -240,20 +265,47 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
   const [selectedAngleId, setSelectedAngleId] = useState<string>(() =>
     matchAnglePresetId(item.yawDeg, item.pitchDeg, item.rollDeg)
   );
+  const [selectedMotion, setSelectedMotion] = useState<StickerGifMotion>(
+    item.gifMotion || 'bounce'
+  );
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab, item.id]);
 
   useEffect(() => {
     setCaption(item.caption);
     setStyleConfig(resolveStyleConfig(item.styleConfig, defaultStyleConfig));
     setSelectedPreset(item.expressionPreset || 'WINK_LEFT');
     setSelectedAngleId(matchAnglePresetId(item.yawDeg, item.pitchDeg, item.rollDeg));
-  }, [item.id, item.updatedAt, item.stickerUrl, item.caption, item.styleConfig, item.expressionPreset, item.yawDeg, item.pitchDeg, item.rollDeg, defaultStyleConfig]);
+    setSelectedMotion(item.gifMotion || 'bounce');
+  }, [
+    item.id,
+    item.updatedAt,
+    item.stickerUrl,
+    item.gifUrl,
+    item.gifMotion,
+    item.caption,
+    item.styleConfig,
+    item.expressionPreset,
+    item.yawDeg,
+    item.pitchDeg,
+    item.rollDeg,
+    defaultStyleConfig,
+  ]);
 
-  const busy = saving || regenerating;
+  const busy = saving || regenerating || generatingGif;
   const previewSrc = withStickerCacheBust(item.stickerUrl, item.updatedAt);
+  const gifPreviewSrc = item.gifUrl
+    ? withStickerCacheBust(item.gifUrl, item.updatedAt)
+    : '';
   const currentPresetOption =
     EXPRESSION_PRESETS.find((p) => p.preset === selectedPreset) || EXPRESSION_PRESETS[0]!;
   const currentAngleOption =
     HEAD_ANGLE_PRESETS.find((a) => a.id === selectedAngleId) || HEAD_ANGLE_PRESETS[0]!;
+  const activeGifMotionMeta =
+    GIF_MOTION_OPTIONS.find((m) => m.id === (item.gifMotion || selectedMotion)) ||
+    GIF_MOTION_OPTIONS[0]!;
 
   const updateStyle = <K extends keyof StickerStyleConfig>(
     key: K,
@@ -306,7 +358,7 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
         </button>
       </div>
 
-      <div className="gnm-studio-tabs" role="tablist">
+      <div className="gnm-studio-tabs gnm-studio-tabs-3" role="tablist">
         <button
           type="button"
           role="tab"
@@ -314,7 +366,7 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
           className={`gnm-studio-tab-btn ${activeTab === 'craft' ? 'active' : ''}`}
           onClick={() => setActiveTab('craft')}
         >
-          🎨 花字与贴纸精修（0 算力秒出）
+          🎨 花字精修（0 算力）
         </button>
         <button
           type="button"
@@ -323,7 +375,17 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
           className={`gnm-studio-tab-btn ${activeTab === 'reshoot' ? 'active' : ''}`}
           onClick={() => setActiveTab('reshoot')}
         >
-          🔄 换表情重拍（单枚 ~12s）
+          🔄 换表情重拍（~12s）
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'gif'}
+          className={`gnm-studio-tab-btn ${activeTab === 'gif' ? 'active' : ''}`}
+          onClick={() => setActiveTab('gif')}
+          data-testid="sticker-editor-tab-gif"
+        >
+          🎬 合成动态 GIF（0 算力秒出）
         </button>
       </div>
 
@@ -525,11 +587,11 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
             </div>
           </div>
         </div>
-      ) : (
+      ) : activeTab === 'reshoot' ? (
         <div className="gnm-studio-reshoot">
           {!isOnline && (
             <div className="gnm-error-banner">
-              3D 算力当前离线，无法重拍表情；你仍可切回左侧「花字与贴纸精修」零算力修改文案与样式。
+              3D 算力当前离线，无法重拍表情；你仍可切回左侧「花字精修」或右侧「合成动态 GIF」零算力加工贴纸。
             </div>
           )}
 
@@ -601,6 +663,111 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
             <span className="gnm-card-sub">
               重拍将保留整套其余贴纸，仅重新生成这 1 枚的 3D 表情并自动刷新炫耀海报
             </span>
+          </div>
+        </div>
+      ) : (
+        <div className="gnm-studio-body" data-testid="sticker-gif-panel">
+          {/* 左列：实时动图预览 + 背景切换 */}
+          <div className="gnm-studio-preview-col">
+            <div className={`gnm-studio-preview-stage bg-${previewBg}`}>
+              <img
+                src={gifPreviewSrc || previewSrc}
+                alt={item.caption}
+                className={gifPreviewSrc ? 'gnm-gif-live-img' : ''}
+              />
+              {gifPreviewSrc && (
+                <span className="gnm-studio-gif-live-pill">
+                  GIF · {activeGifMotionMeta.label}
+                </span>
+              )}
+              {generatingGif && (
+                <div className="gnm-studio-preview-overlay">正在合成 240×240 动态 GIF…</div>
+              )}
+            </div>
+            <div className="gnm-studio-bg-switch" role="group" aria-label="预览底色">
+              <button
+                type="button"
+                className={`gnm-chip ${previewBg === 'checker' ? 'active' : ''}`}
+                onClick={() => setPreviewBg('checker')}
+              >
+                透明棋盘
+              </button>
+              <button
+                type="button"
+                className={`gnm-chip ${previewBg === 'wechat' ? 'active' : ''}`}
+                onClick={() => setPreviewBg('wechat')}
+              >
+                微信浅绿
+              </button>
+              <button
+                type="button"
+                className={`gnm-chip ${previewBg === 'dark' ? 'active' : ''}`}
+                onClick={() => setPreviewBg('dark')}
+              >
+                暗黑模式
+              </button>
+            </div>
+          </div>
+
+          {/* 右列：6 种动态预设 + 一键合成与下载 */}
+          <div className="gnm-studio-controls-col">
+            <div className="gnm-field">
+              <div className="gnm-field-label">
+                <span>选择动态节奏（240×240 微信表情规格 · 0 算力本地秒出）</span>
+              </div>
+              <div className="gnm-motion-grid">
+                {GIF_MOTION_OPTIONS.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className={`gnm-motion-card ${selectedMotion === m.id ? 'active' : ''}`}
+                    onClick={() => setSelectedMotion(m.id)}
+                    disabled={busy}
+                  >
+                    <span className="gnm-motion-card-top">
+                      <span>{m.emoji}</span>
+                      <strong>{m.label}</strong>
+                    </span>
+                    <span className="gnm-motion-card-hint">{m.hint}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="gnm-studio-action-row">
+              <button
+                type="button"
+                className="gnm-btn primary"
+                disabled={busy || !onGenerateItemGif}
+                onClick={() => void onGenerateItemGif?.(item.id, selectedMotion)}
+                data-testid="sticker-generate-item-gif-btn"
+              >
+                {generatingGif
+                  ? '正在合成动态 GIF…'
+                  : gifPreviewSrc
+                    ? '🎬 用当前节奏重新合成 GIF (240×240)'
+                    : '🎬 生成这枚动态 GIF (240×240 微信规格)'}
+              </button>
+
+              {gifPreviewSrc && (
+                <a
+                  className="gnm-btn"
+                  href={gifPreviewSrc}
+                  download={`${subjectLabel || '表情包'}-${item.caption}-${
+                    item.gifMotion || selectedMotion
+                  }.gif`}
+                  data-testid="sticker-download-item-gif-btn"
+                >
+                  📥 下载微信动图 (.gif)
+                </a>
+              )}
+            </div>
+
+            <div className="gnm-card-sub">
+              {gifPreviewSrc
+                ? '已合成动态 GIF！你可在右侧「💬 微信试发」直接发送动图预览，或一键打包 ZIP 自动收录至「动图表情_GIF/」。'
+                : '点上方按钮 1 秒生成透明背景循环动图，不消耗任何 3D/生图算力，直接导入微信收藏表情。'}
+            </div>
           </div>
         </div>
       )}

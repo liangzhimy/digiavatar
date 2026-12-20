@@ -187,8 +187,22 @@ export interface GnmFaceMetrics {
   summary: string;
 }
 
-export type GnmStickerScriptId = 'office' | 'romance' | 'blogger' | 'festival';
-export type GnmStickerStyleId = 'realistic' | 'film-anime' | 'chibi-3d';
+export type GnmStickerScriptId =
+  | 'office'
+  | 'romance'
+  | 'blogger'
+  | 'festival'
+  | 'gossip'
+  | 'unhinged'
+  | 'livestream'
+  | 'custom';
+export type GnmStickerStyleId =
+  | 'realistic'
+  | 'film-anime'
+  | 'chibi-3d'
+  | 'crayon-doodle'
+  | 'retro-pixel';
+export type StickerGifMotion = 'bounce' | 'wiggle' | 'shake' | 'pulse' | 'pop-in' | 'party';
 export type GnmMirrorCategory = 'hairstyle' | 'makeup' | 'accessory';
 
 export type StickerCutoutShape = 'die-cut' | 'rounded-card' | 'polaroid';
@@ -219,6 +233,26 @@ export interface StickerStyleConfig {
   decal: StickerDecalId;
   textPosition: StickerTextPosition;
   textSize: StickerTextSize;
+}
+
+export interface StickerCustomSlotDraft {
+  caption: string;
+  moodLabel: string;
+  exprDesc: string;
+  expressionPreset: string;
+  yawDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+  expressionIntensity?: number;
+  decal?: StickerDecalId;
+}
+
+export interface StickerScriptPlanResponse {
+  title: string;
+  subtitle: string;
+  idea: string;
+  source: 'llm' | 'fallback';
+  slots: StickerCustomSlotDraft[];
 }
 
 export interface GnmPoseStealRecord {
@@ -253,6 +287,8 @@ export interface GnmStickerItem {
   rollDeg?: number;
   exprDesc?: string;
   styleConfig?: StickerStyleConfig;
+  gifUrl?: string;
+  gifMotion?: StickerGifMotion;
   updatedAt?: string;
 }
 
@@ -269,6 +305,7 @@ export interface GnmStickerPackRecord {
   posterUrl: string;
   posterTheme?: StickerPosterTheme;
   defaultStyleConfig?: StickerStyleConfig;
+  packGifUrl?: string;
   modelLabel?: string;
   timingSec: number;
   createdAt: string;
