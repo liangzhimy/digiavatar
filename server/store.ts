@@ -424,6 +424,9 @@ export function loadStore(customPath?: string): AppStoreData {
         if (!Array.isArray(parsed.photoCampaigns)) {
           parsed.photoCampaigns = [];
         }
+        if (!Array.isArray(parsed.photoReferences)) {
+          parsed.photoReferences = [];
+        }
         if (!Array.isArray(parsed.ipPosts)) {
           parsed.ipPosts = [];
         }
@@ -440,6 +443,7 @@ export function loadStore(customPath?: string): AppStoreData {
     videoClips: [],
     photoShoots: [],
     photoCampaigns: [],
+    photoReferences: [],
     ipPosts: [],
     favoriteYoliokuIds: [],
     settings: {},

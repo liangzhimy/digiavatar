@@ -64,9 +64,13 @@ import type {
   PhotoCampaignIdea,
   PhotoCampaignShotDraft,
   PhotoIdeaPreview,
+  PhotoLookbookItemPublic,
   PhotoRealismRefinerStrength,
   PhotoRealismSkillPublic,
+  PhotoReferenceDna,
   PhotoReferenceFusionMode,
+  PhotoReferenceItem,
+  PhotoReferenceSourceType,
   PhotoSceneTemplatePublic,
   PromoConfig,
   RefineReferenceAttachment,
@@ -87,6 +91,7 @@ import type {
   VideoReferenceSlot,
   VideoResolution,
   VisualStylePresetPublic,
+  WebLookbookSearchResult,
 } from '../types.js';
 
 export class ApiError extends Error {
@@ -132,6 +137,73 @@ export const api = {
   // ==================== 场景写真工坊 API ====================
   listPhotoScenes: () =>
     requestJson<{ scenes: PhotoSceneTemplatePublic[] }>('/api/photo-scenes'),
+
+  listPhotoLookbook: (category?: string) =>
+    requestJson<{ items: PhotoLookbookItemPublic[] }>(
+      category && category !== 'all'
+        ? `/api/photo-lookbook?category=${encodeURIComponent(category)}`
+        : '/api/photo-lookbook'
+    ),
+
+  searchWebLookbook: (query: string, limit?: number) => {
+    const qs = new URLSearchParams();
+    if (query.trim()) qs.set('q', query.trim());
+    if (limit !== undefined) qs.set('limit', String(limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson<WebLookbookSearchResult>(`/api/photo-lookbook/web-search${suffix}`);
+  },
+
+  listPhotoReferences: () =>
+    requestJson<{ references: PhotoReferenceItem[] }>('/api/photo-references'),
+
+  savePhotoReference: (payload: {
+    title?: string;
+    imageUrl: string;
+    sourceType?: PhotoReferenceSourceType;
+    sourceUrl?: string;
+    sourceCredit?: string;
+    category?: string;
+    tags?: string[];
+    dna?: PhotoReferenceDna;
+  }) =>
+    requestJson<{ reference: PhotoReferenceItem }>('/api/photo-references', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deletePhotoReference: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/photo-references/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  importReferenceFromUrl: (payload: {
+    url: string;
+    title?: string;
+    saveToCollection?: boolean;
+    sourceType?: PhotoReferenceSourceType;
+    sourceCredit?: string;
+    category?: string;
+    tags?: string[];
+  }) =>
+    requestJson<{
+      imageUrl: string;
+      sourceUrl: string;
+      width: number;
+      height: number;
+      reference?: PhotoReferenceItem;
+    }>('/api/photo-references/import-url', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  analyzeReferenceDna: (imageUrl: string) =>
+    requestJson<{ imageUrl: string; dna: PhotoReferenceDna | null }>(
+      '/api/photo-references/analyze-dna',
+      {
+        method: 'POST',
+        body: JSON.stringify({ imageUrl }),
+      }
+    ),
 
   listRealismSkills: () =>
     requestJson<{ skills: PhotoRealismSkillPublic[] }>('/api/realism-skills'),
@@ -322,6 +394,16 @@ export const api = {
       `/api/photo-shoots/${encodeURIComponent(shootId)}/candidates/${encodeURIComponent(candidateId)}`,
       { method: 'DELETE' }
     ),
+
+  cancelPhotoShoot: (shootId: string) =>
+    requestJson<{
+      shoot: IpPhotoShootEntity;
+      cancelled: boolean;
+      refundedCredits: number;
+      user?: AccountProfile;
+    }>(`/api/photo-shoots/${encodeURIComponent(shootId)}/cancel`, {
+      method: 'POST',
+    }),
 
   // ==================== 爆款图文工坊 API ====================
   listIpPosts: (personaId?: string) =>

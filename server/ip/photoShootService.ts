@@ -318,6 +318,180 @@ function getPersonaFaceLockUrl(persona: PersonaEntity): string | undefined {
 
 const inFlightQaRuns = new Map<string, Promise<void>>();
 
+interface ActiveShootBatchGroup {
+  totalPlannedShots: number;
+  refundedTotal: number;
+  refundFn?: (count: number, reason: string) => void;
+}
+
+interface ActiveShootJobEntry {
+  controller: AbortController;
+  shootId: string;
+  plannedShotCount: number;
+  cancelled: boolean;
+  refundedCount: number;
+  refundFn?: (count: number, reason: string) => void;
+  batchGroup?: ActiveShootBatchGroup;
+  customStorePath?: string;
+}
+
+const activePhotoShootJobs = new Map<string, ActiveShootJobEntry>();
+
+function createLinkedAbortController(externalSignal?: AbortSignal): {
+  controller: AbortController;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  if (!externalSignal) {
+    return { controller, cleanup: () => {} };
+  }
+  if (externalSignal.aborted) {
+    controller.abort();
+    return { controller, cleanup: () => {} };
+  }
+  const onAbort = () => controller.abort();
+  externalSignal.addEventListener('abort', onAbort, { once: true });
+  return {
+    controller,
+    cleanup: () => externalSignal.removeEventListener('abort', onAbort),
+  };
+}
+
+export interface CancelPhotoShootResult {
+  shoot: IpPhotoShootEntity;
+  cancelled: boolean;
+  refundedCredits: number;
+}
+
+/**
+ * 手动中止正在进行的场景写真拍摄任务：
+ * - 立即触发 AbortController 取消在途上游请求；
+ * - 已有成功成片则转为 ready，否则转为 error 并记录 `已手动取消拍摄`；
+ * - 原子计算并退回未完成张数额度（幂等防重复退费，与后台回调共享已退费计数）。
+ */
+export function cancelPhotoShootGeneration(
+  shootId: string,
+  opts?: {
+    customStorePath?: string;
+    onRefund?: (count: number, reason: string) => void;
+  }
+): CancelPhotoShootResult | null {
+  const activeEntry = activePhotoShootJobs.get(shootId);
+  if (activeEntry) {
+    activeEntry.cancelled = true;
+    activeEntry.controller.abort();
+  }
+
+  const effectiveStorePath = opts?.customStorePath ?? activeEntry?.customStorePath;
+  let updatedShoot: IpPhotoShootEntity | null = null;
+  let didCancel = false;
+  let toRefund = 0;
+
+  mutateStore((s) => {
+    const target = (s.photoShoots || []).find((x) => x.id === shootId);
+    if (!target) return;
+
+    if (target.generationStatus !== 'generating') {
+      updatedShoot = { ...target, candidates: [...target.candidates] };
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const succeeded = target.candidates.length;
+    const planned = Math.max(
+      succeeded,
+      target.plannedShotCount || activeEntry?.plannedShotCount || succeeded
+    );
+    const uncompleted = Math.max(0, planned - succeeded);
+    const alreadyRefunded = Math.max(
+      target.refundedShotCount || 0,
+      activeEntry?.refundedCount || 0
+    );
+    toRefund = Math.max(0, uncompleted - alreadyRefunded);
+
+    target.completedShotCount = succeeded;
+    target.failedShotCount = uncompleted;
+    target.generationStatus = succeeded > 0 ? 'ready' : 'error';
+    target.generationError = '已手动取消拍摄';
+    target.refundedShotCount = alreadyRefunded + toRefund;
+    target.updatedAt = now;
+
+    if (activeEntry) {
+      activeEntry.refundedCount = alreadyRefunded + toRefund;
+      if (activeEntry.batchGroup) {
+        activeEntry.batchGroup.refundedTotal += toRefund;
+      }
+    }
+
+    didCancel = true;
+    updatedShoot = { ...target, candidates: [...target.candidates] };
+  }, effectiveStorePath);
+
+  if (!updatedShoot) return null;
+
+  if (toRefund > 0) {
+    const refundCallback =
+      activeEntry?.refundFn || activeEntry?.batchGroup?.refundFn || opts?.onRefund;
+    refundCallback?.(toRefund, `手动取消场景写真拍摄退回未完成 ${toRefund} 次`);
+  }
+
+  return {
+    shoot: updatedShoot,
+    cancelled: didCancel,
+    refundedCredits: toRefund,
+  };
+}
+
+export interface OrphanPhotoShootRecoveryResult {
+  recoveredCount: number;
+  recoveredReadyCount: number;
+  recoveredErrorCount: number;
+}
+
+/**
+ * 服务启动时恢复因进程重启残留的 generating 状态写真组：
+ * - 已有成功成片的安全转为 ready；
+ * - 无成片的安全转为 error 并提示「服务重启中断了上次拍摄」。
+ */
+export function recoverOrphanGeneratingPhotoShoots(
+  customStorePath?: string
+): OrphanPhotoShootRecoveryResult {
+  const result: OrphanPhotoShootRecoveryResult = {
+    recoveredCount: 0,
+    recoveredReadyCount: 0,
+    recoveredErrorCount: 0,
+  };
+
+  mutateStore((s) => {
+    const shoots = s.photoShoots || [];
+    if (shoots.length === 0) return;
+    const now = new Date().toISOString();
+
+    for (const shoot of shoots) {
+      if (shoot.generationStatus !== 'generating') continue;
+      if (activePhotoShootJobs.has(shoot.id)) continue;
+
+      const succeeded = shoot.candidates.length;
+      const planned = Math.max(succeeded, shoot.plannedShotCount || succeeded);
+      shoot.completedShotCount = succeeded;
+      shoot.failedShotCount = Math.max(0, planned - succeeded);
+      if (succeeded > 0) {
+        shoot.generationStatus = 'ready';
+        shoot.generationError = undefined;
+        result.recoveredReadyCount += 1;
+      } else {
+        shoot.generationStatus = 'error';
+        shoot.generationError = '服务重启中断了上次拍摄';
+        result.recoveredErrorCount += 1;
+      }
+      shoot.updatedAt = now;
+      result.recoveredCount += 1;
+    }
+  }, customStorePath);
+
+  return result;
+}
+
 function qaInFlightKey(shootId: string, candidateId: string): string {
   return `${shootId}:${candidateId}`;
 }
@@ -913,12 +1087,18 @@ async function executeSingleShotRequestAndPersist(params: {
   onPersisted?: (target: IpPhotoShootEntity) => void;
 }): Promise<CandidateImage> {
   const { shootId, prep, shot, settings, genFn, refineFn, customStorePath } = params;
+  if (prep.signal?.aborted) {
+    throw new Error('拍摄任务已取消');
+  }
   const req = buildPhotoShootImageRequest({
     prep,
     prompt: shot.imagePrompt,
     settings,
   });
   const generated: GeneratedImageResult = await genFn(req);
+  if (prep.signal?.aborted) {
+    throw new Error('拍摄任务已取消');
+  }
 
   const finalVisual = await maybeApplyPass2ColabRefiner({
     prep,
@@ -926,6 +1106,9 @@ async function executeSingleShotRequestAndPersist(params: {
     sceneCue: [shot.shotTitle, shot.sceneDetail, shot.poseAndMood].filter(Boolean).join(', '),
     refineFn,
   });
+  if (prep.signal?.aborted) {
+    throw new Error('拍摄任务已取消');
+  }
 
   const finishedAt = new Date().toISOString();
   const cand: CandidateImage = {
@@ -957,10 +1140,11 @@ async function executeSingleShotRequestAndPersist(params: {
     createdAt: finishedAt,
   };
 
-  // 单张完成即实时落盘，前端轮询立即可见，不必等最后一张
+  // 单张完成即实时落盘，前端轮询立即可见，不必等最后一张（已取消或已结束的任务不再写入）
+  let persisted = false;
   mutateStore((s) => {
     const target = (s.photoShoots || []).find((x) => x.id === shootId);
-    if (!target) return;
+    if (!target || target.generationStatus !== 'generating') return;
     target.candidates.push(cand);
     if (!target.selectedCandidateId) {
       target.selectedCandidateId = cand.id;
@@ -968,7 +1152,12 @@ async function executeSingleShotRequestAndPersist(params: {
     target.completedShotCount = (target.completedShotCount || 0) + 1;
     params.onPersisted?.(target);
     target.updatedAt = finishedAt;
+    persisted = true;
   }, customStorePath);
+
+  if (!persisted) {
+    throw new Error('拍摄任务已取消');
+  }
 
   return cand;
 }
@@ -1015,7 +1204,7 @@ async function executeShotsWithStreamingPersistence(params: {
       errors.push(err instanceof Error ? err.message : '生图失败');
       mutateStore((s) => {
         const target = (s.photoShoots || []).find((x) => x.id === shootId);
-        if (!target) return;
+        if (!target || target.generationStatus !== 'generating') return;
         target.failedShotCount = (target.failedShotCount || 0) + 1;
         target.updatedAt = new Date().toISOString();
       }, customStorePath);
@@ -1117,7 +1306,7 @@ async function executePlannedShotsStreamingPipeline(params: {
       errors.push(err instanceof Error ? err.message : '生图失败');
       mutateStore((s) => {
         const target = (s.photoShoots || []).find((x) => x.id === shootId);
-        if (!target) return;
+        if (!target || target.generationStatus !== 'generating') return;
         target.failedShotCount = (target.failedShotCount || 0) + 1;
         target.updatedAt = new Date().toISOString();
       }, customStorePath);
@@ -1330,13 +1519,27 @@ export async function startPhotoShootBackgroundJob(
   hooks: {
     onFinished?: (res: { succeededCount: number; failedCount: number }) => void;
     onError?: (err: unknown) => void;
+    onRefund?: (count: number, reason: string) => void;
   } = {},
   deps: PhotoShootDeps = {}
 ): Promise<{ shoot: IpPhotoShootEntity; plannedShotCount: number; completionPromise: Promise<void> }> {
   const prep = await prepareShootContext(input, deps.customStorePath);
+  const { controller, cleanup } = createLinkedAbortController(prep.signal);
+  prep.signal = controller.signal;
 
   const now = new Date().toISOString();
   const shootId = `shoot-${crypto.randomUUID().slice(0, 8)}`;
+  const jobEntry: ActiveShootJobEntry = {
+    controller,
+    shootId,
+    plannedShotCount: prep.batchCount,
+    cancelled: false,
+    refundedCount: 0,
+    refundFn: hooks.onRefund,
+    customStorePath: deps.customStorePath,
+  };
+  activePhotoShootJobs.set(shootId, jobEntry);
+
   const draftShoot: IpPhotoShootEntity = {
     id: shootId,
     personaId: prep.persona.id,
@@ -1394,16 +1597,22 @@ export async function startPhotoShootBackgroundJob(
 
   const completionPromise = (async () => {
     try {
+      if (prep.signal?.aborted) {
+        throw new Error('已手动取消拍摄');
+      }
       if (prep.styleReferenceImageUrl) {
         prep.styleReferenceDna = await extractDnaFn({
           imageUrl: prep.styleReferenceImageUrl,
           settings,
         });
+        if (prep.signal?.aborted) {
+          throw new Error('已手动取消拍摄');
+        }
         const refSummary = formatReferenceDnaSummary(prep.styleReferenceDna);
         if (refSummary) {
           mutateStore((s) => {
             const target = (s.photoShoots || []).find((x) => x.id === shootId);
-            if (!target) return;
+            if (!target || target.generationStatus !== 'generating') return;
             target.styleReferenceSummary = refSummary;
             target.updatedAt = new Date().toISOString();
           }, deps.customStorePath);
@@ -1432,6 +1641,9 @@ export async function startPhotoShootBackgroundJob(
         finalPrompt = res.directorPrompt;
       } else {
         const planned = await resolveShotPlans(prep, settings, deps);
+        if (prep.signal?.aborted) {
+          throw new Error('已手动取消拍摄');
+        }
         const finalTitle =
           planned.seriesTitle && planned.seriesTitle !== prep.title
             ? `${planned.seriesTitle}${prep.platform && !planned.seriesTitle.includes(prep.platform.shortLabel) ? ` · ${prep.platform.shortLabel}` : ''}`
@@ -1439,7 +1651,7 @@ export async function startPhotoShootBackgroundJob(
 
         mutateStore((s) => {
           const target = (s.photoShoots || []).find((x) => x.id === shootId);
-          if (!target) return;
+          if (!target || target.generationStatus !== 'generating') return;
           target.title = finalTitle;
           target.directorPrompt = planned.shots.map((sh) => sh.imagePrompt).join('\n---\n');
           target.directorSummary = planned.directorSummary;
@@ -1469,9 +1681,30 @@ export async function startPhotoShootBackgroundJob(
       }
 
       const finishAt = new Date().toISOString();
+      let finalSucceededCount = executedCandidates.length;
+      let remainingFailedToRefund = 0;
+      let finalCandidatesForQa = executedCandidates;
+
       mutateStore((s) => {
         const target = (s.photoShoots || []).find((x) => x.id === shootId);
         if (!target) return;
+
+        if (jobEntry.cancelled || target.generationStatus !== 'generating') {
+          finalCandidatesForQa = [...target.candidates];
+          finalSucceededCount = target.candidates.length;
+          const totalFailed = Math.max(0, prep.batchCount - finalSucceededCount);
+          const alreadyRefunded = Math.max(
+            target.refundedShotCount || 0,
+            jobEntry.refundedCount
+          );
+          remainingFailedToRefund = Math.max(0, totalFailed - alreadyRefunded);
+          if (remainingFailedToRefund > 0) {
+            target.refundedShotCount = alreadyRefunded + remainingFailedToRefund;
+            jobEntry.refundedCount = alreadyRefunded + remainingFailedToRefund;
+          }
+          return;
+        }
+
         target.candidates = executedCandidates;
         if (executedCandidates[0]) {
           target.selectedCandidateId = executedCandidates[0].id;
@@ -1483,17 +1716,27 @@ export async function startPhotoShootBackgroundJob(
         target.generationStatus = executedCandidates.length > 0 ? 'ready' : 'error';
         target.generationError =
           executedCandidates.length === 0 ? errors[0] || '场景写真生成失败' : undefined;
+        const totalFailed = Math.max(0, prep.batchCount - executedCandidates.length);
+        const alreadyRefunded = Math.max(
+          target.refundedShotCount || 0,
+          jobEntry.refundedCount
+        );
+        remainingFailedToRefund = Math.max(0, totalFailed - alreadyRefunded);
+        target.refundedShotCount = alreadyRefunded + remainingFailedToRefund;
+        jobEntry.refundedCount = alreadyRefunded + remainingFailedToRefund;
         target.updatedAt = finishAt;
       }, deps.customStorePath);
 
-      const failedCount = Math.max(0, prep.batchCount - executedCandidates.length);
-      hooks.onFinished?.({ succeededCount: executedCandidates.length, failedCount });
+      hooks.onFinished?.({
+        succeededCount: finalSucceededCount,
+        failedCount: remainingFailedToRefund,
+      });
 
-      if (executedCandidates.length > 0 && settings.enableVisionQa) {
+      if (finalCandidatesForQa.length > 0 && settings.enableVisionQa) {
         const latestShoot = getPhotoShootById(shootId, deps.customStorePath);
         await scheduleAsyncPhotoQa({
           shootId,
-          candidates: executedCandidates,
+          candidates: finalCandidatesForQa,
           faceLockImageUrl: getPersonaFaceLockUrl(prep.persona),
           styleReferenceImageUrl: prep.styleReferenceImageUrl,
           productImageUrl: prep.productImageUrl,
@@ -1509,14 +1752,49 @@ export async function startPhotoShootBackgroundJob(
       }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : '场景写真拍摄失败';
+      let wasCancelled = jobEntry.cancelled;
+      let succeededCount = 0;
+      let remainingToRefund = 0;
+
       mutateStore((s) => {
         const target = (s.photoShoots || []).find((x) => x.id === shootId);
         if (!target) return;
-        target.generationStatus = 'error';
+        succeededCount = target.candidates.length;
+        const alreadyRefunded = Math.max(
+          target.refundedShotCount || 0,
+          jobEntry.refundedCount
+        );
+        const totalFailed = Math.max(0, prep.batchCount - succeededCount);
+        remainingToRefund = Math.max(0, totalFailed - alreadyRefunded);
+
+        if (wasCancelled || target.generationStatus !== 'generating') {
+          wasCancelled = true;
+          if (remainingToRefund > 0) {
+            target.refundedShotCount = alreadyRefunded + remainingToRefund;
+            jobEntry.refundedCount = alreadyRefunded + remainingToRefund;
+          }
+          return;
+        }
+
+        target.completedShotCount = succeededCount;
+        target.failedShotCount = totalFailed;
+        target.generationStatus = succeededCount > 0 ? 'ready' : 'error';
         target.generationError = errMsg;
+        target.refundedShotCount = alreadyRefunded + remainingToRefund;
+        jobEntry.refundedCount = alreadyRefunded + remainingToRefund;
         target.updatedAt = new Date().toISOString();
       }, deps.customStorePath);
-      hooks.onError?.(err);
+
+      if (wasCancelled) {
+        if (remainingToRefund > 0) {
+          hooks.onFinished?.({ succeededCount, failedCount: remainingToRefund });
+        }
+      } else {
+        hooks.onError?.(err);
+      }
+    } finally {
+      activePhotoShootJobs.delete(shootId);
+      cleanup();
     }
   })();
 
@@ -1555,6 +1833,7 @@ export async function startBatchCampaignShoots(
   hooks: {
     onFinished?: (res: { succeededCount: number; failedCount: number }) => void;
     onError?: (err: unknown) => void;
+    onRefund?: (count: number, reason: string) => void;
   } = {},
   deps: PhotoShootDeps = {}
 ): Promise<{
@@ -1584,8 +1863,15 @@ export async function startBatchCampaignShoots(
     prep: PreparedShootContext;
     shootId: string;
     draftShoot: IpPhotoShootEntity;
+    controller: AbortController;
+    jobEntry: ActiveShootJobEntry;
   }> = [];
   let totalPlannedShots = 0;
+  const batchGroup: ActiveShootBatchGroup = {
+    totalPlannedShots: 0,
+    refundedTotal: 0,
+    refundFn: hooks.onRefund,
+  };
 
   for (const item of rawItems) {
     const prep = await prepareShootContext(
@@ -1611,9 +1897,21 @@ export async function startBatchCampaignShoots(
       },
       deps.customStorePath
     );
+    const controller = new AbortController();
+    prep.signal = controller.signal;
     totalPlannedShots += prep.batchCount;
     const now = new Date().toISOString();
     const shootId = `shoot-${crypto.randomUUID().slice(0, 8)}`;
+    const jobEntry: ActiveShootJobEntry = {
+      controller,
+      shootId,
+      plannedShotCount: prep.batchCount,
+      cancelled: false,
+      refundedCount: 0,
+      refundFn: hooks.onRefund,
+      batchGroup,
+      customStorePath: deps.customStorePath,
+    };
     const draftShoot: IpPhotoShootEntity = {
       id: shootId,
       personaId: prep.persona.id,
@@ -1637,6 +1935,8 @@ export async function startBatchCampaignShoots(
       realismSkillName: prep.realismSkillName,
       directorStrategy: prep.directorStrategy,
       effectiveFinishMode: prep.effectiveFinishMode,
+      colabRefinerStrength:
+        prep.colabRefinerStrength !== 'off' ? prep.colabRefinerStrength : undefined,
       contentSignature: prep.contentSignature,
       directorSummary: `批量运营排队中：将拍摄「${prep.sceneName}」${prep.batchCount} 张不同机位写真…`,
       plannedShotCount: prep.batchCount,
@@ -1648,11 +1948,16 @@ export async function startBatchCampaignShoots(
       createdAt: now,
       updatedAt: now,
     };
-    preparedList.push({ item, prep, shootId, draftShoot });
+    preparedList.push({ item, prep, shootId, draftShoot, controller, jobEntry });
   }
+  batchGroup.totalPlannedShots = totalPlannedShots;
 
   if (totalPlannedShots > 16) {
     throw new Error(`单次批量拍摄最多支持 16 张，当前勾选共 ${totalPlannedShots} 张，请适当减少每套张数或分批拍摄`);
+  }
+
+  for (const entry of preparedList) {
+    activePhotoShootJobs.set(entry.shootId, entry.jobEntry);
   }
 
   mutateStore((s) => {
@@ -1702,6 +2007,11 @@ export async function startBatchCampaignShoots(
 
       // 逐套执行（套内最多 3 并发），配合全局生图信号量不打爆上游限流且每组快速可见
       for (const entry of preparedList) {
+        if (entry.jobEntry.cancelled || entry.prep.signal?.aborted) {
+          const cur = getPhotoShootById(entry.shootId, deps.customStorePath);
+          totalSucceeded += cur?.candidates.length || 0;
+          continue;
+        }
         try {
           let executedCandidates: CandidateImage[];
           let errors: string[];
@@ -1727,6 +2037,11 @@ export async function startBatchCampaignShoots(
             finalPrompt = res.directorPrompt;
           } else {
             const planned = await resolveShotPlans(entry.prep, settings, deps);
+            if (entry.jobEntry.cancelled || entry.prep.signal?.aborted) {
+              const cur = getPhotoShootById(entry.shootId, deps.customStorePath);
+              totalSucceeded += cur?.candidates.length || 0;
+              continue;
+            }
             const finalTitle =
               planned.seriesTitle && planned.seriesTitle !== entry.prep.title
                 ? `${planned.seriesTitle}${entry.prep.platform && !planned.seriesTitle.includes(entry.prep.platform.shortLabel) ? ` · ${entry.prep.platform.shortLabel}` : ''}`
@@ -1734,7 +2049,7 @@ export async function startBatchCampaignShoots(
 
             mutateStore((s) => {
               const target = (s.photoShoots || []).find((x) => x.id === entry.shootId);
-              if (!target) return;
+              if (!target || target.generationStatus !== 'generating') return;
               target.title = finalTitle;
               target.directorPrompt = planned.shots.map((sh) => sh.imagePrompt).join('\n---\n');
               target.directorSummary = planned.directorSummary;
@@ -1764,11 +2079,17 @@ export async function startBatchCampaignShoots(
             totalShots = planned.shots.length;
           }
 
-          totalSucceeded += executedCandidates.length;
+          let entrySucceeded = executedCandidates.length;
+          let qaCandidates = executedCandidates;
           const finishAt = new Date().toISOString();
           mutateStore((s) => {
             const target = (s.photoShoots || []).find((x) => x.id === entry.shootId);
             if (!target) return;
+            if (entry.jobEntry.cancelled || target.generationStatus !== 'generating') {
+              qaCandidates = [...target.candidates];
+              entrySucceeded = target.candidates.length;
+              return;
+            }
             target.candidates = executedCandidates;
             if (executedCandidates[0]) {
               target.selectedCandidateId = executedCandidates[0].id;
@@ -1782,12 +2103,13 @@ export async function startBatchCampaignShoots(
               executedCandidates.length === 0 ? errors[0] || '该企划拍摄失败' : undefined;
             target.updatedAt = finishAt;
           }, deps.customStorePath);
+          totalSucceeded += entrySucceeded;
 
-          if (executedCandidates.length > 0 && settings.enableVisionQa) {
+          if (qaCandidates.length > 0 && settings.enableVisionQa) {
             const latestShoot = getPhotoShootById(entry.shootId, deps.customStorePath);
             void scheduleAsyncPhotoQa({
               shootId: entry.shootId,
-              candidates: executedCandidates,
+              candidates: qaCandidates,
               faceLockImageUrl: getPersonaFaceLockUrl(entry.prep.persona),
               styleReferenceImageUrl: entry.prep.styleReferenceImageUrl,
               productImageUrl: entry.prep.productImageUrl,
@@ -1803,20 +2125,48 @@ export async function startBatchCampaignShoots(
           }
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : '该企划拍摄失败';
+          let entrySucceeded = 0;
           mutateStore((s) => {
             const target = (s.photoShoots || []).find((x) => x.id === entry.shootId);
             if (!target) return;
-            target.generationStatus = 'error';
+            entrySucceeded = target.candidates.length;
+            if (entry.jobEntry.cancelled || target.generationStatus !== 'generating') return;
+            target.generationStatus = entrySucceeded > 0 ? 'ready' : 'error';
             target.generationError = errMsg;
             target.updatedAt = new Date().toISOString();
           }, deps.customStorePath);
+          totalSucceeded += entrySucceeded;
         }
       }
 
-      const failedCount = Math.max(0, totalPlannedShots - totalSucceeded);
-      hooks.onFinished?.({ succeededCount: totalSucceeded, failedCount });
+      const totalFailed = Math.max(0, totalPlannedShots - totalSucceeded);
+      const remainingFailed = Math.max(0, totalFailed - batchGroup.refundedTotal);
+      batchGroup.refundedTotal += remainingFailed;
+      hooks.onFinished?.({ succeededCount: totalSucceeded, failedCount: remainingFailed });
     } catch (err) {
-      hooks.onError?.(err);
+      mutateStore((s) => {
+        for (const entry of preparedList) {
+          const target = (s.photoShoots || []).find((x) => x.id === entry.shootId);
+          if (!target || target.generationStatus !== 'generating') continue;
+          target.generationStatus = target.candidates.length > 0 ? 'ready' : 'error';
+          target.generationError = err instanceof Error ? err.message : '批量拍摄异常中断';
+          target.updatedAt = new Date().toISOString();
+        }
+      }, deps.customStorePath);
+      if (batchGroup.refundedTotal > 0) {
+        const remainingFailed = Math.max(
+          0,
+          totalPlannedShots - totalSucceeded - batchGroup.refundedTotal
+        );
+        batchGroup.refundedTotal += remainingFailed;
+        hooks.onFinished?.({ succeededCount: totalSucceeded, failedCount: remainingFailed });
+      } else {
+        hooks.onError?.(err);
+      }
+    } finally {
+      for (const entry of preparedList) {
+        activePhotoShootJobs.delete(entry.shootId);
+      }
     }
   })();
 

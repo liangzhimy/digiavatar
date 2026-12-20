@@ -4,7 +4,7 @@ import path from 'node:path';
 import cors from 'cors';
 import express from 'express';
 import { loadEnvFile } from './env.js';
-import { MEDIA_DIR, PROJECT_ROOT, YOLIOKU_MEDIA_DIR } from './paths.js';
+import { LOOKBOOK_PUBLIC_DIR, MEDIA_DIR, PROJECT_ROOT, YOLIOKU_MEDIA_DIR } from './paths.js';
 import {
   createPersonaEntity,
   getEffectiveSettings,
@@ -21,6 +21,7 @@ import {
   resolveSkillIdAlias,
 } from './skills/characterStandard.js';
 import {
+  getPhotoLookbookCatalogForClient,
   getVisualStyleOverlayById,
   listPublicIpPlatformCards,
   listPublicPhotoRealismSkills,
@@ -37,6 +38,7 @@ import {
 } from './ip/ipStrategy.js';
 import {
   applyPhotoShootQaFix,
+  cancelPhotoShootGeneration,
   createAndGeneratePhotoShoot,
   deletePhotoCampaign,
   deletePhotoShoot,
@@ -47,6 +49,7 @@ import {
   listPhotoShoots,
   normalizePhotoBatchCount,
   previewPhotoIdeaShots,
+  recoverOrphanGeneratingPhotoShoots,
   refinePhotoShootCandidateRealism,
   retryPhotoShootCandidateQa,
   startBatchCampaignShoots,
@@ -54,6 +57,14 @@ import {
   updatePhotoShoot,
   type BatchCampaignShootRequestItem,
 } from './ip/photoShootService.js';
+import {
+  analyzeReferenceImageDna,
+  deletePhotoReference,
+  importReferenceImageFromUrl,
+  listPhotoReferences,
+  savePhotoReference,
+  searchWebLookbookPhotos,
+} from './ip/photoReferenceService.js';
 import {
   normalizePhotoRealismRefinerStrength,
   probeComfyPhotoRefinerStatus,
@@ -157,6 +168,7 @@ import type {
   PersonaProfile,
   PersonaVariant,
   PhotoReferenceFusionMode,
+  PhotoReferenceSourceType,
   PhotoShootDirectorStrategy,
   StageFramingPreset,
   VideoAspectRatio,
@@ -219,6 +231,7 @@ function requireAdmin(req: express.Request, res: express.Response, next: express
 // 静态本地媒体服务
 app.use('/media', express.static(MEDIA_DIR, { maxAge: '7d' }));
 app.use('/yolioku-media', express.static(YOLIOKU_MEDIA_DIR, { maxAge: '30d' }));
+app.use('/lookbook', express.static(LOOKBOOK_PUBLIC_DIR, { maxAge: '30d' }));
 
 /**
  * 面向前端用户的严格脱敏投影：
@@ -641,6 +654,107 @@ app.get('/api/photo-scenes', (_req, res) => {
   });
 });
 
+// ==================== 实拍灵感图墙 + 全网实拍搜索 + 个人参考图灵感夹 + 0 消耗 DNA 预览 ====================
+app.get('/api/photo-lookbook', (req, res) => {
+  const category = typeof req.query.category === 'string' ? req.query.category : undefined;
+  res.json({
+    items: getPhotoLookbookCatalogForClient({ category }),
+  });
+});
+
+app.get('/api/photo-lookbook/web-search', async (req, res) => {
+  const query = typeof req.query.q === 'string' ? req.query.q : '';
+  const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined;
+  try {
+    const result = await searchWebLookbookPhotos({
+      query,
+      limit: Number.isFinite(rawLimit) ? rawLimit : 12,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : '搜索全网实拍灵感图失败',
+    });
+  }
+});
+
+app.get('/api/photo-references', (_req, res) => {
+  res.json({
+    references: listPhotoReferences(),
+  });
+});
+
+app.post('/api/photo-references', async (req, res) => {
+  const body = req.body || {};
+  try {
+    const reference = await savePhotoReference({
+      title: typeof body.title === 'string' ? body.title : undefined,
+      imageUrl: String(body.imageUrl || '').trim(),
+      sourceType:
+        typeof body.sourceType === 'string'
+          ? (body.sourceType as PhotoReferenceSourceType)
+          : undefined,
+      sourceUrl: typeof body.sourceUrl === 'string' ? body.sourceUrl : undefined,
+      sourceCredit: typeof body.sourceCredit === 'string' ? body.sourceCredit : undefined,
+      category: typeof body.category === 'string' ? body.category : undefined,
+      tags: Array.isArray(body.tags) ? body.tags.map((t: unknown) => String(t)) : undefined,
+      dna: body.dna && typeof body.dna === 'object' ? body.dna : undefined,
+    });
+    res.status(201).json({ reference });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : '收藏参考图失败',
+    });
+  }
+});
+
+app.post('/api/photo-references/import-url', async (req, res) => {
+  const body = req.body || {};
+  try {
+    const out = await importReferenceImageFromUrl({
+      url: String(body.url || '').trim(),
+      title: typeof body.title === 'string' ? body.title : undefined,
+      saveToCollection: body.saveToCollection === true,
+      sourceType:
+        typeof body.sourceType === 'string'
+          ? (body.sourceType as PhotoReferenceSourceType)
+          : 'url',
+      sourceCredit: typeof body.sourceCredit === 'string' ? body.sourceCredit : undefined,
+      category: typeof body.category === 'string' ? body.category : undefined,
+      tags: Array.isArray(body.tags) ? body.tags.map((t: unknown) => String(t)) : undefined,
+    });
+    res.status(201).json(out);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : '从链接导入参考图失败',
+    });
+  }
+});
+
+app.post('/api/photo-references/analyze-dna', async (req, res) => {
+  const body = req.body || {};
+  try {
+    const out = await analyzeReferenceImageDna({
+      imageUrl: String(body.imageUrl || '').trim(),
+      settings: getEffectiveSettings(),
+    });
+    res.json(out);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : '解析参考图摄影基因失败',
+    });
+  }
+});
+
+app.delete('/api/photo-references/:id', (req, res) => {
+  const ok = deletePhotoReference(req.params.id);
+  if (!ok) {
+    res.status(404).json({ error: '参考图收藏记录不存在' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
 // ==================== 去 AI 感摄影 Skill 目录（热插拔 .md · 仅返回脱敏元数据） ====================
 app.get('/api/realism-skills', (_req, res) => {
   res.json({
@@ -801,6 +915,11 @@ app.post('/api/photo-shoots/batch-campaigns', async (req, res) => {
         onError: () => {
           billingService.refundCredit(user.id, plannedTotal, '批量运营写真任务异常自动退回');
         },
+        onRefund: (count, reason) => {
+          if (count > 0) {
+            billingService.refundCredit(user.id, count, reason);
+          }
+        },
       }
     );
     if (totalPlannedShots < plannedTotal) {
@@ -907,6 +1026,11 @@ app.post('/api/photo-shoots', async (req, res) => {
         },
         onError: () => {
           billingService.refundCredit(user.id, batchCount, '场景写真后台拍摄失败自动退回');
+        },
+        onRefund: (count, reason) => {
+          if (count > 0) {
+            billingService.refundCredit(user.id, count, reason);
+          }
         },
       });
       void completionPromise;
@@ -1051,6 +1175,27 @@ app.post('/api/photo-shoots/:id/candidates/:candId/refine-realism', async (req, 
       error: err instanceof Error ? err.message : 'Colab FLUX 实拍精修失败',
     });
   }
+});
+
+app.post('/api/photo-shoots/:id/cancel', (req, res) => {
+  const user = getRequestUser(req);
+  const result = cancelPhotoShootGeneration(req.params.id, {
+    onRefund: (count, reason) => {
+      if (count > 0) {
+        billingService.refundCredit(user.id, count, reason);
+      }
+    },
+  });
+  if (!result) {
+    res.status(404).json({ error: '场景写真记录不存在' });
+    return;
+  }
+  res.json({
+    shoot: sanitizePhotoShootForClient(result.shoot),
+    cancelled: result.cancelled,
+    refundedCredits: result.refundedCredits,
+    user: sanitizeUserForClient(billingService.getOrDefaultUser(user.id)),
+  });
 });
 
 app.patch('/api/photo-shoots/:id', (req, res) => {
@@ -2971,6 +3116,7 @@ if (fs.existsSync(distDir)) {
       req.method !== 'GET' ||
       req.path.startsWith('/api/') ||
       req.path.startsWith('/media/') ||
+      req.path.startsWith('/lookbook/') ||
       req.path.startsWith('/gnm-lab-media/') ||
       req.path.startsWith('/yolioku-media/')
     ) {
@@ -2992,6 +3138,16 @@ if (process.env.AVATOR_DISABLE_LISTEN !== '1') {
     }
   } catch (err) {
     console.warn('[Musea] Failed to recover orphan avatar stage jobs on startup:', err);
+  }
+  try {
+    const shootRecovery = recoverOrphanGeneratingPhotoShoots();
+    if (shootRecovery.recoveredCount > 0) {
+      console.log(
+        `[Musea] Recovered orphan photo shoots: total=${shootRecovery.recoveredCount}, ready=${shootRecovery.recoveredReadyCount}, error=${shootRecovery.recoveredErrorCount}`
+      );
+    }
+  } catch (err) {
+    console.warn('[Musea] Failed to recover orphan photo shoots on startup:', err);
   }
   try {
     const opRecovery = recoverOperationsAfterRestart(getOperationDb());
