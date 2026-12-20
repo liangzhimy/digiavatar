@@ -16,6 +16,8 @@ import {
   type GnmLabDeps,
 } from './gnmLabService.js';
 import {
+  appendGnmStickerItems,
+  deleteGnmStickerItem,
   deleteGnmStickerPack,
   generateGnmStickerItemGif,
   generateGnmStickerPackGif,
@@ -32,6 +34,7 @@ import {
   toggleGnmStickerItemFavorite,
   updateGnmStickerItem,
   updateGnmStickerPoster,
+  type StickerCameraAngleId,
 } from './gnmProductsService.js';
 
 export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void {
@@ -334,7 +337,7 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
       const plan = await planCustomStickerScript(
         {
           idea,
-          count: req.body?.count === 8 ? 8 : 4,
+          count: req.body?.count === 12 ? 12 : req.body?.count === 8 ? 8 : 4,
           personaId: typeof req.body?.personaId === 'string' ? req.body.personaId : undefined,
         },
         deps
@@ -355,6 +358,10 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
           subjectName: typeof req.body?.subjectName === 'string' ? req.body.subjectName : undefined,
           scriptId: req.body?.scriptId || 'office',
           styleId: req.body?.styleId || 'realistic',
+          angleMode:
+            req.body?.angleMode === 'classic-headshot' || req.body?.angleMode === 'cinematic-mix'
+              ? req.body.angleMode
+              : undefined,
           count: req.body?.count,
           customCaptions: Array.isArray(req.body?.customCaptions)
             ? req.body.customCaptions
@@ -387,6 +394,10 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
           subjectName: typeof req.body?.subjectName === 'string' ? req.body.subjectName : undefined,
           scriptId: req.body?.scriptId || 'office',
           styleId: req.body?.styleId || 'realistic',
+          angleMode:
+            req.body?.angleMode === 'classic-headshot' || req.body?.angleMode === 'cinematic-mix'
+              ? req.body.angleMode
+              : undefined,
           count: req.body?.count,
           customCaptions: Array.isArray(req.body?.customCaptions)
             ? req.body.customCaptions
@@ -465,6 +476,23 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
     }
   });
 
+  app.post('/api/labs/gnm/products/stickers/:packId/append', async (req, res) => {
+    try {
+      const packId = String(req.params.packId || '').trim();
+      const slots = Array.isArray(req.body?.slots) ? req.body.slots : [];
+      const result = await appendGnmStickerItems({ packId, slots }, deps);
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '追加新表情到套包失败';
+      const status = msg.includes('未找到')
+        ? 404
+        : msg.includes('最多支持') || msg.includes('需选择')
+          ? 400
+          : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
   app.post('/api/labs/gnm/products/stickers/:packId/items/:itemId/regenerate', async (req, res) => {
     try {
       const packId = String(req.params.packId || '').trim();
@@ -473,6 +501,7 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
         {
           packId,
           itemId,
+          presetId: typeof req.body?.presetId === 'string' ? req.body.presetId : undefined,
           caption: typeof req.body?.caption === 'string' ? req.body.caption : undefined,
           expressionPreset:
             typeof req.body?.expressionPreset === 'string' ? req.body.expressionPreset : undefined,
@@ -481,6 +510,15 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
           yawDeg: typeof req.body?.yawDeg === 'number' ? req.body.yawDeg : undefined,
           pitchDeg: typeof req.body?.pitchDeg === 'number' ? req.body.pitchDeg : undefined,
           rollDeg: typeof req.body?.rollDeg === 'number' ? req.body.rollDeg : undefined,
+          eyeYawDeg: typeof req.body?.eyeYawDeg === 'number' ? req.body.eyeYawDeg : undefined,
+          eyePitchDeg:
+            typeof req.body?.eyePitchDeg === 'number' ? req.body.eyePitchDeg : undefined,
+          cameraAngle:
+            typeof req.body?.cameraAngle === 'string'
+              ? (req.body.cameraAngle as StickerCameraAngleId)
+              : undefined,
+          gestureProp:
+            typeof req.body?.gestureProp === 'string' ? req.body.gestureProp : undefined,
           styleConfig:
             req.body?.styleConfig && typeof req.body.styleConfig === 'object'
               ? req.body.styleConfig
@@ -492,6 +530,23 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
     } catch (err) {
       const msg = err instanceof Error ? err.message : '单枚表情重拍失败';
       const status = msg.includes('未找到') ? 404 : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.delete('/api/labs/gnm/products/stickers/:packId/items/:itemId', async (req, res) => {
+    try {
+      const packId = String(req.params.packId || '').trim();
+      const itemId = String(req.params.itemId || '').trim();
+      const result = await deleteGnmStickerItem({ packId, itemId }, deps);
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '删除单枚表情包失败';
+      const status = msg.includes('未找到')
+        ? 404
+        : msg.includes('至少需要保留')
+          ? 400
+          : 500;
       res.status(status).json({ error: msg });
     }
   });

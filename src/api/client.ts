@@ -17,7 +17,10 @@ import type {
   GnmStudioPackType,
   GnmVideoTransferRecord,
   GnmWorkerHealth,
+  StickerAngleMode,
+  StickerCameraAngleId,
   StickerCustomSlotDraft,
+  StickerDecalId,
   StickerGifMotion,
   StickerPosterTheme,
   StickerScriptPlanResponse,
@@ -1616,7 +1619,8 @@ export const api = {
     subjectName?: string;
     scriptId: GnmStickerScriptId;
     styleId: GnmStickerStyleId;
-    count?: 4 | 8;
+    count?: 4 | 8 | 12 | number;
+    angleMode?: StickerAngleMode;
     customCaptions?: string[];
     customTitle?: string;
     customSlots?: StickerCustomSlotDraft[];
@@ -1634,7 +1638,8 @@ export const api = {
     subjectName?: string;
     scriptId: GnmStickerScriptId;
     styleId: GnmStickerStyleId;
-    count?: 4 | 8;
+    count?: 4 | 8 | 12 | number;
+    angleMode?: StickerAngleMode;
     customCaptions?: string[];
     customTitle?: string;
     customSlots?: StickerCustomSlotDraft[];
@@ -1648,7 +1653,7 @@ export const api = {
 
   planGnmStickerScript: (payload: {
     idea: string;
-    count?: 4 | 8;
+    count?: 4 | 8 | 12 | number;
     personaId?: string;
   }) =>
     requestJson<{ plan: StickerScriptPlanResponse }>(
@@ -1722,6 +1727,7 @@ export const api = {
     packId: string,
     itemId: string,
     payload: {
+      presetId?: string;
       caption?: string;
       expressionPreset?: string;
       moodLabel?: string;
@@ -1729,6 +1735,10 @@ export const api = {
       yawDeg?: number;
       pitchDeg?: number;
       rollDeg?: number;
+      eyeYawDeg?: number;
+      eyePitchDeg?: number;
+      cameraAngle?: StickerCameraAngleId;
+      gestureProp?: string;
       styleConfig?: Partial<StickerStyleConfig>;
     }
   ) =>
@@ -1737,6 +1747,43 @@ export const api = {
       {
         method: 'POST',
         body: JSON.stringify(payload),
+      }
+    ),
+
+  appendGnmStickerItems: (
+    packId: string,
+    payload: {
+      slots: Array<{
+        presetId?: string;
+        caption?: string;
+        moodLabel?: string;
+        exprDesc?: string;
+        expressionPreset?: string;
+        expressionIntensity?: number;
+        yawDeg?: number;
+        pitchDeg?: number;
+        rollDeg?: number;
+        eyeYawDeg?: number;
+        eyePitchDeg?: number;
+        cameraAngle?: StickerCameraAngleId;
+        gestureProp?: string;
+        decal?: StickerDecalId;
+      }>;
+    }
+  ) =>
+    requestJson<{ pack: GnmStickerPackRecord; addedItems: GnmStickerItem[] }>(
+      `/api/labs/gnm/products/stickers/${encodeURIComponent(packId)}/append`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  deleteGnmStickerItem: (packId: string, itemId: string) =>
+    requestJson<{ pack: GnmStickerPackRecord; deletedItemId: string }>(
+      `/api/labs/gnm/products/stickers/${encodeURIComponent(packId)}/items/${encodeURIComponent(itemId)}`,
+      {
+        method: 'DELETE',
       }
     ),
 

@@ -19,11 +19,15 @@ import {
   type GnmLabDeps,
 } from '../gnmLab/gnmLabService.js';
 import {
+  appendGnmStickerItems,
+  deleteGnmStickerItem,
   deleteGnmStickerPack,
   generateGnmStickerItemGif,
   generateGnmStickerPackGif,
   getGnmProductsOverview,
   getGnmStickerPackJob,
+  listPublicCameraAngles,
+  listPublicExpressionPresets,
   planCustomStickerScript,
   regenerateGnmStickerItem,
   renderAnimatedStickerGif,
@@ -36,10 +40,12 @@ import {
   saveStickerPackToPhotoShoot,
   startGnmStickerPackJob,
   STICKER_GIF_MOTIONS,
+  STICKER_SCRIPTS,
   suggestDecalForMood,
   toggleGnmStickerItemFavorite,
   updateGnmStickerItem,
   updateGnmStickerPoster,
+  type BuiltinGnmStickerScriptId,
   type StickerCaptionStyle,
   type StickerCutoutShape,
   type StickerDecalId,
@@ -1514,6 +1520,301 @@ test('GNM 表情包工厂 Iter3 门禁：单枚收藏持久化 + 一键存入IP�
     assert.equal(upgraded.pack.items[1]?.styleConfig?.decal, 'sweat');
     assert.equal(upgraded.pack.items[2]?.styleConfig?.decal, 'question');
     assert.equal(upgraded.pack.items[3]?.styleConfig?.decal, 'fire');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('GNM 表情包工厂 Iter4 门禁：8大戏精视角 + 32款表情图鉴 + 眼球视线 + 12枚套包 + 追加新表情 + 单枚删除', async () => {
+  // 1. 校验 8 大戏精视角 & 32 款表情图鉴完整性和合法性
+  const publicAngles = listPublicCameraAngles();
+  assert.equal(publicAngles.length, 8, '必须提供 8 大戏精镜头视角');
+  assert.equal(
+    'cameraNote' in (publicAngles[0] as unknown as Record<string, unknown>),
+    false,
+    '公开视角列表不应泄露内部英文生图提示词'
+  );
+
+  const publicPresets = listPublicExpressionPresets();
+  assert.ok(publicPresets.length >= 32, `应包含至少 32 款表情预设，实际=${publicPresets.length}`);
+  const allowedExprSet = new Set<string>(GNM_ALLOWED_EXPRESSIONS);
+  const usedExprs = new Set<string>();
+  const usedAngles = new Set<string>();
+  for (const preset of publicPresets) {
+    assert.equal(
+      allowedExprSet.has(preset.expressionPreset),
+      true,
+      `预设 ${preset.id} 使用了非法 GNM 表情枚举: ${preset.expressionPreset}`
+    );
+    usedExprs.add(preset.expressionPreset);
+    usedAngles.add(preset.cameraAngle);
+    assert.ok(preset.cameraAngleLabel.length > 0);
+    assert.ok(preset.gestureProp.length > 0);
+  }
+  assert.equal(usedExprs.size, 21, '32 款表情图鉴应完整覆盖 GNM 全部 21 种真实 3D 表情枚举');
+  assert.equal(usedAngles.size, 8, '32 款表情图鉴应完整覆盖 8 大戏精视角');
+
+  // 2. 校验 7 大内置剧本均已扩展至 12 枚，且前 4 枚即包含 4 种不同戏精视角
+  const builtinIds = Object.keys(STICKER_SCRIPTS) as BuiltinGnmStickerScriptId[];
+  assert.equal(builtinIds.length, 7);
+  for (const scriptId of builtinIds) {
+    const script = STICKER_SCRIPTS[scriptId];
+    assert.equal(script.slots.length, 12, `内置剧本 ${scriptId} 必须包含 12 枚槽位`);
+    const first4Angles = new Set(script.slots.slice(0, 4).map((s) => s.cameraAngle));
+    assert.equal(first4Angles.size, 4, `内置剧本 ${scriptId} 前 4 枚必须展示 4 种不同镜头视角`);
+    const allAngles = new Set(script.slots.map((s) => s.cameraAngle));
+    assert.ok(allAngles.size >= 6, `内置剧本 ${scriptId} 12 枚应涵盖至少 6 种视角`);
+  }
+
+  // 3. 校验 12 枚与 16 枚炫耀海报（含小红书 3:4 竖版封面）稳定高清渲染
+  const syntheticPortraitSvg = Buffer.from(
+    `<svg width="256" height="256" xmlns="http://www.w3.org/2000/svg">
+      <rect width="256" height="256" fill="#FFFFFF"/>
+      <ellipse cx="128" cy="116" rx="56" ry="66" fill="#F2C6A0"/>
+      <ellipse cx="128" cy="204" rx="72" ry="36" fill="#3B6EA5"/>
+    </svg>`
+  );
+  const portraitBuf = await sharp(syntheticPortraitSvg).png().toBuffer();
+  const sampleSticker = await renderStickerCardPng(portraitBuf, '吃瓜第一线', {
+    cutoutShape: 'die-cut',
+    captionStyle: 'meme-pop',
+    decal: 'question',
+  });
+
+  const sample12 = Array.from({ length: 12 }, () => sampleSticker);
+  const sample16 = Array.from({ length: 16 }, () => sampleSticker);
+  for (const theme of ['cream-journal', 'wechat-pop', 'dark-neon', 'xhs-cover'] as StickerPosterTheme[]) {
+    const p12 = await renderStickerPosterPng(sample12, '12枚戏精大合集', '全套 12 枚测试', theme);
+    const m12 = await sharp(p12).metadata();
+    assert.ok((m12.width || 0) >= 900 && (m12.height || 0) >= 800, `12枚 ${theme} 海报尺寸应合理`);
+    const p16 = await renderStickerPosterPng(sample16, '16枚满配大合集', '全套 16 枚测试', theme);
+    const m16 = await sharp(p16).metadata();
+    assert.ok((m16.width || 0) >= 900 && (m16.height || 0) >= 1000, `16枚 ${theme} 海报尺寸应合理`);
+    if (theme === 'xhs-cover') {
+      assert.equal(m12.width, 1080);
+      assert.equal(m12.height, 1440);
+      assert.equal(m16.width, 1080);
+      assert.equal(m16.height, 1440);
+    }
+  }
+
+  // 4. 端到端链路：眼球视线透传 + Overlay 视角与手势槽位 + 12枚套包 + 追加2枚变6枚 + 单枚重拍换预设 + 单枚删除与最后1枚拦截
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-gnm-stk-iter4-'));
+  const labDir = path.join(tmpDir, 'gnm-lab');
+  const tunnelFile = path.join(tmpDir, 'current_gnm_tunnel_url.txt');
+  saveGnmWorkerBaseUrl('http://mock-gnm.local:8190', tunnelFile);
+
+  const mockStore = makeMockStore();
+  const renderPriorPayloads: Array<Record<string, unknown>> = [];
+  const capturedPrompts: string[] = [];
+  let genSeq = 0;
+
+  const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+    if (url.endsWith('/gnm/fit-identity')) {
+      return new Response(
+        JSON.stringify({
+          quality: 'fast',
+          identity: Array.from({ length: 253 }, () => 0.06),
+          expression: Array.from({ length: 383 }, () => 0),
+          rotations: [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]],
+          translation: [0, 0, 0.65],
+          poseDeg: { yaw: 0, pitch: 0, roll: 0 },
+          vertexCount: 17821,
+          overlayPngBase64: TINY_PNG_B64,
+          landmarksPngBase64: TINY_PNG_B64,
+          canonicalClayPngBase64: TINY_PNG_B64,
+          canonicalDepthPngBase64: TINY_PNG_B64,
+          objText: 'v 0 0 0\nf 1 1 1\n',
+          openxr: { top: [], weights68: Array(68).fill(0) },
+          timingSec: 1.0,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.endsWith('/gnm/render-prior')) {
+      renderPriorPayloads.push(body);
+      return new Response(
+        JSON.stringify({
+          clayPngBase64: TINY_PNG_B64,
+          depthPngBase64: TINY_PNG_B64,
+          normalPngBase64: TINY_PNG_B64,
+          effectiveIdentity: Array.from({ length: 253 }, () => 0.06),
+          openxr: { top: [], weights68: Array(68).fill(0) },
+          timingSec: 0.2,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected mock URL: ${url}`);
+  }) as typeof fetch;
+
+  const deps: GnmLabDeps = {
+    labDir,
+    tunnelFile,
+    fetchFn: mockFetch,
+    loadStoreFn: () => mockStore,
+    mutateStoreFn: (mutator) => mutator(mockStore),
+    getSettingsFn: () => ({} as ProviderSettings),
+    loadImageBufferFn: async () => portraitBuf,
+    generateImageFn: async (params) => {
+      genSeq += 1;
+      capturedPrompts.push(params.prompt);
+      return {
+        imageUrl: `/media/iter4-${genSeq}.png`,
+        modelLabel: 'mock-iter4',
+        aspectRatio: params.aspectRatio,
+      };
+    },
+  };
+
+  try {
+    // 4a. 生成 4 枚打工人套包，验证眼球视线与 4 种不同机位/手势通过 Overlay 注入
+    const pack4 = await runGnmStickerPack(
+      {
+        personaId: 'p-xt',
+        scriptId: 'office',
+        styleId: 'realistic',
+        angleMode: 'cinematic-mix',
+        count: 4,
+      },
+      deps
+    );
+    assert.equal(pack4.items.length, 4);
+    assert.equal(pack4.angleMode, 'cinematic-mix');
+    // 第 2 枚（俯拍仰望）应传 eyePitchDeg: -16；第 3 枚（暗中观察）应传 eyeYawDeg: -22
+    assert.equal(renderPriorPayloads[1]?.eyePitchDeg, -16, '俯拍仰望应向 GNM 透传 eyePitchDeg');
+    assert.equal(renderPriorPayloads[2]?.eyeYawDeg, -22, '探头偷看应向 GNM 透传 eyeYawDeg');
+    // 提示词应已注入 CAMERA_ANGLE_NOTE 和 GESTURE_PROP_NOTE（且不残留未替换占位符）
+    assert.equal(capturedPrompts[1]?.includes('{{CAMERA_ANGLE_NOTE}}'), false);
+    assert.equal(capturedPrompts[1]?.includes('{{GESTURE_PROP_NOTE}}'), false);
+    assert.match(capturedPrompts[1] || '', /High-angle camera looking down/i);
+    assert.match(capturedPrompts[1] || '', /hands clasped politely/i);
+    assert.match(capturedPrompts[2] || '', /peeking-in composition/i);
+    assert.equal(pack4.items[1]?.cameraAngle, 'top-down-puppy');
+    assert.equal(pack4.items[2]?.cameraAngle, 'peek-corner');
+    assert.equal(pack4.items[2]?.eyeYawDeg, -22);
+
+    // 4b. 追加 2 枚来自 32 款图鉴的新表情 -> 4 枚变为 6 枚，海报同步刷新
+    const oldPosterUrl = pack4.posterUrl;
+    const appended = await appendGnmStickerItems(
+      {
+        packId: pack4.id,
+        slots: [
+          { presetId: 'gossip-watermelon' },
+          { presetId: 'angry-eye-roll', caption: '别太离谱了' },
+        ],
+      },
+      deps
+    );
+    assert.equal(appended.addedItems.length, 2);
+    assert.equal(appended.pack.items.length, 6, '追加 2 枚后应变为 6 枚套包');
+    assert.equal(appended.addedItems[0]?.caption, '吃瓜第一线');
+    assert.equal(appended.addedItems[0]?.cameraAngle, 'prop-vibe');
+    assert.equal(appended.addedItems[1]?.caption, '别太离谱了');
+    assert.equal(appended.addedItems[1]?.cameraAngle, 'low-angle-boss');
+    assert.equal(appended.addedItems[1]?.eyePitchDeg, -20);
+    assert.notEqual(appended.pack.posterUrl, oldPosterUrl, '追加后海报 URL 应刷新');
+    assert.equal(
+      fs.existsSync(path.join(labDir, appended.pack.posterUrl.replace('/gnm-lab-media/', ''))),
+      true
+    );
+
+    // 校验追加数量非法（0枚或5枚）拦截
+    await assert.rejects(
+      () => appendGnmStickerItems({ packId: pack4.id, slots: [] }, deps),
+      /单次追加需选择 1~4 枚表情/
+    );
+    await assert.rejects(
+      () =>
+        appendGnmStickerItems(
+          {
+            packId: pack4.id,
+            slots: Array.from({ length: 5 }, () => ({ presetId: 'happy-finger-heart' })),
+          },
+          deps
+        ),
+      /单次追加需选择 1~4 枚表情/
+    );
+
+    // 4c. 单枚重拍切换为 32 款图鉴预设（含 cameraAngle / eyeYawDeg / gestureProp 更新）
+    const regenTargetId = appended.pack.items[0]!.id;
+    const regened = await regenerateGnmStickerItem(
+      {
+        packId: pack4.id,
+        itemId: regenTargetId,
+        presetId: 'angry-boss-glare',
+      },
+      deps
+    );
+    assert.equal(regened.item.caption, '微笑警告');
+    assert.equal(regened.item.cameraAngle, 'low-angle-boss');
+    assert.equal(regened.item.eyeYawDeg, -18);
+    assert.equal(regened.item.eyePitchDeg, 14);
+
+    // 4d. 删除 1 枚表情 -> 6 枚变为 5 枚，海报同步刷新
+    const posterBeforeDel = regened.pack.posterUrl;
+    const deletedRes = await deleteGnmStickerItem(
+      { packId: pack4.id, itemId: appended.addedItems[0]!.id },
+      deps
+    );
+    assert.equal(deletedRes.deletedItemId, appended.addedItems[0]!.id);
+    assert.equal(deletedRes.pack.items.length, 5, '删除 1 枚后应剩余 5 枚');
+    assert.notEqual(deletedRes.pack.posterUrl, posterBeforeDel, '删除后海报 URL 应刷新');
+
+    // 4e. 连续删除至只剩 1 枚时，继续删除应被拦截
+    for (let i = 0; i < 4; i += 1) {
+      const current = getGnmProductsOverview(deps).stickerPacks.find((p) => p.id === pack4.id)!;
+      await deleteGnmStickerItem({ packId: pack4.id, itemId: current.items[0]!.id }, deps);
+    }
+    const onlyOnePack = getGnmProductsOverview(deps).stickerPacks.find((p) => p.id === pack4.id)!;
+    assert.equal(onlyOnePack.items.length, 1);
+    await assert.rejects(
+      () => deleteGnmStickerItem({ packId: pack4.id, itemId: onlyOnePack.items[0]!.id }, deps),
+      /套包至少需要保留 1 枚表情包/
+    );
+
+    // 4f. 校验 12 枚满配内置套包生成 + overview 暴露 8 视角与 32 表情目录
+    const pack12 = await runGnmStickerPack(
+      {
+        personaId: 'p-xt',
+        scriptId: 'gossip',
+        styleId: 'film-anime',
+        count: 12,
+      },
+      deps
+    );
+    assert.equal(pack12.items.length, 12);
+    assert.equal(
+      fs.existsSync(path.join(labDir, pack12.posterUrl.replace('/gnm-lab-media/', ''))),
+      true
+    );
+
+    // 4g. 校验自由混搭 mix-pick 模式（从 32 款图鉴直接传 presetId）
+    const mixPack = await runGnmStickerPack(
+      {
+        personaId: 'p-xt',
+        scriptId: 'mix-pick',
+        styleId: 'chibi-3d',
+        count: 4,
+        customSlots: [
+          { presetId: 'happy-finger-heart' },
+          { presetId: 'gossip-watermelon' },
+          { presetId: 'slacking-facepalm' },
+          { presetId: 'angry-boss-glare' },
+        ],
+      },
+      deps
+    );
+    assert.equal(mixPack.scriptId, 'mix-pick');
+    assert.equal(mixPack.items.length, 4);
+    assert.equal(mixPack.items[1]?.caption, '吃瓜第一线');
+    assert.equal(mixPack.items[2]?.cameraAngle, 'hand-gesture');
+
+    const overview = getGnmProductsOverview(deps);
+    assert.equal(overview.catalogs.stickerCameraAngles.length, 8);
+    assert.equal(overview.catalogs.stickerExpressions.length, 32);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

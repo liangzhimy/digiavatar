@@ -9,7 +9,10 @@ import type {
   GnmStickerScriptId,
   GnmStickerStyleId,
   GnmWorkerHealth,
+  StickerAngleMode,
+  StickerCameraAngleId,
   StickerCaptionStyle,
+  StickerCustomSlotDraft,
   StickerCutoutShape,
   StickerGifMotion,
   StickerPosterTheme,
@@ -23,6 +26,12 @@ import {
 } from '../utils/stickerZipBuilder.js';
 import type { IpWorkspaceMode } from './IpHomeView.js';
 import { PersonaSwitcher } from './PersonaSwitcher.js';
+import {
+  StickerExpressionPickerModal,
+  type StickerPickerSelectionItem,
+  getCameraAngleBadge,
+  resolveCameraAngles,
+} from './StickerExpressionPickerModal.js';
 import {
   CAPTION_STYLE_OPTIONS,
   CUTOUT_SHAPE_OPTIONS,
@@ -212,7 +221,7 @@ function fileToDataUrl(file: File): Promise<string> {
 function getScriptDefaultCaptions(
   scriptId: GnmStickerScriptId,
   scripts: Array<{ id: GnmStickerScriptId; captions: string[] }>,
-  count: 4 | 8
+  count: 4 | 8 | 12
 ): string[] {
   const fromCatalog = scripts.find((s) => s.id === scriptId)?.captions || [];
   const fromFallback = BUILTIN_THEMES.find((s) => s.id === scriptId)?.captions || [];
@@ -260,10 +269,16 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   // 左侧主控区状态
   const [scriptId, setScriptId] = useState<GnmStickerScriptId>('office');
   const [styleId, setStyleId] = useState<GnmStickerStyleId>('realistic');
+  const [angleMode, setAngleMode] = useState<StickerAngleMode>('cinematic-mix');
   const [cutoutShape, setCutoutShape] = useState<StickerCutoutShape>('die-cut');
   const [captionStyle, setCaptionStyle] = useState<StickerCaptionStyle>('meme-pop');
   const [posterTheme, setPosterTheme] = useState<StickerPosterTheme>('cream-journal');
-  const [count, setCount] = useState<4 | 8>(4);
+  const [count, setCount] = useState<4 | 8 | 12>(4);
+
+  // 32+ 自选表情拼盘 & 追加表情弹窗状态
+  const [mixPickSlots, setMixPickSlots] = useState<StickerPickerSelectionItem[]>([]);
+  const [pickerModalMode, setPickerModalMode] = useState<'append' | 'mix-pick' | null>(null);
+  const [appendingItems, setAppendingItems] = useState(false);
 
   // AI 一句话定制剧本状态
   const [customIdea, setCustomIdea] = useState('');
@@ -309,12 +324,15 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   const [posterVersion, setPosterVersion] = useState<string>('');
   const [pendingDeletePackId, setPendingDeletePackId] = useState<string | null>(null);
   const [deletingPackId, setDeletingPackId] = useState<string | null>(null);
+  const [pendingDeleteItemId, setPendingDeleteItemId] = useState<string | null>(null);
+  const [deletingItemId, setDeletingItemId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const pollTimerRef = useRef<number | null>(null);
   const pollInFlightRef = useRef(false);
   const copiedTimerRef = useRef<number | null>(null);
   const deleteConfirmTimerRef = useRef<number | null>(null);
+  const itemDeleteConfirmTimerRef = useRef<number | null>(null);
 
   const clearPollTimer = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -329,6 +347,9 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
       clearPollTimer();
       if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
       if (deleteConfirmTimerRef.current !== null) window.clearTimeout(deleteConfirmTimerRef.current);
+      if (itemDeleteConfirmTimerRef.current !== null) {
+        window.clearTimeout(itemDeleteConfirmTimerRef.current);
+      }
     };
   }, [clearPollTimer]);
 
@@ -369,7 +390,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
 
   // 当主题或张数变化时，同步默认预填文案
   useEffect(() => {
-    if (scriptId === 'custom') return;
+    if (scriptId === 'custom' || scriptId === 'mix-pick') return;
     setDraftCaptions(getScriptDefaultCaptions(scriptId, mergedBuiltinThemes, count));
     setCaptionsDirty(false);
   }, [scriptId, count, mergedBuiltinThemes]);
@@ -574,6 +595,12 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
       }
     }
 
+    if (scriptId === 'mix-pick' && mixPickSlots.length === 0) {
+      setPickerModalMode('mix-pick');
+      setErrorMsg('请先在「32+ 自选表情拼盘」挑选 4 / 8 / 12 枚表情');
+      return;
+    }
+
     setStartingJob(true);
     setErrorMsg(null);
     setEditingItemId(null);
@@ -587,19 +614,48 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
       textSize: DEFAULT_STICKER_STYLE_CONFIG.textSize,
     };
 
-    const customSlotsPayload =
-      scriptId === 'custom' && resolvedPlan
-        ? resolvedPlan.slots.slice(0, count).map((slot, idx) => ({
-            ...slot,
-            caption: slot.caption.trim() || `表情 ${idx + 1}`,
-          }))
-        : undefined;
+    const effectiveCount: 4 | 8 | 12 =
+      scriptId === 'mix-pick' &&
+      (mixPickSlots.length === 4 || mixPickSlots.length === 8 || mixPickSlots.length === 12)
+        ? (mixPickSlots.length as 4 | 8 | 12)
+        : count;
+
+    let customSlotsPayload: StickerCustomSlotDraft[] | undefined;
+    if (scriptId === 'mix-pick') {
+      customSlotsPayload = mixPickSlots.slice(0, effectiveCount).map((slot, idx) => ({
+        caption: slot.caption.trim() || `表情 ${idx + 1}`,
+        moodLabel: slot.moodLabel,
+        exprDesc: slot.exprDesc,
+        expressionPreset: slot.expressionPreset,
+        expressionIntensity: slot.expressionIntensity,
+        yawDeg: slot.yawDeg,
+        pitchDeg: slot.pitchDeg,
+        rollDeg: slot.rollDeg,
+        eyeYawDeg: slot.eyeYawDeg,
+        eyePitchDeg: slot.eyePitchDeg,
+        cameraAngle: slot.cameraAngle,
+        gestureProp: slot.gestureProp,
+        decal: slot.decal,
+      }));
+    } else if (scriptId === 'custom' && resolvedPlan) {
+      customSlotsPayload = resolvedPlan.slots.slice(0, effectiveCount).map((slot, idx) => ({
+        ...slot,
+        caption: slot.caption.trim() || `表情 ${idx + 1}`,
+      }));
+    }
 
     const customCaptions =
-      scriptId === 'custom'
+      scriptId === 'custom' || scriptId === 'mix-pick'
         ? undefined
         : captionsDirty
-          ? draftCaptions.slice(0, count).map((c, idx) => c.trim() || `表情 ${idx + 1}`)
+          ? draftCaptions.slice(0, effectiveCount).map((c, idx) => c.trim() || `表情 ${idx + 1}`)
+          : undefined;
+
+    const resolvedCustomTitle =
+      scriptId === 'custom'
+        ? resolvedPlan?.title
+        : scriptId === 'mix-pick'
+          ? '自选戏精表情拼盘'
           : undefined;
 
     try {
@@ -610,9 +666,10 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
               subjectName: selfieName.trim() || '我的自拍',
               scriptId,
               styleId,
-              count,
+              count: effectiveCount,
+              angleMode,
               customCaptions,
-              customTitle: scriptId === 'custom' ? resolvedPlan?.title : undefined,
+              customTitle: resolvedCustomTitle,
               customSlots: customSlotsPayload,
               styleConfig: stylePayload,
               posterTheme,
@@ -621,9 +678,10 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
               personaId: persona!.id,
               scriptId,
               styleId,
-              count,
+              count: effectiveCount,
+              angleMode,
               customCaptions,
-              customTitle: scriptId === 'custom' ? resolvedPlan?.title : undefined,
+              customTitle: resolvedCustomTitle,
               customSlots: customSlotsPayload,
               styleConfig: stylePayload,
               posterTheme,
@@ -805,6 +863,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   };
 
   const handleRegenerateStudioItem = async (payload: {
+    presetId?: string;
     caption: string;
     expressionPreset: string;
     moodLabel: string;
@@ -812,6 +871,10 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
     yawDeg: number;
     pitchDeg: number;
     rollDeg: number;
+    eyeYawDeg?: number;
+    eyePitchDeg?: number;
+    cameraAngle?: StickerCameraAngleId;
+    gestureProp?: string;
     styleConfig: StickerStyleConfig;
   }) => {
     if (!activePack || !editingItemId) return;
@@ -826,6 +889,91 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
     } finally {
       setRegeneratingItem(false);
     }
+  };
+
+  const handlePickerConfirm = async (
+    items: StickerPickerSelectionItem[],
+    chosenCount?: 4 | 8 | 12
+  ) => {
+    if (pickerModalMode === 'mix-pick') {
+      setMixPickSlots(items);
+      setScriptId('mix-pick');
+      if (chosenCount) setCount(chosenCount);
+      setPickerModalMode(null);
+      setErrorMsg(null);
+      onNotify(`已选好 ${items.length} 枚自选表情拼盘，点击左侧「一键生成」即可开拍！`);
+      return;
+    }
+
+    if (pickerModalMode === 'append' && activePack) {
+      setAppendingItems(true);
+      setErrorMsg(null);
+      try {
+        const { pack, addedItems } = await api.appendGnmStickerItems(activePack.id, {
+          slots: items.map((slot) => ({
+            presetId: slot.presetId,
+            caption: slot.caption,
+            moodLabel: slot.moodLabel,
+            exprDesc: slot.exprDesc,
+            expressionPreset: slot.expressionPreset,
+            expressionIntensity: slot.expressionIntensity,
+            yawDeg: slot.yawDeg,
+            pitchDeg: slot.pitchDeg,
+            rollDeg: slot.rollDeg,
+            eyeYawDeg: slot.eyeYawDeg,
+            eyePitchDeg: slot.eyePitchDeg,
+            cameraAngle: slot.cameraAngle,
+            gestureProp: slot.gestureProp,
+            decal: slot.decal,
+          })),
+        });
+        syncUpdatedPack(pack);
+        setPickerModalMode(null);
+        setStageView('stickers');
+        onNotify(
+          `已向当前套包追加 ${addedItems.length} 枚新表情（现共 ${pack.items.length} 枚），炫耀海报已自动刷新！`
+        );
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : '追加新表情失败');
+      } finally {
+        setAppendingItems(false);
+      }
+    }
+  };
+
+  const handleDeleteStudioItem = async (itemId: string) => {
+    if (!activePack || activePack.items.length <= 1 || deletingItemId) return;
+    setDeletingItemId(itemId);
+    setPendingDeleteItemId(null);
+    setErrorMsg(null);
+    try {
+      const { pack } = await api.deleteGnmStickerItem(activePack.id, itemId);
+      syncUpdatedPack(pack);
+      if (editingItemId === itemId) {
+        setEditingItemId(null);
+      }
+      onNotify(`已删除该枚表情，套包剩余 ${pack.items.length} 枚并已更新海报`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '删除单枚贴纸失败');
+    } finally {
+      setDeletingItemId(null);
+    }
+  };
+
+  const handleCardDeleteItemClick = (e: React.MouseEvent, itemId: string) => {
+    e.stopPropagation();
+    if (!activePack || activePack.items.length <= 1 || deletingItemId) return;
+    if (pendingDeleteItemId !== itemId) {
+      setPendingDeleteItemId(itemId);
+      if (itemDeleteConfirmTimerRef.current !== null) {
+        window.clearTimeout(itemDeleteConfirmTimerRef.current);
+      }
+      itemDeleteConfirmTimerRef.current = window.setTimeout(() => {
+        setPendingDeleteItemId((cur) => (cur === itemId ? null : cur));
+      }, 3500);
+      return;
+    }
+    void handleDeleteStudioItem(itemId);
   };
 
   const handleGenerateStudioItemGif = async (itemId: string, motion: StickerGifMotion) => {
@@ -952,7 +1100,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
     : '';
 
   const editedDraftCount = useMemo(() => {
-    if (scriptId === 'custom') return 0;
+    if (scriptId === 'custom' || scriptId === 'mix-pick') return 0;
     const defaults = getScriptDefaultCaptions(scriptId, mergedBuiltinThemes, count);
     return draftCaptions.reduce(
       (acc, val, idx) => (val.trim() !== (defaults[idx] || '').trim() ? acc + 1 : acc),
@@ -961,16 +1109,22 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   }, [draftCaptions, scriptId, mergedBuiltinThemes, count]);
 
   const liveJobDraftCaptions = useMemo(() => {
+    if (scriptId === 'mix-pick' && mixPickSlots.length > 0) {
+      return mixPickSlots.map((s) => s.caption);
+    }
     if (scriptId === 'custom' && customPlan) {
       return customPlan.slots.map((s) => s.caption);
     }
     return draftCaptions;
-  }, [scriptId, customPlan, draftCaptions]);
+  }, [scriptId, mixPickSlots, customPlan, draftCaptions]);
 
-  const activeBuiltinTheme = useMemo(
-    () => mergedBuiltinThemes.find((t) => t.id === scriptId) || null,
-    [mergedBuiltinThemes, scriptId]
+  const catalogCameraAngles = useMemo(
+    () => resolveCameraAngles(productsData?.catalogs.stickerCameraAngles),
+    [productsData]
   );
+
+  const heroDisplayCount =
+    scriptId === 'mix-pick' && mixPickSlots.length > 0 ? mixPickSlots.length : count;
 
   return (
     <main className="gnm-lab-shell" data-testid="gnm-stickers-view">
@@ -989,7 +1143,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
               <span className="gnm-lab-badge">AI Studio</span>
             </div>
             <div className="gnm-card-sub">
-              AI 剧本策划 · 7+1 爆款主题 · 5 款画风 · 动态 GIF 表情 · 微信群聊试发
+              8 大戏精视角 · 32+ 表情图鉴 · 自由拼盘追加 · 动态 GIF · 微信群聊试发
             </div>
           </div>
         </div>
@@ -1015,11 +1169,19 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
             <div className="gnm-field">
               <div className="gnm-field-label">
                 <span>1. 选择主题</span>
-                {activeBuiltinTheme && (
-                  <span className="gnm-theme-hint-inline" title={activeBuiltinTheme.subtitle}>
-                    {activeBuiltinTheme.captions.slice(0, 2).join(' · ')}
-                  </span>
-                )}
+                <button
+                  type="button"
+                  className={`gnm-mix-pick-trigger ${scriptId === 'mix-pick' ? 'active' : ''}`}
+                  disabled={isGenerating}
+                  onClick={() => setPickerModalMode('mix-pick')}
+                  data-testid="sticker-mix-pick-trigger"
+                  title="从 32+ 表情与 8 大戏精视角图鉴中自由挑选 4/8/12 枚"
+                >
+                  🎭 32+ 自选表情拼盘
+                  {scriptId === 'mix-pick' && mixPickSlots.length > 0
+                    ? ` (${mixPickSlots.length})`
+                    : ''}
+                </button>
               </div>
               <div className="gnm-theme-grid-8" role="radiogroup" aria-label="表情包主题">
                 {mergedBuiltinThemes.map((sc) => (
@@ -1051,6 +1213,35 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                   <span className="gnm-theme-pill-label">AI 一句话定制</span>
                 </button>
               </div>
+
+              {/* 仅在选中自选表情拼盘时展开紧凑摘要 */}
+              {scriptId === 'mix-pick' && mixPickSlots.length > 0 && (
+                <div className="gnm-mix-pick-summary" data-testid="sticker-mix-pick-summary">
+                  <div className="gnm-mix-pick-summary-top">
+                    <span>
+                      🎭 已自选 <strong>{mixPickSlots.length}</strong> 枚戏精拼盘
+                    </span>
+                    <button
+                      type="button"
+                      className="gnm-text-link"
+                      disabled={isGenerating}
+                      onClick={() => setPickerModalMode('mix-pick')}
+                    >
+                      重新挑选
+                    </button>
+                  </div>
+                  <div className="gnm-mix-pick-tags">
+                    {mixPickSlots.slice(0, 6).map((slot, idx) => (
+                      <span key={`${slot.presetId}-${idx}`} className="gnm-tag">
+                        {slot.caption}
+                      </span>
+                    ))}
+                    {mixPickSlots.length > 6 && (
+                      <span className="gnm-tag">+{mixPickSlots.length - 6}</span>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* 仅在选中 AI 一句话定制时展开，不影响默认首屏高度 */}
               {scriptId === 'custom' && (
@@ -1165,22 +1356,60 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
               </div>
             </div>
 
-            <div className="gnm-field">
-              <div className="gnm-field-label">
-                <span>3. 贴纸底形</span>
-              </div>
-              <div className="gnm-segmented-3">
-                {CUTOUT_SHAPE_OPTIONS.map((shape) => (
+            <div className="gnm-compact-dual-controls">
+              <div className="gnm-field">
+                <div className="gnm-field-label">
+                  <span>3. 镜头视角</span>
+                </div>
+                <div
+                  className="gnm-segmented-2 gnm-segmented-compact"
+                  role="radiogroup"
+                  aria-label="镜头视角模式"
+                >
                   <button
-                    key={shape.id}
                     type="button"
-                    className={`gnm-segmented-btn ${cutoutShape === shape.id ? 'active' : ''}`}
-                    onClick={() => setCutoutShape(shape.id)}
+                    role="radio"
+                    aria-checked={angleMode === 'cinematic-mix'}
+                    className={`gnm-segmented-btn ${angleMode === 'cinematic-mix' ? 'active' : ''}`}
+                    onClick={() => setAngleMode('cinematic-mix')}
                     disabled={isGenerating}
+                    data-testid="sticker-angle-mode-mix"
+                    title="自动混排 0.5x 广角贴脸、高机位俯拍、角落探头、手势/道具等 8 大戏精视角"
                   >
-                    {shape.shortLabel}
+                    🎬 多视角戏精
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={angleMode === 'classic-headshot'}
+                    className={`gnm-segmented-btn ${angleMode === 'classic-headshot' ? 'active' : ''}`}
+                    onClick={() => setAngleMode('classic-headshot')}
+                    disabled={isGenerating}
+                    data-testid="sticker-angle-mode-classic"
+                    title="统一经典大头特写构图"
+                  >
+                    🙂 经典大头
+                  </button>
+                </div>
+              </div>
+
+              <div className="gnm-field">
+                <div className="gnm-field-label">
+                  <span>4. 贴纸底形</span>
+                </div>
+                <div className="gnm-segmented-3 gnm-segmented-compact">
+                  {CUTOUT_SHAPE_OPTIONS.map((shape) => (
+                    <button
+                      key={shape.id}
+                      type="button"
+                      className={`gnm-segmented-btn ${cutoutShape === shape.id ? 'active' : ''}`}
+                      onClick={() => setCutoutShape(shape.id)}
+                      disabled={isGenerating}
+                    >
+                      {shape.shortLabel}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -1193,14 +1422,16 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
               data-testid="sticker-generate-cta"
             >
               {isGenerating
-                ? activeJob?.phaseLabel || `正在生成 ${count} 枚表情包…`
+                ? activeJob?.phaseLabel || `正在生成 ${heroDisplayCount} 枚表情包…`
                 : planningScript
                   ? 'AI 策划剧本中…'
-                  : `✨ 一键生成「${subjectDisplayName}」${count} 枚表情包`}
+                  : scriptId === 'mix-pick' && mixPickSlots.length > 0
+                    ? `✨ 一键生成「${subjectDisplayName}」${heroDisplayCount} 枚拼盘`
+                    : `✨ 一键生成「${subjectDisplayName}」${heroDisplayCount} 枚表情包`}
             </button>
 
             {/* 轻量可折叠：内置主题的预生成文案微调 */}
-            {scriptId !== 'custom' && (
+            {scriptId !== 'custom' && scriptId !== 'mix-pick' && (
               <>
                 <button
                   type="button"
@@ -1274,24 +1505,17 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                   <div className="gnm-field-label">
                     <span>生成张数</span>
                   </div>
-                  <div className="gnm-segmented-2">
-                    <button
-                      type="button"
-                      className={`gnm-segmented-btn ${count === 4 ? 'active' : ''}`}
-                      onClick={() => setCount(4)}
-                      disabled={isGenerating}
-                    >
-                      4 枚精选 (~45s)
-                    </button>
-                    <button
-                      type="button"
-                      className={`gnm-segmented-btn ${count === 8 ? 'active' : ''}`}
-                      onClick={() => setCount(8)}
-                      disabled={isGenerating}
-                    >
-                      8 枚豪华 (~85s)
-                    </button>
-                  </div>
+                  <select
+                    className="gnm-select"
+                    value={count}
+                    disabled={isGenerating}
+                    data-testid="sticker-count-select"
+                    onChange={(e) => setCount(Number(e.target.value) as 4 | 8 | 12)}
+                  >
+                    <option value={4}>4 枚精选套装 (~48s)</option>
+                    <option value={8}>8 枚豪华套装 (~88s)</option>
+                    <option value={12}>12 枚全套斗图 (~130s)</option>
+                  </select>
                 </div>
 
                 <div className="gnm-field">
@@ -1540,8 +1764,14 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                       {activePack.subjectLabel} · {activePack.scriptTitle}
                     </div>
                     <div className="gnm-card-sub">
-                      {activePack.styleTitle} · 共 {activePack.items.length} 枚 · 耗时{' '}
-                      {activePack.timingSec}s
+                      {activePack.styleTitle}
+                      {activePack.angleMode && (
+                        <>
+                          {' '}
+                          · {activePack.angleMode === 'classic-headshot' ? '经典大头' : '多视角戏精'}
+                        </>
+                      )}{' '}
+                      · 共 {activePack.items.length} 枚 · 耗时 {activePack.timingSec}s
                     </div>
                   </div>
 
@@ -1588,6 +1818,29 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                     </div>
 
                     <div className="gnm-stage-quick-actions">
+                      <button
+                        type="button"
+                        className="gnm-btn small gnm-append-trigger-btn"
+                        disabled={
+                          activePack.items.length >= 16 ||
+                          !isOnline ||
+                          appendingItems ||
+                          isGenerating
+                        }
+                        onClick={() => setPickerModalMode('append')}
+                        data-testid="sticker-append-btn"
+                        title={
+                          activePack.items.length >= 16
+                            ? '当前套包已满 16 枚上限'
+                            : !isOnline
+                              ? '3D 算力离线，暂不可追加新表情'
+                              : '从 32+ 表情与 8 大视角图鉴中挑选 1~4 枚追加到当前套包'
+                        }
+                      >
+                        {appendingItems
+                          ? '追加生成中…'
+                          : `➕ 追加表情 (${activePack.items.length}/16)`}
+                      </button>
                       <button
                         type="button"
                         className={`gnm-btn small ${showPackGifBanner ? 'primary' : ''}`}
@@ -1733,14 +1986,19 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                         subjectLabel={activePack.subjectLabel}
                         initialTab={editorInitialTab}
                         defaultStyleConfig={activePack.defaultStyleConfig}
+                        expressions={productsData?.catalogs.stickerExpressions}
+                        cameraAngles={productsData?.catalogs.stickerCameraAngles}
                         isOnline={isOnline}
                         saving={savingItem}
                         regenerating={regeneratingItem}
                         generatingGif={generatingItemGif}
+                        canDelete={activePack.items.length > 1}
+                        deleting={deletingItemId === editingItem.id}
                         onClose={() => setEditingItemId(null)}
                         onSaveItem={handleSaveStudioItem}
                         onRegenerateItem={handleRegenerateStudioItem}
                         onGenerateItemGif={handleGenerateStudioItemGif}
+                        onDeleteItem={handleDeleteStudioItem}
                       />
                     )}
 
@@ -1821,6 +2079,35 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                                 <span className="gnm-sticker-mood-tag">{item.moodLabel}</span>
                               </div>
 
+                              {(item.cameraAngleLabel || item.cameraAngle) && (
+                                <div className="gnm-sticker-angle-row">
+                                  <span
+                                    className="gnm-angle-badge"
+                                    title={
+                                      item.gestureProp
+                                        ? `${getCameraAngleBadge(item.cameraAngle, catalogCameraAngles, item.cameraAngleLabel)} · ${item.gestureProp}`
+                                        : getCameraAngleBadge(
+                                            item.cameraAngle,
+                                            catalogCameraAngles,
+                                            item.cameraAngleLabel
+                                          )
+                                    }
+                                  >
+                                    🎬{' '}
+                                    {getCameraAngleBadge(
+                                      item.cameraAngle,
+                                      catalogCameraAngles,
+                                      item.cameraAngleLabel
+                                    )}
+                                  </span>
+                                  {item.gestureProp && (
+                                    <span className="gnm-sticker-prop-mini" title={item.gestureProp}>
+                                      {item.gestureProp}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+
                               <div className="gnm-sticker-actions">
                                 <button
                                   type="button"
@@ -1869,6 +2156,30 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                                 >
                                   ↓
                                 </a>
+                                <button
+                                  type="button"
+                                  className={`gnm-mini-action-btn icon-only gnm-card-delete-btn ${
+                                    pendingDeleteItemId === item.id ? 'confirming' : ''
+                                  }`}
+                                  disabled={
+                                    activePack.items.length <= 1 || deletingItemId === item.id
+                                  }
+                                  onClick={(e) => handleCardDeleteItemClick(e, item.id)}
+                                  data-testid={`sticker-delete-item-${item.id}`}
+                                  title={
+                                    activePack.items.length <= 1
+                                      ? '套包至少保留 1 枚表情'
+                                      : pendingDeleteItemId === item.id
+                                        ? '再次点击确认删除这枚贴纸'
+                                        : '删除这枚贴纸'
+                                  }
+                                >
+                                  {deletingItemId === item.id
+                                    ? '…'
+                                    : pendingDeleteItemId === item.id
+                                      ? '删?'
+                                      : '×'}
+                                </button>
                               </div>
                             </div>
                           </div>
@@ -2160,6 +2471,21 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
           </div>
         </div>
       </div>
+      <StickerExpressionPickerModal
+        open={pickerModalMode !== null}
+        mode={pickerModalMode || 'mix-pick'}
+        expressions={productsData?.catalogs.stickerExpressions}
+        cameraAngles={productsData?.catalogs.stickerCameraAngles}
+        currentPackCount={activePack?.items.length || 0}
+        initialSlots={pickerModalMode === 'mix-pick' ? mixPickSlots : undefined}
+        targetCount={count}
+        submitting={appendingItems}
+        isOnline={isOnline}
+        onClose={() => {
+          if (!appendingItems) setPickerModalMode(null);
+        }}
+        onConfirm={handlePickerConfirm}
+      />
     </main>
   );
 };
