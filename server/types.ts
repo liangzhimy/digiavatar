@@ -623,8 +623,12 @@ export interface CandidateImage {
   parentCandidateId?: string;
   qaReview?: VisionQaReview;
   realismRefiner?: PhotoRealismRefinerMeta;
+  /** 单张跨组精选墙收藏标记（持久化） */
+  favorite?: boolean;
   createdAt: string;
 }
+
+export type IpPhotoCandidate = CandidateImage;
 
 export interface PersonaVariant {
   id: string;

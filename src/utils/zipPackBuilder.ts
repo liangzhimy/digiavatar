@@ -1,4 +1,4 @@
-import type { IpPhotoShootEntity, IpPostEntity } from '../types.js';
+import type { CandidateImage, IpPhotoShootEntity, IpPostEntity } from '../types.js';
 import { renderPostSlideToCanvas } from './postCanvasRenderer.js';
 
 export interface ZipEntryInput {
@@ -342,6 +342,127 @@ export async function buildPhotoShootZipArchive(params: {
   const blob = new Blob([zipBytes.buffer as ArrayBuffer], { type: 'application/zip' });
   const baseName = sanitizeArchiveFilename(
     `${personaName || shoot.personaName}-${shoot.title}${isSubset ? `-精选${imageEntries.length}张` : ''}`
+  );
+  return {
+    blob,
+    filename: `${baseName}.zip`,
+    count: imageEntries.length,
+  };
+}
+
+export interface CrossShootZipItemInput {
+  shootId: string;
+  shootTitle: string;
+  platformName?: string;
+  aspectRatio?: string;
+  candidate: CandidateImage;
+}
+
+export function buildCrossShootManifestText(params: {
+  personaName: string;
+  exportedItems: Array<{
+    filename: string;
+    shootTitle: string;
+    platformName?: string;
+    aspectRatio?: string;
+    shotTitle?: string;
+    shotType?: string;
+    sceneDetail?: string;
+  }>;
+}): string {
+  const { personaName, exportedItems } = params;
+  const distinctGroups = Array.from(new Set(exportedItems.map((i) => i.shootTitle).filter(Boolean)));
+  const lines = [
+    `【跨组精选出片合集】${personaName}`,
+    `【来源写真组】共 ${distinctGroups.length} 组：${distinctGroups.join('、')}`,
+    `【导出张数】共 ${exportedItems.length} 张`,
+    `【导出时间】${new Date().toLocaleString('zh-CN', { hour12: false })}`,
+    '',
+    '【精选清单】',
+    ...exportedItems.map((item, idx) => {
+      const idxTag = String(idx + 1).padStart(2, '0');
+      const titlePart = item.shotTitle || `精选 ${idx + 1}`;
+      const typePart = item.shotType ? ` [${item.shotType}]` : '';
+      const ratioPart = item.aspectRatio ? ` (${item.aspectRatio})` : '';
+      const detailPart = item.sceneDetail ? ` — ${item.sceneDetail}` : '';
+      return `${idxTag}. ${item.filename}｜来源《${item.shootTitle}》｜${titlePart}${typePart}${ratioPart}${detailPart}`;
+    }),
+  ];
+  return lines.join('\n').trim() + '\n';
+}
+
+/**
+ * 将跨多组写真收藏的精选成片混搭打包为高清 ZIP + `精选清单.txt`：
+ * - 自动按 MIME / URL 后缀识别扩展名，安全清洗中文条目名；
+ * - 清单标明每张成片的来源写真组、镜头标题与画幅信息。
+ */
+export async function buildCrossShootZipArchive(params: {
+  personaName: string;
+  items: CrossShootZipItemInput[];
+  fetchFn?: typeof fetch;
+}): Promise<{ blob: Blob; filename: string; count: number }> {
+  const { personaName, items } = params;
+  const doFetch = params.fetchFn || fetch;
+  const validItems = items.filter((it) => Boolean(it.candidate?.imageUrl));
+  if (validItems.length === 0) {
+    throw new Error('没有可混搭打包的精选成片');
+  }
+
+  const imageEntries: ZipEntryInput[] = [];
+  const manifestItems: Array<{
+    filename: string;
+    shootTitle: string;
+    platformName?: string;
+    aspectRatio?: string;
+    shotTitle?: string;
+    shotType?: string;
+    sceneDetail?: string;
+  }> = [];
+
+  for (let i = 0; i < validItems.length; i++) {
+    const it = validItems[i]!;
+    const cand = it.candidate;
+    const resp = await doFetch(cand.imageUrl);
+    if (!resp.ok) continue;
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    const ext = detectImageExtension(resp.headers?.get?.('content-type') || null, cand.imageUrl);
+    const groupSeg = sanitizeZipEntrySegment(it.shootTitle, '写真组').slice(0, 18);
+    const shotSeg = sanitizeZipEntrySegment(
+      cand.shotTitle || cand.shotType || '精选',
+      `精选${i + 1}`
+    ).slice(0, 20);
+    const entryName = `${String(imageEntries.length + 1).padStart(2, '0')}_${groupSeg}_${shotSeg}.${ext}`;
+    imageEntries.push({ name: entryName, data: bytes });
+    manifestItems.push({
+      filename: entryName,
+      shootTitle: it.shootTitle,
+      platformName: it.platformName,
+      aspectRatio: cand.aspectRatio || it.aspectRatio,
+      shotTitle: cand.shotTitle,
+      shotType: cand.shotType,
+      sceneDetail: cand.sceneDetail,
+    });
+  }
+
+  if (imageEntries.length === 0) {
+    throw new Error('拉取跨组精选成片失败，请稍后重试');
+  }
+
+  const encoder = new TextEncoder();
+  const manifestText = buildCrossShootManifestText({
+    personaName,
+    exportedItems: manifestItems,
+  });
+
+  const entries: ZipEntryInput[] = [
+    ...imageEntries,
+    { name: '精选清单.txt', data: encoder.encode(manifestText) },
+  ];
+
+  const zipBytes = buildZipArchive(entries);
+  const blob = new Blob([zipBytes.buffer as ArrayBuffer], { type: 'application/zip' });
+  const baseName = sanitizeArchiveFilename(
+    `${personaName || '我的IP'}-跨组精选${imageEntries.length}张`
   );
   return {
     blob,

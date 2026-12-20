@@ -18,6 +18,7 @@ import { createIpPostFromPhotoShoot } from '../ip/ipPostService.js';
 import { scanDiskOverlays } from '../skills/skillRegistry.js';
 import type { IpPhotoShootEntity, ProviderSettings } from '../types.js';
 import {
+  buildCrossShootZipArchive,
   buildPhotoShootZipArchive,
   buildZipArchive,
   detectImageExtension,
@@ -705,4 +706,276 @@ test('暗房交付 4：buildZipArchive 与 buildPhotoShootZipArchive 精选打�
   assert.ok(manifestText.includes('01_翻阅画册_特写.png'));
   assert.ok(manifestText.includes('02_清晨_窗边拿铁.jpg'));
   assert.equal(manifestText.includes('不被选中的第二张'), false);
+});
+
+test('暗房交付 5：PATCH /api/photo-shoots/:id/candidates/:candId 单张入精选墙持久化、脱敏透传、稳定排序与 404 校验', async () => {
+  const appServer = app.listen(0);
+  const appAddr = appServer.address();
+  const appPort = typeof appAddr === 'object' && appAddr ? appAddr.port : 0;
+  const base = `http://127.0.0.1:${appPort}`;
+
+  const testPersona = createPersonaEntity({
+    name: '精选墙测试IP',
+    initialImageUrl: '/media/picks-face.png',
+  });
+  const olderShootId = `shoot-fav-older-${Date.now()}`;
+  const newerShootId = `shoot-fav-newer-${Date.now()}`;
+  const candAId = `cand-fav-a-${Date.now()}`;
+  const candBId = `cand-fav-b-${Date.now()}`;
+  const olderIso = '2026-01-10T08:00:00.000Z';
+  const newerIso = '2026-01-12T08:00:00.000Z';
+
+  try {
+    mutateStore((s) => {
+      s.personas.push(testPersona);
+      if (!Array.isArray(s.photoShoots)) s.photoShoots = [];
+      s.photoShoots.unshift(
+        {
+          id: newerShootId,
+          personaId: testPersona.id,
+          personaName: testPersona.name,
+          title: '周五街拍新组',
+          sceneId: 'street-ootd',
+          sceneName: '街拍穿搭',
+          aspectRatio: '3:4',
+          generationStatus: 'ready',
+          directorPrompt: 'SECRET_PROMPT_NEWER',
+          candidates: [
+            {
+              id: candBId,
+              imageUrl: '/media/fav-b.png',
+              prompt: 'SECRET_CAND_PROMPT_B',
+              viewSpec: '3:4',
+              aspectRatio: '3:4',
+              skillIdUsed: 'photo-shoot-director',
+              skillHashSignature: 'sig-b',
+              modelLabel: 'mock',
+              referenceUrls: [],
+              shotTitle: '街角回眸',
+              createdAt: newerIso,
+            },
+          ],
+          createdAt: newerIso,
+          updatedAt: newerIso,
+        },
+        {
+          id: olderShootId,
+          personaId: testPersona.id,
+          personaName: testPersona.name,
+          title: '周二咖啡旧组',
+          sceneId: 'cafe-work',
+          sceneName: '咖啡馆办公',
+          aspectRatio: '3:4',
+          generationStatus: 'ready',
+          directorPrompt: 'SECRET_PROMPT_OLDER',
+          candidates: [
+            {
+              id: candAId,
+              imageUrl: '/media/fav-a.png',
+              prompt: 'SECRET_CAND_PROMPT_A',
+              viewSpec: '3:4',
+              aspectRatio: '3:4',
+              skillIdUsed: 'photo-shoot-director',
+              skillHashSignature: 'sig-a',
+              modelLabel: 'mock',
+              referenceUrls: [],
+              shotTitle: '窗边手冲',
+              createdAt: olderIso,
+            },
+          ],
+          createdAt: olderIso,
+          updatedAt: olderIso,
+        }
+      );
+    });
+
+    // 1) 收藏单张 favorite: true
+    const favOnResp = await fetch(
+      `${base}/api/photo-shoots/${encodeURIComponent(olderShootId)}/candidates/${encodeURIComponent(candAId)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ favorite: true }),
+      }
+    );
+    assert.equal(favOnResp.status, 200);
+    const favOnText = await favOnResp.text();
+    assert.equal(favOnText.includes('SECRET_PROMPT_OLDER'), false, '返回体必须严格脱敏');
+    assert.equal(favOnText.includes('SECRET_CAND_PROMPT_A'), false, '候选图提示词必须脱敏');
+    const favOnData = JSON.parse(favOnText) as {
+      shoot: IpPhotoShootEntity;
+      candidate: { id: string; favorite?: boolean };
+    };
+    assert.equal(favOnData.candidate.id, candAId);
+    assert.equal(favOnData.candidate.favorite, true);
+    assert.equal(favOnData.shoot.candidates[0]?.favorite, true);
+    assert.equal(
+      favOnData.shoot.updatedAt,
+      olderIso,
+      '单张收藏不得覆盖 shoot 主排序时间戳'
+    );
+
+    // 验证持久化与重命名不乱跳顺序
+    const renameResp = await fetch(
+      `${base}/api/photo-shoots/${encodeURIComponent(olderShootId)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: '周二咖啡旧组（已重命名）', starred: true }),
+      }
+    );
+    assert.equal(renameResp.status, 200);
+    const listResp = await fetch(
+      `${base}/api/photo-shoots?personaId=${encodeURIComponent(testPersona.id)}`
+    );
+    const listData = (await listResp.json()) as { shoots: IpPhotoShootEntity[] };
+    assert.deepEqual(
+      listData.shoots.map((s) => s.id),
+      [newerShootId, olderShootId],
+      '收藏单张或重命名旧组后，相册卡片顺序必须稳定不跳到第一位'
+    );
+    assert.equal(listData.shoots[1]?.candidates[0]?.favorite, true);
+
+    // 2) 取消收藏 favorite: false
+    const favOffResp = await fetch(
+      `${base}/api/photo-shoots/${encodeURIComponent(olderShootId)}/candidates/${encodeURIComponent(candAId)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ favorite: false }),
+      }
+    );
+    assert.equal(favOffResp.status, 200);
+    const favOffData = (await favOffResp.json()) as {
+      shoot: IpPhotoShootEntity;
+      candidate: { id: string; favorite?: boolean };
+    };
+    assert.equal(favOffData.candidate.favorite, false);
+    assert.equal(getPhotoShootById(olderShootId)?.candidates[0]?.favorite, false);
+
+    // 3) 不存在的 shootId 或 candId 返回 404
+    const missingShootResp = await fetch(
+      `${base}/api/photo-shoots/non-existent-shoot/candidates/${encodeURIComponent(candAId)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ favorite: true }),
+      }
+    );
+    assert.equal(missingShootResp.status, 404);
+
+    const missingCandResp = await fetch(
+      `${base}/api/photo-shoots/${encodeURIComponent(olderShootId)}/candidates/non-existent-cand`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ favorite: true }),
+      }
+    );
+    assert.equal(missingCandResp.status, 404);
+  } finally {
+    mutateStore((s) => {
+      s.personas = s.personas.filter((p) => p.id !== testPersona.id);
+      s.photoShoots = (s.photoShoots || []).filter(
+        (sh) => sh.id !== olderShootId && sh.id !== newerShootId
+      );
+    });
+    await new Promise<void>((resolve) => appServer.close(() => resolve()));
+  }
+});
+
+test('暗房交付 6：buildCrossShootZipArchive 跨多组混搭打包 ZIP（含多组照片与 精选清单.txt）', async () => {
+  const now = new Date().toISOString();
+  const fakeBytes: Record<string, { body: Uint8Array; mime: string }> = {
+    '/media/tue-cafe-2.jpg': { body: new Uint8Array([0xff, 0xd8, 0xff, 0xe1]), mime: 'image/jpeg' },
+    '/media/fri-street-4.png': { body: new Uint8Array([0x89, 0x50, 0x4e, 0x47]), mime: 'image/png' },
+    '/media/sun-beach-1.webp': { body: new Uint8Array([0x52, 0x49, 0x46, 0x46]), mime: 'image/webp' },
+  };
+
+  const { blob, filename, count } = await buildCrossShootZipArchive({
+    personaName: '苏晚晴',
+    items: [
+      {
+        shootId: 'sh-tue',
+        shootTitle: '周二咖啡日常',
+        platformName: '小红书',
+        aspectRatio: '3:4',
+        candidate: {
+          id: 'c-tue-2',
+          imageUrl: '/media/tue-cafe-2.jpg',
+          aspectRatio: '3:4',
+          shotTitle: '窗边拿铁侧影',
+          shotType: '近景',
+          sceneDetail: '斜射晨光木桌',
+          favorite: true,
+          createdAt: now,
+        },
+      },
+      {
+        shootId: 'sh-fri',
+        shootTitle: '周五涩谷街拍',
+        platformName: '小红书',
+        aspectRatio: '3:4',
+        candidate: {
+          id: 'c-fri-4',
+          imageUrl: '/media/fri-street-4.png',
+          aspectRatio: '3:4',
+          shotTitle: '斑马线回眸',
+          shotType: '中景抓拍',
+          sceneDetail: '傍晚蓝调街头',
+          favorite: true,
+          createdAt: now,
+        },
+      },
+      {
+        shootId: 'sh-sun',
+        shootTitle: '周日海边公路',
+        platformName: '朋友圈',
+        aspectRatio: '9:16',
+        candidate: {
+          id: 'c-sun-1',
+          imageUrl: '/media/sun-beach-1.webp',
+          aspectRatio: '9:16',
+          shotTitle: '日落晚风',
+          shotType: '半身',
+          favorite: true,
+          createdAt: now,
+        },
+      },
+    ],
+    fetchFn: (async (url: string | URL | Request) => {
+      const hit = fakeBytes[String(url)];
+      if (!hit) return new Response(null, { status: 404 });
+      return new Response(hit.body.buffer as ArrayBuffer, {
+        status: 200,
+        headers: { 'content-type': hit.mime },
+      });
+    }) as typeof fetch,
+  });
+
+  assert.equal(count, 3);
+  assert.ok(filename.endsWith('.zip'));
+  assert.ok(filename.includes('跨组精选3张'));
+
+  const zipBytes = new Uint8Array(await blob.arrayBuffer());
+  const entries = parseZipEntryNamesAndBodies(zipBytes);
+
+  assert.deepEqual(Array.from(entries.keys()), [
+    '01_周二咖啡日常_窗边拿铁侧影.jpg',
+    '02_周五涩谷街拍_斑马线回眸.png',
+    '03_周日海边公路_日落晚风.webp',
+    '精选清单.txt',
+  ]);
+  assert.deepEqual(entries.get('01_周二咖啡日常_窗边拿铁侧影.jpg'), fakeBytes['/media/tue-cafe-2.jpg']!.body);
+  assert.deepEqual(entries.get('02_周五涩谷街拍_斑马线回眸.png'), fakeBytes['/media/fri-street-4.png']!.body);
+  assert.deepEqual(entries.get('03_周日海边公路_日落晚风.webp'), fakeBytes['/media/sun-beach-1.webp']!.body);
+
+  const manifestText = new TextDecoder('utf-8').decode(entries.get('精选清单.txt'));
+  assert.ok(manifestText.includes('苏晚晴'));
+  assert.ok(manifestText.includes('周二咖啡日常'));
+  assert.ok(manifestText.includes('周五涩谷街拍'));
+  assert.ok(manifestText.includes('周日海边公路'));
+  assert.ok(manifestText.includes('窗边拿铁侧影'));
+  assert.ok(manifestText.includes('斑马线回眸'));
+  assert.ok(manifestText.includes('日落晚风'));
 });

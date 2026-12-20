@@ -807,8 +807,11 @@ export interface CandidateImage {
   parentCandidateId?: string;
   qaReview?: VisionQaReview;
   realismRefiner?: PhotoRealismRefinerMeta;
+  favorite?: boolean;
   createdAt: string;
 }
+
+export type IpPhotoCandidate = CandidateImage;
 
 export interface PersonaVariant {
   id: string;

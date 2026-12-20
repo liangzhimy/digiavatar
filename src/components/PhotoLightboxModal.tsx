@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CandidateImage } from '../types.js';
-import { IconCheck, IconClose, IconCompare, IconDownload } from './Icons.js';
+import { IconCheck, IconClose, IconCompare, IconDownload, IconHeart } from './Icons.js';
 import { PhotoCompareSlider } from './PhotoCompareSlider.js';
 
 export interface PhotoLightboxModalProps {
@@ -13,6 +13,7 @@ export interface PhotoLightboxModalProps {
   onClose: () => void;
   onChangeIndex: (nextIndex: number) => void;
   onToggleSelect: (candidateId: string) => void;
+  onToggleFavorite?: (candidateId: string) => void;
 }
 
 type ZoomLevel = 'fit' | 1 | 1.5 | 2;
@@ -27,6 +28,7 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
   onClose,
   onChangeIndex,
   onToggleSelect,
+  onToggleFavorite,
 }) => {
   const [zoom, setZoom] = useState<ZoomLevel>('fit');
   const [compareMode, setCompareMode] = useState(false);
@@ -131,6 +133,9 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
       } else if (e.key === 'p' || e.key === 'P') {
         e.preventDefault();
         onToggleSelect(activeCandidate.id);
+      } else if ((e.key === 'h' || e.key === 'H') && onToggleFavorite) {
+        e.preventDefault();
+        onToggleFavorite(activeCandidate.id);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -145,6 +150,7 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
     cycleZoom,
     toggleCompare,
     onToggleSelect,
+    onToggleFavorite,
   ]);
 
   if (!open || !activeCandidate) return null;
@@ -248,6 +254,22 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
             >
               <IconCompare size={13} />
               <span>分屏对比</span>
+            </button>
+          )}
+
+          {onToggleFavorite && (
+            <button
+              type="button"
+              className={`ps-lb-btn fav ${activeCandidate.favorite ? 'favorited' : ''}`}
+              title={
+                activeCandidate.favorite
+                  ? '移出跨组精选墙 (H)'
+                  : '收入跨组精选墙 ♥ (H)'
+              }
+              onClick={() => onToggleFavorite(activeCandidate.id)}
+            >
+              <IconHeart size={13} filled={Boolean(activeCandidate.favorite)} />
+              <span>{activeCandidate.favorite ? '已入精选墙' : '入精选墙'}</span>
             </button>
           )}
 
@@ -358,7 +380,8 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
         </span>
         <span className="ps-lightbox-hints">
           ←/→ 切图 · 双击或 Z 放大{isZoomed ? '（按住拖动平移）' : ''}
-          {parentCandidate ? ' · Space 对比原图' : ''} · P 精选 · Esc 关闭
+          {parentCandidate ? ' · Space 对比原图' : ''} · P 精选
+          {onToggleFavorite ? ' · H 入精选墙' : ''} · Esc 关闭
         </span>
       </footer>
     </div>

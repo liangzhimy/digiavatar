@@ -121,7 +121,12 @@ export function listPhotoShoots(
   const all = loadStore(customStorePath).photoShoots || [];
   const cleanId = (personaId || '').trim();
   const filtered = cleanId ? all.filter((s) => s.personaId === cleanId) : all;
-  return filtered.slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return filtered
+    .slice()
+    .sort(
+      (a, b) =>
+        b.createdAt.localeCompare(a.createdAt) || b.updatedAt.localeCompare(a.updatedAt)
+    );
 }
 
 export function getPhotoShootById(
@@ -2489,10 +2494,38 @@ export function updatePhotoShoot(
     if (typeof patch.title === 'string' && patch.title.trim()) {
       target.title = patch.title.trim().slice(0, 80);
     }
-    target.updatedAt = new Date().toISOString();
-    updated = { ...target, candidates: [...target.candidates] };
+    // 仅修改标题/星标/选中项等轻量元数据时，保留原有时间戳以免相册卡片在列表中乱跳
+    updated = { ...target, candidates: target.candidates.map((c) => ({ ...c })) };
   }, customStorePath);
   return updated;
+}
+
+export function updatePhotoShootCandidate(
+  shootId: string,
+  candidateId: string,
+  patch: {
+    favorite?: boolean;
+  },
+  customStorePath?: string
+): { shoot: IpPhotoShootEntity; candidate: CandidateImage } | null {
+  let result: { shoot: IpPhotoShootEntity; candidate: CandidateImage } | null = null;
+  mutateStore((s) => {
+    const target = (s.photoShoots || []).find((x) => x.id === shootId);
+    if (!target) return;
+    const cand = target.candidates.find((c) => c.id === candidateId);
+    if (!cand) return;
+    if (typeof patch.favorite === 'boolean') {
+      cand.favorite = patch.favorite;
+    }
+    // 单张收藏不覆盖 shoot 主排序时间戳，保持相册列表稳定不跳动
+    const clonedCandidates = target.candidates.map((c) => ({ ...c }));
+    const clonedCand = clonedCandidates.find((c) => c.id === candidateId) || { ...cand };
+    result = {
+      shoot: { ...target, candidates: clonedCandidates },
+      candidate: clonedCand,
+    };
+  }, customStorePath);
+  return result;
 }
 
 export function deletePhotoShoot(shootId: string, customStorePath?: string): boolean {
