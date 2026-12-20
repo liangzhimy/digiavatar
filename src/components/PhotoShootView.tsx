@@ -24,12 +24,14 @@ import {
   IconCompare,
   IconDownload,
   IconFilm,
+  IconHeart,
   IconImagePlus,
   IconLock,
   IconOutfit,
   IconPlus,
   IconSearch,
   IconSettings,
+  IconSmartphone,
   IconSparkles,
   IconSunMoon,
   IconTrash,
@@ -39,8 +41,10 @@ import { LanguageSwitcher } from './LanguageSwitcher.js';
 import { LookbookPanel, type ActiveReferenceMeta } from './LookbookPanel.js';
 import { PersonaSwitcher } from './PersonaSwitcher.js';
 import { PhotoAlbumDrawer } from './PhotoAlbumDrawer.js';
+import { PhotoBestPicksModal } from './PhotoBestPicksModal.js';
 import { PhotoCompareSlider } from './PhotoCompareSlider.js';
 import { PhotoLightboxModal } from './PhotoLightboxModal.js';
+import { PhotoSocialPreviewModal } from './PhotoSocialPreviewModal.js';
 import { PhotoTouchUpPopover } from './PhotoTouchUpPopover.js';
 import {
   REALISM_SKILL_NONE_ID,
@@ -213,6 +217,9 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   const [qaPopoverOpen, setQaPopoverOpen] = useState(false);
   const [compareMode, setCompareMode] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [socialPreviewOpen, setSocialPreviewOpen] = useState(false);
+  const [bestPicksOpen, setBestPicksOpen] = useState(false);
+  const [favoritingCandKey, setFavoritingCandKey] = useState<string | null>(null);
   const [touchUpOpen, setTouchUpOpen] = useState(false);
   const [touchUpBusy, setTouchUpBusy] = useState(false);
   const [pickedIdsByShoot, setPickedIdsByShoot] = useState<Record<string, string[]>>({});
@@ -275,6 +282,8 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     setQaPopoverOpen(false);
     setCompareMode(false);
     setLightboxOpen(false);
+    setSocialPreviewOpen(false);
+    setBestPicksOpen(false);
     setTouchUpOpen(false);
     setRecentCompareHint(null);
 
@@ -330,6 +339,27 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   }, [activeShoot, pickedIdsByShoot]);
 
   const activePickedSet = useMemo(() => new Set(activePickedIds), [activePickedIds]);
+
+  const totalBestPicksCount = useMemo(
+    () =>
+      personaShoots.reduce(
+        (acc, sh) => acc + sh.candidates.filter((c) => Boolean(c.favorite)).length,
+        0
+      ),
+    [personaShoots]
+  );
+
+  const socialPreviewCandidates = useMemo(() => {
+    if (!activeShoot || activeShoot.candidates.length === 0) return [];
+    if (activePickedIds.length > 0) {
+      const byId = new Map(activeShoot.candidates.map((c) => [c.id, c]));
+      const picked = activePickedIds
+        .map((id) => byId.get(id))
+        .filter((c): c is CandidateImage => Boolean(c));
+      if (picked.length > 0) return picked.slice(0, 9);
+    }
+    return activeShoot.candidates.slice(0, 9);
+  }, [activeShoot, activePickedIds]);
 
   // 当切换至没有父原图的照片时，自动退出对比滑杆
   useEffect(() => {
@@ -1033,11 +1063,17 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     }
   };
 
-  const handleSendShootToPost = async () => {
+  const handleSendShootToPost = async (overrideOrderedIds?: string[]) => {
     if (!activeShoot || activeShoot.candidates.length === 0 || sendingToPost) return;
     setSendingToPost(true);
     try {
-      await onSendToPost(activeShoot, activePickedIds.length > 0 ? activePickedIds : undefined);
+      const ordered =
+        overrideOrderedIds && overrideOrderedIds.length > 0
+          ? overrideOrderedIds
+          : activePickedIds.length > 0
+            ? activePickedIds
+            : undefined;
+      await onSendToPost(activeShoot, ordered);
     } finally {
       setSendingToPost(false);
     }
@@ -1169,9 +1205,50 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     }
   };
 
-  const handleToggleStar = async () => {
-    if (!activeShoot) return;
-    await handleToggleShootStar(activeShoot);
+  const handleToggleCandidateFavorite = async (
+    shootId: string,
+    candidateId: string,
+    nextFavorite: boolean
+  ) => {
+    const key = `${shootId}::${candidateId}`;
+    if (favoritingCandKey === key) return;
+    setFavoritingCandKey(key);
+    try {
+      const res = await api.updatePhotoShootCandidate(shootId, candidateId, {
+        favorite: nextFavorite,
+      });
+      onShootUpserted(res.shoot);
+      onNotify(nextFavorite ? '已收入「跨组精选墙 ♥」' : '已移出跨组精选墙');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '更新精选墙状态失败');
+    } finally {
+      setFavoritingCandKey((cur) => (cur === key ? null : cur));
+    }
+  };
+
+  const handleLocateBestPick = (shootId: string, candidateId: string) => {
+    setActiveShootId(shootId);
+    setActiveCandidateId(candidateId);
+    setQaPopoverOpen(false);
+    setCompareMode(false);
+    setTouchUpOpen(false);
+  };
+
+  const handleUseBestPickAsReference = (item: {
+    imageUrl: string;
+    title: string;
+    shootTitle: string;
+  }) => {
+    setActiveRef({
+      imageUrl: item.imageUrl,
+      title: `${item.shootTitle} · ${item.title}`,
+      sourceType: 'upload',
+    });
+    setLookbookPreviewShots([]);
+    setLookbookPreviewSeriesTitle('');
+    setLookbookPreviewSummary('');
+    setRailTab('lookbook');
+    onNotify('已将历史精选设为仿拍氛围参考图，正在 0 消耗拆解摄影基因…');
   };
 
   const handleRenameShoot = async (shootId: string, nextTitle: string) => {
@@ -1308,6 +1385,17 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
           )}
         </div>
         <div className="topbar-tools">
+          <button
+            type="button"
+            className={`ps-best-picks-entry ${totalBestPicksCount > 0 ? 'has-picks' : ''}`}
+            data-testid="open-best-picks-btn"
+            title="打开当前 IP 跨组精选出片墙（混搭打包或一键设为仿拍氛围参考）"
+            onClick={() => setBestPicksOpen(true)}
+          >
+            <IconHeart size={13} filled={totalBestPicksCount > 0} />
+            <span>跨组精选墙</span>
+            <span className="ps-best-picks-count">({totalBestPicksCount})</span>
+          </button>
           <div className="white-pill-group">
             <button
               type="button"
@@ -2920,7 +3008,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                     }}
                   >
                     <IconSparkles size={12} />
-                    <span>一句话微调</span>
+                    <span>微调</span>
                   </button>
 
                   <button
@@ -2935,7 +3023,18 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                     onClick={() => void handleColabRefineCandidate()}
                   >
                     <span className={`ps-tool-flux-dot ${colabStatus?.ready ? 'online' : 'offline'}`} />
-                    <span>⚡ FLUX洗AI</span>
+                    <span>FLUX洗AI</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="ps-tool-btn social-preview"
+                    data-testid="open-social-preview-btn"
+                    title="发前真机试发预览：模拟小红书笔记 / 微信朋友圈九宫格并直接调整出片顺序"
+                    onClick={() => setSocialPreviewOpen(true)}
+                  >
+                    <IconSmartphone size={12} />
+                    <span>试发预览</span>
                   </button>
 
                   <button
@@ -2956,7 +3055,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                       onClick={() => setCompareMode((v) => !v)}
                     >
                       <IconCompare size={12} />
-                      <span>{compareMode ? '退出对比' : '对比原图'}</span>
+                      <span>{compareMode ? '退出对比' : '对比'}</span>
                     </button>
                   )}
 
@@ -2968,7 +3067,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                     onClick={() => void handleSpinMoreFromShoot(activeShoot)}
                   >
                     <IconImagePlus size={12} />
-                    <span>再拍 4 张</span>
+                    <span>再拍4张</span>
                   </button>
 
                   <a
@@ -2978,16 +3077,31 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                     title="下载当前单张高清原图"
                   >
                     <IconDownload size={12} />
-                    <span>单张下载</span>
+                    <span>下载</span>
                   </a>
 
                   <button
                     type="button"
-                    className={`ps-tool-btn ${activeShoot.starred ? 'starred' : ''}`}
-                    title={activeShoot.starred ? '取消收藏该组写真' : '收藏该组写真'}
-                    onClick={() => void handleToggleStar()}
+                    className={`ps-tool-btn fav ${activeCandidate.favorite ? 'favorited' : ''}`}
+                    data-testid="toggle-candidate-favorite-btn"
+                    disabled={
+                      favoritingCandKey === `${activeShoot.id}::${activeCandidate.id}`
+                    }
+                    title={
+                      activeCandidate.favorite
+                        ? '移出当前 IP 的跨组精选出片墙'
+                        : '将此单张成片收藏进跨组精选出片墙 ♥'
+                    }
+                    onClick={() =>
+                      void handleToggleCandidateFavorite(
+                        activeShoot.id,
+                        activeCandidate.id,
+                        !activeCandidate.favorite
+                      )
+                    }
                   >
-                    <span>{activeShoot.starred ? '★ 已收藏' : '☆ 收藏'}</span>
+                    <IconHeart size={12} filled={Boolean(activeCandidate.favorite)} />
+                    <span>{activeCandidate.favorite ? '已精选' : '入精选'}</span>
                   </button>
 
                   <button
@@ -3109,6 +3223,25 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                           {picked && <IconCheck size={9} />}
                         </button>
 
+                        {/* 右上角迷你红心角标：单张入跨组精选墙（与切图按钮平级不嵌套） */}
+                        <button
+                          type="button"
+                          className={`ps-film-heart ${c.favorite ? 'favorited' : ''}`}
+                          aria-label={c.favorite ? '移出跨组精选墙' : '收入跨组精选墙'}
+                          aria-pressed={Boolean(c.favorite)}
+                          title={c.favorite ? '已入精选墙（点击移出）' : '收入跨组精选墙 ♥'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleToggleCandidateFavorite(
+                              activeShoot.id,
+                              c.id,
+                              !c.favorite
+                            );
+                          }}
+                        >
+                          <IconHeart size={9} filled={Boolean(c.favorite)} />
+                        </button>
+
                         {/* 左下角极简精修衍生角标 */}
                         {derivedTag && (
                           <span className={`ps-film-derived-tag ${c.realismRefiner ? 'flux' : ''}`}>
@@ -3201,8 +3334,47 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
             }
           }}
           onToggleSelect={togglePickCandidate}
+          onToggleFavorite={(candId) => {
+            const target = activeShoot.candidates.find((c) => c.id === candId);
+            if (target) {
+              void handleToggleCandidateFavorite(
+                activeShoot.id,
+                candId,
+                !target.favorite
+              );
+            }
+          }}
         />
       )}
+
+      {/* 发前真机试发预览模拟器（小红书笔记 / 朋友圈九宫格 + 封面自查与调序直通交付） */}
+      {activeShoot && socialPreviewCandidates.length > 0 && (
+        <PhotoSocialPreviewModal
+          open={socialPreviewOpen}
+          shoot={activeShoot}
+          personaName={persona.name}
+          personaAvatarUrl={
+            faceVariant?.committedImageUrl || faceVariant?.candidates[0]?.imageUrl
+          }
+          initialCandidates={socialPreviewCandidates}
+          sendingToPost={sendingToPost}
+          onClose={() => setSocialPreviewOpen(false)}
+          onSendToPostStudio={(orderedIds) => handleSendShootToPost(orderedIds)}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* 跨组精选出片墙（汇总当前 IP 全部收藏单张，支持混搭打包 ZIP 与一键设为仿拍氛围参考） */}
+      <PhotoBestPicksModal
+        open={bestPicksOpen}
+        personaName={persona.name}
+        shoots={personaShoots}
+        onClose={() => setBestPicksOpen(false)}
+        onToggleFavorite={handleToggleCandidateFavorite}
+        onLocateCandidate={handleLocateBestPick}
+        onUseAsStyleReference={handleUseBestPickAsReference}
+        onNotify={onNotify}
+      />
     </main>
   );
 };

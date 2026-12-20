@@ -412,6 +412,16 @@ export const api = {
       { method: 'PATCH', body: JSON.stringify(patch) }
     ),
 
+  updatePhotoShootCandidate: (
+    shootId: string,
+    candidateId: string,
+    patch: { favorite?: boolean }
+  ) =>
+    requestJson<{ shoot: IpPhotoShootEntity; candidate: CandidateImage }>(
+      `/api/photo-shoots/${encodeURIComponent(shootId)}/candidates/${encodeURIComponent(candidateId)}`,
+      { method: 'PATCH', body: JSON.stringify(patch) }
+    ),
+
   deletePhotoShoot: (shootId: string) =>
     requestJson<{ ok: boolean }>(`/api/photo-shoots/${encodeURIComponent(shootId)}`, {
       method: 'DELETE',

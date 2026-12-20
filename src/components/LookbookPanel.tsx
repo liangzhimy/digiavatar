@@ -13,6 +13,7 @@ import type {
 import {
   IconCheck,
   IconClose,
+  IconDice,
   IconGlobe,
   IconLink,
   IconPlus,
@@ -130,6 +131,8 @@ export const LookbookPanel: React.FC<LookbookPanelProps> = ({
   const [webSearchedOnce, setWebSearchedOnce] = useState(false);
   const [webImportingId, setWebImportingId] = useState<string | null>(null);
   const webInputRef = useRef<HTMLInputElement | null>(null);
+  const spotlightRef = useRef<HTMLDivElement | null>(null);
+  const lookbookCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   // 0 消耗摄影基因 DNA 状态 + 前端内存缓存
   const dnaCacheRef = useRef<Map<string, PhotoReferenceDna>>(new Map());
@@ -539,6 +542,52 @@ export const LookbookPanel: React.FC<LookbookPanelProps> = ({
     return lookbookItems.filter((item) => item.category === activeCategory);
   }, [lookbookItems, activeCategory]);
 
+  // 「试试手气」零阻力随机挑中一张不同实拍 Lookbook 卡，平滑滚动并触发 0 消耗摄影基因拆解
+  const handleLuckyPick = () => {
+    if (disabled || loadingLookbook || lookbookItems.length === 0) return;
+    const useCurrentPool =
+      activeCategory !== 'web' &&
+      activeCategory !== 'collection' &&
+      filteredLookbook.length > 0;
+    const basePool = useCurrentPool ? filteredLookbook : lookbookItems;
+    const candidates =
+      basePool.length > 1 && activeRef
+        ? basePool.filter((item) => item.imageUrl !== activeRef.imageUrl)
+        : basePool;
+    const picked = candidates[Math.floor(Math.random() * candidates.length)];
+    if (!picked) return;
+
+    if (!useCurrentPool) {
+      setActiveCategory('all');
+    }
+    onSelectRef(
+      {
+        imageUrl: picked.imageUrl,
+        title: picked.title,
+        sourceType: 'lookbook',
+        sourceCredit: picked.sourceCredit,
+        category: picked.category,
+        tags: picked.vibeTags,
+        lookbookItem: picked,
+      },
+      { defaultFusionMode: picked.defaultFusionMode }
+    );
+    onNotify(`已为你挑中「${picked.title}」实拍氛围，正在 0 消耗拆解摄影基因`);
+
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        if (spotlightRef.current && typeof spotlightRef.current.scrollIntoView === 'function') {
+          spotlightRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } else {
+          const el = lookbookCardRefs.current[picked.id];
+          if (el && typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }
+        }
+      });
+    });
+  };
+
   const savedUrlSet = useMemo(() => {
     const s = new Set<string>();
     for (const r of references) {
@@ -686,7 +735,7 @@ export const LookbookPanel: React.FC<LookbookPanelProps> = ({
 
       {/* 已选参考图 + 0 消耗摄影基因 DNA 预览卡（Active Reference Spotlight） */}
       {activeRef && (
-        <div className="lb-spotlight" data-testid="lookbook-spotlight">
+        <div ref={spotlightRef} className="lb-spotlight" data-testid="lookbook-spotlight">
           <div className="lb-spotlight-top">
             <div className="lb-spotlight-thumb-wrap">
               <img
@@ -993,30 +1042,44 @@ export const LookbookPanel: React.FC<LookbookPanelProps> = ({
         </div>
       )}
 
-      {/* 分类筛选胶囊条 */}
-      <div className="lb-cat-strip" role="tablist" aria-label="灵感图墙分类">
-        {LOOKBOOK_CATEGORIES.map((cat) => {
-          const isCollection = cat.id === 'collection';
-          const active = activeCategory === cat.id;
-          return (
-            <button
-              key={cat.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              className={`lb-cat-pill ${active ? 'active' : ''}`}
-              onClick={() => {
-                if (cat.id === 'web') {
-                  handleOpenWebSearchTab();
-                } else {
-                  setActiveCategory(cat.id);
-                }
-              }}
-            >
-              {isCollection ? `${cat.label} (${references.length})` : cat.label}
-            </button>
-          );
-        })}
+      {/* 分类筛选胶囊条 + 零阻力「试试手气」按钮 */}
+      <div className="lb-cat-bar">
+        <div className="lb-cat-strip" role="tablist" aria-label="灵感图墙分类">
+          {LOOKBOOK_CATEGORIES.map((cat) => {
+            const isCollection = cat.id === 'collection';
+            const active = activeCategory === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`lb-cat-pill ${active ? 'active' : ''}`}
+                onClick={() => {
+                  if (cat.id === 'web') {
+                    handleOpenWebSearchTab();
+                  } else {
+                    setActiveCategory(cat.id);
+                  }
+                }}
+              >
+                {isCollection ? `${cat.label} (${references.length})` : cat.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          className="lb-lucky-btn"
+          data-testid="lookbook-lucky-btn"
+          disabled={disabled || loadingLookbook || lookbookItems.length === 0}
+          title="随机抽一张实拍氛围参考图，零阻力开启灵感仿拍"
+          onClick={handleLuckyPick}
+        >
+          <IconDice size={12} />
+          <span>试试手气</span>
+        </button>
       </div>
 
       {/* 视图 A：全网搜实拍 */}
@@ -1292,6 +1355,9 @@ export const LookbookPanel: React.FC<LookbookPanelProps> = ({
             return (
               <div
                 key={item.id}
+                ref={(el) => {
+                  lookbookCardRefs.current[item.id] = el;
+                }}
                 className={`lb-card ${isSelected ? 'selected' : ''}`}
                 onClick={handlePick}
                 role="button"

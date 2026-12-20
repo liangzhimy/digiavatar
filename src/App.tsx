@@ -371,7 +371,10 @@ const StudioWorkspace: React.FC = () => {
       const byId = new Map<string, IpPhotoShootEntity>();
       for (const s of prev) byId.set(s.id, s);
       for (const s of items) byId.set(s.id, s);
-      return Array.from(byId.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      return Array.from(byId.values()).sort(
+        (a, b) =>
+          b.createdAt.localeCompare(a.createdAt) || b.updatedAt.localeCompare(a.updatedAt)
+      );
     });
   }, []);
 

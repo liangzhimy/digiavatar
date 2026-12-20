@@ -55,6 +55,7 @@ import {
   startBatchCampaignShoots,
   startPhotoShootBackgroundJob,
   updatePhotoShoot,
+  updatePhotoShootCandidate,
   type BatchCampaignShootRequestItem,
 } from './ip/photoShootService.js';
 import {
@@ -449,6 +450,7 @@ export function sanitizePhotoShootForClient(shoot: IpPhotoShootEntity) {
       editScope: c.editScope,
       parentCandidateId: c.parentCandidateId,
       realismRefiner: c.realismRefiner,
+      favorite: c.favorite,
       createdAt: c.createdAt,
       qaReview: sanitizeVisionQaForClient(c.qaReview),
     })),
@@ -1230,6 +1232,22 @@ app.delete('/api/photo-shoots/:id', (req, res) => {
     return;
   }
   res.json({ ok: true });
+});
+
+app.patch('/api/photo-shoots/:id/candidates/:candId', (req, res) => {
+  const body = req.body || {};
+  const updated = updatePhotoShootCandidate(req.params.id, req.params.candId, {
+    favorite: typeof body.favorite === 'boolean' ? body.favorite : undefined,
+  });
+  if (!updated) {
+    res.status(404).json({ error: '场景写真或候选图不存在' });
+    return;
+  }
+  const sanitizedShoot = sanitizePhotoShootForClient(updated.shoot);
+  const sanitizedCandidate = sanitizedShoot.candidates.find(
+    (c) => c.id === updated.candidate.id
+  );
+  res.json({ shoot: sanitizedShoot, candidate: sanitizedCandidate });
 });
 
 app.delete('/api/photo-shoots/:id/candidates/:candId', (req, res) => {
