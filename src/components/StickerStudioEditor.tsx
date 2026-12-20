@@ -40,6 +40,8 @@ export const CAPTION_STYLE_OPTIONS: Array<{
   { id: 'ink-pill', label: '黑金胶囊', hint: '极简高对比' },
   { id: 'cinema-sub', label: '电影字幕', hint: '文艺双影字幕' },
   { id: 'stamp-bold', label: '暴击印章', hint: '朱红斜盖印章' },
+  { id: 'wechat-classic', label: '经典斗图', hint: '微信黑字白边' },
+  { id: 'neon-glow', label: '电音霓虹', hint: '赛博荧光描边' },
   { id: 'clean-none', label: '纯图无字', hint: '只保留纯贴纸' },
 ];
 
@@ -63,6 +65,12 @@ export const DECAL_OPTIONS: Array<{ id: StickerDecalId; label: string }> = [
   { id: 'question', label: '❓问号' },
   { id: 'music', label: '🎵音符' },
   { id: 'clover', label: '🍀锦鲤' },
+  { id: 'tears', label: '😭爆哭泪流' },
+  { id: 'lightning', label: '⚡雷劈石化' },
+  { id: 'crown', label: '👑女王皇冠' },
+  { id: 'blush', label: '😊害羞腮红' },
+  { id: 'dizzy', label: '💫晕头蚊香' },
+  { id: 'star-eyes', label: '🤩星星闪耀' },
 ];
 
 export const GIF_MOTION_OPTIONS: Array<{
@@ -77,6 +85,10 @@ export const GIF_MOTION_OPTIONS: Array<{
   { id: 'pulse', emoji: '💓', label: '心动脉冲', hint: '节奏缩放弹跳' },
   { id: 'pop-in', emoji: '✨', label: '闪亮登场', hint: '弹出高光定格' },
   { id: 'party', emoji: '🎉', label: '魔性蹦迪', hint: '摇摆加弹跳整活' },
+  { id: 'zoom-drama', emoji: '🔍', label: '灵魂贴脸', hint: '猛推镜头戏剧暴击' },
+  { id: 'headbang', emoji: '🤘', label: '疯狂点头', hint: '洗脑点头魔性循环' },
+  { id: 'float-spin', emoji: '🌀', label: '灵魂升天', hint: '悬浮转圈灵魂出窍' },
+  { id: 'glitch-vibe', emoji: '🪫', label: '电量告急', hint: '故障闪烁社畜发疯' },
 ];
 
 const QUICK_SLANG_CHIPS = [
@@ -756,7 +768,7 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
                       </div>
                       <div className="gnm-reshoot-preset-sub">
                         <span>{opt.moodLabel}</span>
-                        {opt.gestureProp && (
+                        {opt.gestureProp && /[\u4e00-\u9fff]/.test(opt.gestureProp) && (
                           <span className="gnm-reshoot-prop-hint">· {opt.gestureProp}</span>
                         )}
                       </div>
@@ -920,11 +932,11 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
             </div>
           </div>
 
-          {/* 右列：6 种动态预设 + 一键合成与下载 */}
+          {/* 右列：10 种动态预设 + 一键合成与下载 */}
           <div className="gnm-studio-controls-col">
             <div className="gnm-field">
               <div className="gnm-field-label">
-                <span>选择动态节奏（240×240 微信表情规格 · 0 算力本地秒出）</span>
+                <span>选择动态节奏（10 款微信动效 · 240×240 · 0 算力秒出）</span>
               </div>
               <div className="gnm-motion-grid">
                 {GIF_MOTION_OPTIONS.map((m) => (

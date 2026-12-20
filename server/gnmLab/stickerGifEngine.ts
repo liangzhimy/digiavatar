@@ -2,7 +2,8 @@ import sharp from 'sharp';
 
 // ============================================================================
 // Sticker Factory Native Animated GIF Engine (sharp + libvips + cgif)
-// - Single animated WeChat-ready sticker GIF (240x240, 6 energetic motions)
+// - Single animated WeChat-ready sticker GIF (240x240, 10 energetic motions)
+// - Multi-expression combo GIF (240x240, 2..6 stickers, 3 rhythms)
 // - Full pack flipbook showcase GIF (320x320, pop-in + hold rhythm)
 // ============================================================================
 
@@ -12,7 +13,16 @@ export type StickerGifMotion =
   | 'shake'
   | 'pulse'
   | 'pop-in'
-  | 'party';
+  | 'party'
+  | 'zoom-drama'
+  | 'headbang'
+  | 'float-spin'
+  | 'glitch-vibe';
+
+export type StickerComboGifRhythm =
+  | 'rapid-ghost'
+  | 'contrast-flip'
+  | 'dramatic-combo';
 
 export const STICKER_GIF_MOTIONS: Array<{
   id: StickerGifMotion;
@@ -25,6 +35,10 @@ export const STICKER_GIF_MOTIONS: Array<{
   { id: 'pulse', label: '心动放大', desc: '呼吸感节奏缩放，强推安利超吸睛' },
   { id: 'pop-in', label: '闪现弹出', desc: '弹簧过冲弹出定格，自带出场戏感' },
   { id: 'party', label: '狂欢彩屑', desc: '欢呼晃动 + 闪烁星光彩纸特效' },
+  { id: 'zoom-drama', label: '灵魂贴脸', desc: '突然贴脸放大特写，逼问震惊杀伤力拉满' },
+  { id: 'headbang', label: '疯狂点头', desc: '魔性节奏狂点头，附和赞同燃起来' },
+  { id: 'float-spin', label: '灵魂升天', desc: '漂浮摇曳上升，已去世/灵魂出窍必备' },
+  { id: 'glitch-vibe', label: '电量告急', desc: '抽搐微震鬼畜节奏，CPU烧了/裂开必选' },
 ];
 
 const VALID_GIF_MOTIONS = new Set<StickerGifMotion>([
@@ -34,6 +48,16 @@ const VALID_GIF_MOTIONS = new Set<StickerGifMotion>([
   'pulse',
   'pop-in',
   'party',
+  'zoom-drama',
+  'headbang',
+  'float-spin',
+  'glitch-vibe',
+]);
+
+const VALID_COMBO_RHYTHMS = new Set<StickerComboGifRhythm>([
+  'rapid-ghost',
+  'contrast-flip',
+  'dramatic-combo',
 ]);
 
 export function normalizeStickerGifMotion(input?: unknown): StickerGifMotion {
@@ -41,6 +65,62 @@ export function normalizeStickerGifMotion(input?: unknown): StickerGifMotion {
     return input as StickerGifMotion;
   }
   return 'bounce';
+}
+
+export function normalizeStickerComboGifRhythm(input?: unknown): StickerComboGifRhythm {
+  if (typeof input === 'string' && VALID_COMBO_RHYTHMS.has(input as StickerComboGifRhythm)) {
+    return input as StickerComboGifRhythm;
+  }
+  return 'rapid-ghost';
+}
+
+export function suggestGifMotionForMood(
+  expressionPreset?: string,
+  caption?: string
+): StickerGifMotion {
+  const cap = (caption || '').trim();
+  if (cap) {
+    if (/CPU|裂开|电量|烧干|崩|卡顿|故障|麻了/.test(cap)) return 'glitch-vibe';
+    if (/灵魂|升天|已去世|毁灭|累了|离线|躺平|生无可恋/.test(cap)) return 'float-spin';
+    if (/震惊|真的假的|细说|看这个瓜|谁懂|质壁分离|离谱/.test(cap)) return 'zoom-drama';
+    if (/收到|必须|冲|赞|加油|同意|拿捏|安排|要得|搞掂/.test(cap)) return 'headbang';
+    if (/狂喜|发财|暴富|起飞|干杯|恭喜|好运/.test(cap)) return 'party';
+    if (/气死|生气|怒|警告|避雷|快逃|别卷|绝交/.test(cap)) return 'shake';
+    if (/贴贴|抱抱|撒娇|哄|摸头|比心|晚安|委屈/.test(cap)) return 'wiggle';
+    if (/强推|安利|心动|真香|绝了|喜欢/.test(cap)) return 'pulse';
+    if (/观察|偷看|探头|老板来了|在吗/.test(cap)) return 'pop-in';
+  }
+
+  const preset = (expressionPreset || '').trim().toUpperCase();
+  switch (preset) {
+    case 'SURPRISE':
+    case 'STRETCH_FACE':
+      return 'zoom-drama';
+    case 'PLATYSMA':
+    case 'COMPRESS_FACE':
+      return 'glitch-vibe';
+    case 'SUCK':
+    case 'LIPS_ROLL_IN':
+      return 'float-spin';
+    case 'SNARL':
+    case 'DISGUST':
+      return 'shake';
+    case 'SMILE_WIDE':
+      return 'party';
+    case 'HAPPY':
+      return 'headbang';
+    case 'WINK_LEFT':
+    case 'WINK_RIGHT':
+    case 'PUCKER':
+    case 'BLOW':
+      return 'wiggle';
+    case 'SQUINT':
+      return 'pop-in';
+    case 'CORNERS_DOWN':
+      return 'pulse';
+    default:
+      return 'bounce';
+  }
 }
 
 interface MotionKeyframe {
@@ -160,6 +240,79 @@ function buildMotionKeyframes(motion: StickerGifMotion): MotionKeyframe[] {
         });
       }
       return frames;
+    }
+
+    case 'zoom-drama': {
+      // 9-frame sudden dramatic zoom-in close-up with tense micro-shake hold
+      const scales = [0.94, 0.96, 1.14, 1.24, 1.21, 1.25, 1.22, 1.06, 0.95];
+      const rots = [0, -1, -3.5, 3.2, -2.5, 2.8, -1.8, 0.8, 0];
+      const offsetsX = [0, 0, -0.02, 0.024, -0.02, 0.022, -0.012, 0, 0];
+      const offsetsY = [0.02, 0.01, -0.015, -0.025, -0.018, -0.024, -0.016, 0, 0.015];
+      const delays = [140, 90, 55, 70, 70, 75, 130, 80, 120];
+      return scales.map((sc, i) => ({
+        scaleX: sc,
+        scaleY: sc,
+        rotateDeg: rots[i]!,
+        offsetXRatio: offsetsX[i]!,
+        offsetYRatio: offsetsY[i]!,
+        delayMs: delays[i]!,
+      }));
+    }
+
+    case 'headbang': {
+      // 8-frame energetic rhythmic double headbang nod
+      const scalesX = [0.98, 1.08, 0.97, 1.0, 0.98, 1.09, 0.96, 1.0];
+      const scalesY = [1.03, 0.91, 1.04, 1.0, 1.03, 0.9, 1.05, 1.0];
+      const rots = [-2, 6.5, -1.5, 0, -2.5, 7.2, -1.5, 0];
+      const offsetsY = [-0.035, 0.065, -0.04, 0.0, -0.035, 0.07, -0.045, 0.0];
+      const delays = [65, 65, 75, 85, 65, 65, 75, 95];
+      return scalesX.map((sx, i) => ({
+        scaleX: sx,
+        scaleY: scalesY[i]!,
+        rotateDeg: rots[i]!,
+        offsetXRatio: i === 1 || i === 5 ? 0.018 : -0.008,
+        offsetYRatio: offsetsY[i]!,
+        delayMs: delays[i]!,
+      }));
+    }
+
+    case 'float-spin': {
+      // 10-frame dreamy ascending float-and-sway ("soul leaving body")
+      const frames: MotionKeyframe[] = [];
+      const count = 10;
+      for (let i = 0; i < count; i += 1) {
+        const progress = i / (count - 1);
+        const wave = Math.sin(progress * Math.PI * 2);
+        const arc = Math.sin(progress * Math.PI);
+        const scale = 1.0 - arc * 0.14;
+        frames.push({
+          scaleX: scale,
+          scaleY: scale * (1 + arc * 0.05),
+          rotateDeg: wave * 14,
+          offsetXRatio: wave * 0.06,
+          offsetYRatio: 0.05 - arc * 0.14,
+          delayMs: 95,
+        });
+      }
+      return frames;
+    }
+
+    case 'glitch-vibe': {
+      // 8-frame erratic electric glitch twitch (low battery / CPU overload)
+      const scalesX = [1.0, 1.09, 0.93, 1.06, 0.95, 1.11, 0.96, 1.0];
+      const scalesY = [1.0, 0.94, 1.06, 0.96, 1.04, 0.92, 1.03, 1.0];
+      const offsetsX = [0, -0.06, 0.055, -0.035, 0.065, -0.05, 0.025, 0];
+      const offsetsY = [0, 0.015, -0.025, 0.02, -0.015, 0.025, -0.01, 0];
+      const rots = [0, -5.5, 4.5, -2.5, 6.0, -4.5, 2.0, 0];
+      const delays = [120, 45, 45, 55, 45, 50, 60, 130];
+      return scalesX.map((sx, i) => ({
+        scaleX: sx,
+        scaleY: scalesY[i]!,
+        rotateDeg: rots[i]!,
+        offsetXRatio: offsetsX[i]!,
+        offsetYRatio: offsetsY[i]!,
+        delayMs: delays[i]!,
+      }));
     }
   }
 }
@@ -456,4 +609,186 @@ export async function renderPackFlipbookGif(
       dither: 0.45,
     })
     .toBuffer();
+}
+
+/**
+ * Render a multi-expression combo animated GIF cycling through 2..6 selected stickers
+ * with lively per-rhythm keyframe motion and WeChat-friendly size (< 500KB).
+ */
+export async function renderComboExpressionGif(
+  stickerBuffers: Buffer[],
+  rhythmInput: StickerComboGifRhythm = 'rapid-ghost',
+  sizeInput = 240
+): Promise<Buffer> {
+  const validBufs = (stickerBuffers || []).filter((b) => b && b.length > 0).slice(0, 6);
+  if (validBufs.length < 2) {
+    throw new Error('多表情鬼畜合体 GIF 至少需要选择 2 枚贴纸');
+  }
+
+  const rhythm = normalizeStickerComboGifRhythm(rhythmInput);
+  const size = Math.max(120, Math.min(360, Math.round(sizeInput || 240)));
+  const baseSize = Math.round(size * 0.86);
+
+  const rawFrames: Buffer[] = [];
+  const delays: number[] = [];
+
+  for (let i = 0; i < validBufs.length; i += 1) {
+    const srcBuf = validBufs[i]!;
+    const basePng = await sharp(srcBuf)
+      .resize(baseSize, baseSize, {
+        fit: 'contain',
+        background: { r: 0, g: 0, b: 0, alpha: 0 },
+      })
+      .ensureAlpha()
+      .png()
+      .toBuffer();
+
+    const dir = i % 2 === 0 ? -1 : 1;
+    let itemKeyframes: Array<{
+      scaleX: number;
+      scaleY: number;
+      rotateDeg: number;
+      offsetXRatio: number;
+      offsetYRatio: number;
+      delayMs: number;
+    }>;
+
+    switch (rhythm) {
+      case 'rapid-ghost':
+        itemKeyframes = [
+          {
+            scaleX: 0.86,
+            scaleY: 0.92,
+            rotateDeg: dir * 6.5,
+            offsetXRatio: dir * 0.03,
+            offsetYRatio: 0.02,
+            delayMs: 75,
+          },
+          {
+            scaleX: 1.05,
+            scaleY: 1.05,
+            rotateDeg: -dir * 2.2,
+            offsetXRatio: -dir * 0.015,
+            offsetYRatio: -0.015,
+            delayMs: 175,
+          },
+        ];
+        break;
+
+      case 'contrast-flip':
+        itemKeyframes = [
+          {
+            scaleX: 0.72,
+            scaleY: 1.06,
+            rotateDeg: dir * 4.0,
+            offsetXRatio: 0,
+            offsetYRatio: 0.01,
+            delayMs: 65,
+          },
+          {
+            scaleX: 1.08,
+            scaleY: 1.04,
+            rotateDeg: -dir * 2.0,
+            offsetXRatio: 0,
+            offsetYRatio: -0.02,
+            delayMs: 85,
+          },
+          {
+            scaleX: 1.0,
+            scaleY: 1.0,
+            rotateDeg: 0,
+            offsetXRatio: 0,
+            offsetYRatio: 0,
+            delayMs: 310,
+          },
+        ];
+        break;
+
+      case 'dramatic-combo':
+        itemKeyframes = [
+          {
+            scaleX: 0.8,
+            scaleY: 0.8,
+            rotateDeg: dir * 5.0,
+            offsetXRatio: 0,
+            offsetYRatio: 0.03,
+            delayMs: 75,
+          },
+          {
+            scaleX: 1.12,
+            scaleY: 1.12,
+            rotateDeg: -dir * 3.8,
+            offsetXRatio: dir * 0.02,
+            offsetYRatio: -0.02,
+            delayMs: 90,
+          },
+          {
+            scaleX: 1.02,
+            scaleY: 1.02,
+            rotateDeg: 0,
+            offsetXRatio: 0,
+            offsetYRatio: 0,
+            delayMs: 390,
+          },
+        ];
+        break;
+    }
+
+    for (const kf of itemKeyframes) {
+      const w = Math.max(16, Math.round(baseSize * kf.scaleX));
+      const h = Math.max(16, Math.round(baseSize * kf.scaleY));
+      let pipeline = sharp(basePng).resize(w, h, { fit: 'fill' }).ensureAlpha();
+      if (Math.abs(kf.rotateDeg) > 0.15) {
+        pipeline = pipeline.rotate(kf.rotateDeg, {
+          background: { r: 0, g: 0, b: 0, alpha: 0 },
+        });
+      }
+      const { data: fgRaw, info } = await pipeline.raw().toBuffer({ resolveWithObject: true });
+      const canvas = Buffer.alloc(size * size * 4);
+      const left = Math.round((size - info.width) / 2 + kf.offsetXRatio * size);
+      const top = Math.round((size - info.height) / 2 + kf.offsetYRatio * size);
+      blitRgbaOntoCanvas(canvas, size, size, fgRaw, info.width, info.height, left, top, 110);
+      rawFrames.push(canvas);
+      delays.push(kf.delayMs);
+    }
+  }
+
+  const stacked = Buffer.concat(rawFrames);
+  let gifBuf = await sharp(stacked, {
+    raw: {
+      width: size,
+      height: size * rawFrames.length,
+      channels: 4,
+      pageHeight: size,
+    },
+  })
+    .gif({
+      delay: delays,
+      loop: 0,
+      effort: 7,
+      dither: 0.35,
+    })
+    .toBuffer();
+
+  // Safeguard WeChat 500KB limit for dense photorealistic multi-expression combos
+  if (gifBuf.length > 480_000) {
+    gifBuf = await sharp(stacked, {
+      raw: {
+        width: size,
+        height: size * rawFrames.length,
+        channels: 4,
+        pageHeight: size,
+      },
+    })
+      .gif({
+        delay: delays,
+        loop: 0,
+        effort: 8,
+        colours: 96,
+        dither: 0.25,
+      })
+      .toBuffer();
+  }
+
+  return gifBuf;
 }

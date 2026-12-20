@@ -4,8 +4,8 @@ import sharp from 'sharp';
 // Sticker Factory V2 Craft Composer
 // - True transparent RGBA die-cut cutout (border BFS + exact 2D EDT white contour)
 // - 3 cutout shapes: die-cut / rounded-card / polaroid
-// - 6 viral caption styles (pure layered SVG, zero paint-order fragility)
-// - 8 pure-vector SVG decals (no librsvg emoji fallbacks)
+// - 8 viral caption styles (pure layered SVG, zero paint-order fragility)
+// - 14 pure-vector SVG decals (no librsvg emoji fallbacks)
 // - 4 showcase poster themes (cream-journal / wechat-pop / dark-neon / xhs-cover)
 // ============================================================================
 
@@ -16,6 +16,8 @@ export type StickerCaptionStyle =
   | 'ink-pill'
   | 'cinema-sub'
   | 'stamp-bold'
+  | 'wechat-classic'
+  | 'neon-glow'
   | 'clean-none';
 export type StickerDecalId =
   | 'none'
@@ -26,7 +28,13 @@ export type StickerDecalId =
   | 'fire'
   | 'question'
   | 'music'
-  | 'clover';
+  | 'clover'
+  | 'tears'
+  | 'lightning'
+  | 'crown'
+  | 'blush'
+  | 'dizzy'
+  | 'star-eyes';
 export type StickerTextPosition = 'bottom' | 'top';
 export type StickerTextSize = 'normal' | 'large';
 export type StickerPosterTheme = 'cream-journal' | 'wechat-pop' | 'dark-neon' | 'xhs-cover';
@@ -54,6 +62,8 @@ const VALID_CAPTION_STYLES = new Set<StickerCaptionStyle>([
   'ink-pill',
   'cinema-sub',
   'stamp-bold',
+  'wechat-classic',
+  'neon-glow',
   'clean-none',
 ]);
 const VALID_DECALS = new Set<StickerDecalId>([
@@ -66,6 +76,12 @@ const VALID_DECALS = new Set<StickerDecalId>([
   'question',
   'music',
   'clover',
+  'tears',
+  'lightning',
+  'crown',
+  'blush',
+  'dizzy',
+  'star-eyes',
 ]);
 const VALID_TEXT_POSITIONS = new Set<StickerTextPosition>(['bottom', 'top']);
 const VALID_TEXT_SIZES = new Set<StickerTextSize>(['normal', 'large']);
@@ -124,6 +140,12 @@ export function suggestDecalForMood(
     if (/发财|暴富|锦鲤|红包|许愿|胜意|好运/.test(cap)) return 'clover';
     if (/狂喜|起飞|强推|绝绝子|爆赞|燃|加油|元气/.test(cap)) return 'fire';
     if (/避雷|快逃|哼|嫌弃|气死|生气|怒/.test(cap)) return 'anger';
+    if (/裂开|雷|劈|CPU|电量|崩|炸|震撼|麻了/.test(cap)) return 'lightning';
+    if (/哭|泪|呜呜|破防|委屈死了|心碎|难过|求哄/.test(cap)) return 'tears';
+    if (/女王|大佬|封神|王者|冠军|老板|榜一|VIP/.test(cap)) return 'crown';
+    if (/晕|转圈|过载|灵魂出窍|蒙|懵|醉|糊涂|烧干/.test(cap)) return 'dizzy';
+    if (/星星眼|好喜欢|真香|必入|惊艳|闪亮|爱了|哇/.test(cap)) return 'star-eyes';
+    if (/害羞|脸红|不好意思|羞|暗恋|摸头|晚安/.test(cap)) return 'blush';
     if (/震惊|真的假的|惊呆|观察|啊\?|什么|问号|懂/.test(cap)) return 'question';
     if (/已老实|委屈|放过|摸鱼|稳定|无语|尴尬|求饶/.test(cap)) return 'sweat';
     if (/贴贴|抱抱|比心|哄我|偷看|爱你|心动|甜/.test(cap)) return 'heart';
@@ -494,6 +516,90 @@ function buildDecalSvg(decal: StickerDecalId, canvasSize: number, textPosition: 
           <circle cx="46" cy="46" r="7" fill="#FBBF24"/>
         </g>`;
       break;
+    case 'tears':
+      shapes = `
+        <g transform="translate(${tx + 2}, ${ty + 4})">
+          <g stroke="#FFFFFF" stroke-width="11" stroke-linejoin="round" fill="#38BDF8">
+            <path d="M16 48 C22 22 44 10 62 12 C50 24 44 36 38 56 C34 66 20 66 16 56 Z"/>
+            <path d="M44 62 C54 42 74 34 90 38 C78 48 70 60 64 76 C60 85 46 84 43 74 Z"/>
+            <circle cx="76" cy="18" r="7"/>
+          </g>
+          <path d="M16 48 C22 22 44 10 62 12 C50 24 44 36 38 56 C34 66 20 66 16 56 Z"
+            fill="#38BDF8" stroke="#0284C7" stroke-width="3" stroke-linejoin="round"/>
+          <path d="M44 62 C54 42 74 34 90 38 C78 48 70 60 64 76 C60 85 46 84 43 74 Z"
+            fill="#0EA5E9" stroke="#0369A1" stroke-width="3" stroke-linejoin="round"/>
+          <circle cx="76" cy="18" r="6.5" fill="#7DD3FC" stroke="#0284C7" stroke-width="2.5"/>
+          <path d="M26 48 C30 34 38 25 48 20" fill="none" stroke="#E0F2FE" stroke-width="4" stroke-linecap="round"/>
+          <path d="M54 66 C59 54 67 48 76 44" fill="none" stroke="#E0F2FE" stroke-width="3.5" stroke-linecap="round"/>
+        </g>`;
+      break;
+    case 'lightning':
+      shapes = `
+        <g transform="translate(${tx + 8}, ${ty + 2}) rotate(8 42 46)">
+          <polygon points="50,4 16,52 40,52 28,90 74,40 48,40"
+            fill="#FACC15" stroke="#FFFFFF" stroke-width="13" stroke-linejoin="round"/>
+          <polygon points="50,4 16,52 40,52 28,90 74,40 48,40"
+            fill="#FACC15" stroke="#EA580C" stroke-width="3.5" stroke-linejoin="round"/>
+          <polygon points="48,15 28,46 44,46 37,72 62,45 45,45" fill="#FEF08A"/>
+        </g>`;
+      break;
+    case 'crown':
+      shapes = `
+        <g transform="translate(${tx + 2}, ${ty + 10}) rotate(10 46 38)">
+          <path d="M12 68 L8 24 L30 42 L46 14 L62 42 L84 24 L80 68 Z"
+            fill="#FBBF24" stroke="#FFFFFF" stroke-width="12" stroke-linejoin="round"/>
+          <path d="M12 68 L8 24 L30 42 L46 14 L62 42 L84 24 L80 68 Z"
+            fill="#FBBF24" stroke="#D97706" stroke-width="3.5" stroke-linejoin="round"/>
+          <rect x="12" y="62" width="68" height="10" rx="5" fill="#F59E0B" stroke="#B45309" stroke-width="2.5"/>
+          <circle cx="8" cy="21" r="5.5" fill="#FDE047" stroke="#D97706" stroke-width="2"/>
+          <circle cx="46" cy="11" r="6.5" fill="#FDE047" stroke="#D97706" stroke-width="2"/>
+          <circle cx="84" cy="21" r="5.5" fill="#FDE047" stroke="#D97706" stroke-width="2"/>
+          <circle cx="46" cy="52" r="5.5" fill="#EF4444" stroke="#FFFFFF" stroke-width="2"/>
+          <circle cx="26" cy="54" r="4" fill="#38BDF8"/>
+          <circle cx="66" cy="54" r="4" fill="#38BDF8"/>
+        </g>`;
+      break;
+    case 'blush':
+      shapes = `
+        <g transform="translate(${tx + 2}, ${ty + 16}) rotate(-6 46 32)">
+          <ellipse cx="46" cy="34" rx="40" ry="24" fill="#FDA4AF" stroke="#FFFFFF" stroke-width="12"/>
+          <ellipse cx="46" cy="34" rx="39" ry="23" fill="#FDA4AF" stroke="#FB7185" stroke-width="3"/>
+          <g stroke="#F43F5E" stroke-width="5.5" stroke-linecap="round">
+            <path d="M22 44 L34 22"/>
+            <path d="M40 46 L52 22"/>
+            <path d="M58 44 L70 22"/>
+          </g>
+        </g>`;
+      break;
+    case 'dizzy':
+      shapes = `
+        <g transform="translate(${tx + 4}, ${ty + 4})">
+          <path d="M46 46 C46 39 54 39 55 46 C56 56 42 60 35 52 C27 42 33 27 46 25 C63 22 74 37 71 54 C67 74 44 82 26 73 C10 64 7 42 16 24"
+            fill="none" stroke="#FFFFFF" stroke-width="17" stroke-linecap="round"/>
+          <path d="M46 46 C46 39 54 39 55 46 C56 56 42 60 35 52 C27 42 33 27 46 25 C63 22 74 37 71 54 C67 74 44 82 26 73 C10 64 7 42 16 24"
+            fill="none" stroke="#9333EA" stroke-width="8" stroke-linecap="round"/>
+          <circle cx="76" cy="20" r="6" fill="#F59E0B" stroke="#FFFFFF" stroke-width="4.5"/>
+          <circle cx="76" cy="20" r="5" fill="#F59E0B"/>
+          <circle cx="20" cy="80" r="5" fill="#EC4899" stroke="#FFFFFF" stroke-width="4"/>
+          <circle cx="20" cy="80" r="4" fill="#EC4899"/>
+        </g>`;
+      break;
+    case 'star-eyes':
+      shapes = `
+        <g transform="translate(${tx + 2}, ${ty + 4})">
+          <polygon points="48,4 58,31 86,31 63,48 72,76 48,59 24,76 33,48 10,31 38,31"
+            fill="#FDE047" stroke="#FFFFFF" stroke-width="12" stroke-linejoin="round"/>
+          <polygon points="48,4 58,31 86,31 63,48 72,76 48,59 24,76 33,48 10,31 38,31"
+            fill="#FDE047" stroke="#EA580C" stroke-width="3.5" stroke-linejoin="round"/>
+          <polygon points="48,22 53,36 68,36 56,45 60,59 48,50 36,59 40,45 28,36 43,36"
+            fill="#FB7185"/>
+          <circle cx="48" cy="43" r="5" fill="#FFFFFF"/>
+          <polygon points="18,68 21,76 29,76 22,81 25,89 18,84 11,89 14,81 7,76 15,76"
+            fill="#38BDF8" stroke="#FFFFFF" stroke-width="6" stroke-linejoin="round"/>
+          <polygon points="18,68 21,76 29,76 22,81 25,89 18,84 11,89 14,81 7,76 15,76"
+            fill="#38BDF8"/>
+        </g>`;
+      break;
   }
 
   return Buffer.from(
@@ -501,7 +607,7 @@ function buildDecalSvg(decal: StickerDecalId, canvasSize: number, textPosition: 
   );
 }
 
-// ---------- 6 High-Craft Caption Styles ----------
+// ---------- 8 High-Craft Caption Styles ----------
 
 function buildCaptionSvg(
   caption: string,
@@ -515,7 +621,7 @@ function buildCaptionSvg(
 
   const units = estimateTextUnits(clean);
   let baseFont = units <= 4.2 ? 54 : units <= 6.5 ? 46 : units <= 8.5 ? 38 : 32;
-  if (style.captionStyle === 'meme-pop') {
+  if (style.captionStyle === 'meme-pop' || style.captionStyle === 'wechat-classic') {
     baseFont += 4;
   }
   if (style.textSize === 'large') {
@@ -626,6 +732,38 @@ function buildCaptionSvg(
             <rect x="${boxX + 5}" y="${boxY + 5}" width="${boxW - 10}" height="${boxH - 10}" rx="6" fill="none" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="2" stroke-dasharray="6 4"/>
             <text x="256" y="${baselineY}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${fontSize}" font-weight="900" fill="#FFFFFF">${safeText}</text>
           </g>
+        </svg>`
+      );
+    }
+
+    case 'wechat-classic': {
+      // Iconic WeChat group meme font: crisp bold #111111 fill + thick pure white stroke (layered for librsvg) + subtle drop shadow
+      return Buffer.from(
+        `<svg width="${canvasSize}" height="${canvasSize}" xmlns="http://www.w3.org/2000/svg">
+          <g>
+            <text x="256" y="${baselineY + 4}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${fontSize}" font-weight="900" fill="#000000" fill-opacity="0.22" stroke="#000000" stroke-opacity="0.22" stroke-width="16" stroke-linejoin="round">${safeText}</text>
+            <text x="256" y="${baselineY}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${fontSize}" font-weight="900" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="18" stroke-linejoin="round" stroke-linecap="round">${safeText}</text>
+            <text x="256" y="${baselineY}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${fontSize}" font-weight="900" fill="#111111">${safeText}</text>
+          </g>
+        </svg>`
+      );
+    }
+
+    case 'neon-glow': {
+      // Dark translucent neon pill + vivid cyan (#22D3EE) outer stroke / magenta (#F472B6) accent + crisp white core text
+      const rx = Math.round(pillH / 2);
+      return Buffer.from(
+        `<svg width="${canvasSize}" height="${canvasSize}" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <filter id="neonAura" x="-16%" y="-26%" width="132%" height="160%">
+              <feDropShadow dx="0" dy="0" stdDeviation="6" flood-color="#22D3EE" flood-opacity="0.55"/>
+            </filter>
+          </defs>
+          <rect x="${pillX - 4}" y="${pillY - 4}" width="${pillW + 8}" height="${pillH + 8}" rx="${rx + 4}" fill="none" stroke="#F472B6" stroke-width="4" stroke-opacity="0.88"/>
+          <rect x="${pillX}" y="${pillY}" width="${pillW}" height="${pillH}" rx="${rx}" fill="#0F172A" fill-opacity="0.90" stroke="#22D3EE" stroke-width="4.5" filter="url(#neonAura)"/>
+          <text x="258" y="${baselineY + 2}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${fontSize}" font-weight="900" fill="#F472B6" stroke="#F472B6" stroke-width="5" stroke-linejoin="round" fill-opacity="0.85" stroke-opacity="0.75">${safeText}</text>
+          <text x="256" y="${baselineY}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${fontSize}" font-weight="900" fill="#22D3EE" stroke="#22D3EE" stroke-width="6" stroke-linejoin="round">${safeText}</text>
+          <text x="256" y="${baselineY}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${fontSize}" font-weight="900" fill="#FFFFFF">${safeText}</text>
         </svg>`
       );
     }

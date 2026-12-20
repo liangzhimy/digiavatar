@@ -11,7 +11,10 @@ import type {
   GnmWorkerHealth,
   StickerAngleMode,
   StickerCameraAngleId,
+  StickerCaptionRewriteThemeId,
+  StickerCaptionRewriteThemeMeta,
   StickerCaptionStyle,
+  StickerComboGifRhythm,
   StickerCustomSlotDraft,
   StickerCutoutShape,
   StickerGifMotion,
@@ -64,6 +67,8 @@ const STYLE_PILLS: Array<{ id: GnmStickerStyleId; label: string; fullLabel: stri
   { id: 'chibi-3d', label: '3D 盲盒', fullLabel: '3D 潮玩 Q 版盲盒' },
   { id: 'crayon-doodle', label: '蜡笔涂鸦', fullLabel: '治愈系蜡笔手绘涂鸦' },
   { id: 'retro-pixel', label: '复古像素', fullLabel: '复古像素街机风' },
+  { id: 'plush-felt', label: '🧶 毛毡公仔', fullLabel: '羊毛毡手作毛绒公仔风' },
+  { id: 'ink-meme', label: '🖤 沙雕简笔', fullLabel: '黑白手绘沙雕简笔画风' },
 ];
 
 const POSTER_THEME_OPTIONS: Array<{
@@ -83,6 +88,31 @@ const CUSTOM_INSPIRATION_CHIPS: Array<{ label: string; idea: string }> = [
   { label: '☕ 周末咖啡约拍', idea: '周末约闺蜜去网红咖啡馆喝冰美式拍照打卡' },
 ];
 
+const DUO_CUSTOM_INSPIRATION_CHIPS: Array<{ label: string; idea: string }> = [
+  { label: '💕 情侣互怼日常', idea: '情侣日常一边互相嫌弃一边贴贴撒狗粮求抱抱' },
+  { label: '👯 闺蜜深夜吃瓜', idea: '和闺蜜深夜捧着奶茶疯狂吃瓜吐槽停不下来' },
+  { label: '💼 职场双人摸鱼', idea: '两个打工人搭子在工位眼神交流暗号摸鱼等下班' },
+];
+
+const COMBO_RHYTHM_OPTIONS: Array<{
+  id: StickerComboGifRhythm;
+  emoji: string;
+  label: string;
+  hint: string;
+}> = [
+  { id: 'rapid-ghost', emoji: '⚡', label: '鬼畜快闪', hint: '高速切镜洗脑魔性' },
+  { id: 'contrast-flip', emoji: '🎭', label: '反差变脸', hint: '蓄力停顿一秒反转' },
+  { id: 'dramatic-combo', emoji: '🔥', label: '戏精连招', hint: '节拍递进高燃连击' },
+];
+
+const DEFAULT_REWRITE_THEMES: StickerCaptionRewriteThemeMeta[] = [
+  { id: 'cantonese', label: '粤语靓仔梗', badge: '粤', desc: '地道广府口吻，系咪搞错啊靓仔' },
+  { id: 'sichuan', label: '川渝安逸梗', badge: '川', desc: '巴适得板、要得、莫挨老子' },
+  { id: 'unhinged-00s', label: '00后发疯文学', badge: '疯', desc: '已读乱回、优雅发疯、精神美丽' },
+  { id: 'office-snark', label: '职场阴阳怪气', badge: '班', desc: '好的收到、非常感谢、下班再说' },
+  { id: 'sweet-coquette', label: '甜妹撒娇精', badge: '甜', desc: '软萌贴贴、哼哼唧唧、求夸夸' },
+];
+
 interface ThemeMeta {
   id: GnmStickerScriptId;
   icon: string;
@@ -90,6 +120,7 @@ interface ThemeMeta {
   title: string;
   subtitle: string;
   captions: string[];
+  isDuo?: boolean;
 }
 
 const BUILTIN_THEMES: ThemeMeta[] = [
@@ -214,6 +245,63 @@ const BUILTIN_THEMES: ThemeMeta[] = [
   },
 ];
 
+const DUO_BUILTIN_THEMES: ThemeMeta[] = [
+  {
+    id: 'duo-couple',
+    icon: '💕',
+    shortLabel: '情侣贴贴',
+    title: '情侣贴贴日常',
+    subtitle: '贴贴撒娇、哄哄我、双向奔赴',
+    isDuo: true,
+    captions: [
+      '贴贴抱抱',
+      '哼！快哄我',
+      '今晚吃啥呀',
+      '锁死不放手',
+      '略略略互怼',
+      '双向奔赴！',
+      '谁先认错',
+      '合照撒狗粮',
+    ],
+  },
+  {
+    id: 'duo-bestie',
+    icon: '👯',
+    shortLabel: '闺蜜兄弟',
+    title: '闺蜜兄弟整活',
+    subtitle: '一起吃瓜、疯狂吐槽、绝佳默契',
+    isDuo: true,
+    captions: [
+      '快看这个瓜',
+      '懂的都懂',
+      '笑不活了！',
+      '干饭搭子冲',
+      '绝佳默契',
+      '姐妹顶峰见',
+      '谁也别想跑',
+      '友谊万岁',
+    ],
+  },
+  {
+    id: 'duo-office',
+    icon: '💼',
+    shortLabel: '职场搭子',
+    title: '职场摸鱼搭子',
+    subtitle: '暗号摸鱼、一起喝奶茶、下班冲锋',
+    isDuo: true,
+    captions: [
+      '走！喝奶茶',
+      '老板来了快撤',
+      '今天稳了',
+      '下班冲锋！',
+      '工位对暗号',
+      '一起摆烂吧',
+      '加班难兄难弟',
+      '已老实干活',
+    ],
+  },
+];
+
 function fileToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -229,7 +317,8 @@ function getScriptDefaultCaptions(
   count: 4 | 8 | 12
 ): string[] {
   const fromCatalog = scripts.find((s) => s.id === scriptId)?.captions || [];
-  const fromFallback = BUILTIN_THEMES.find((s) => s.id === scriptId)?.captions || [];
+  const fromFallback =
+    [...BUILTIN_THEMES, ...DUO_BUILTIN_THEMES].find((s) => s.id === scriptId)?.captions || [];
   const merged = [...fromCatalog];
   for (const cap of fromFallback) {
     if (merged.length >= count) break;
@@ -272,6 +361,13 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   const [productsData, setProductsData] = useState<GnmProductsOverviewResponse | null>(null);
 
   // 左侧主控区状态
+  const [duoMode, setDuoMode] = useState<'solo' | 'duo'>('solo');
+  const [partnerSourceMode, setPartnerSourceMode] = useState<'persona' | 'upload'>('persona');
+  const [partnerPersonaId, setPartnerPersonaId] = useState<string>('');
+  const [partnerImageDataUrl, setPartnerImageDataUrl] = useState<string>('');
+  const [partnerLabel, setPartnerLabel] = useState<string>('');
+  const [partnerDragOver, setPartnerDragOver] = useState(false);
+
   const [scriptId, setScriptId] = useState<GnmStickerScriptId>('office');
   const [styleId, setStyleId] = useState<GnmStickerStyleId>('realistic');
   const [angleMode, setAngleMode] = useState<StickerAngleMode>('cinematic-mix');
@@ -321,6 +417,16 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   const [regeneratingItem, setRegeneratingItem] = useState(false);
   const [generatingItemGif, setGeneratingItemGif] = useState(false);
   const [generatingPackGif, setGeneratingPackGif] = useState(false);
+  const [batchGeneratingGif, setBatchGeneratingGif] = useState(false);
+  const [activeProDrawer, setActiveProDrawer] = useState<'none' | 'combo' | 'rewrite'>('none');
+  const [comboSelectedIds, setComboSelectedIds] = useState<string[]>([]);
+  const [comboRhythm, setComboRhythm] = useState<StickerComboGifRhythm>('rapid-ghost');
+  const [generatingComboGif, setGeneratingComboGif] = useState(false);
+  const [rewritingThemeId, setRewritingThemeId] = useState<StickerCaptionRewriteThemeId | null>(
+    null
+  );
+  const [customRewriteTone, setCustomRewriteTone] = useState('');
+  const [reorderingItemId, setReorderingItemId] = useState<string | null>(null);
   const [showPackGifBanner, setShowPackGifBanner] = useState(false);
   const [previewGifItemIds, setPreviewGifItemIds] = useState<Record<string, boolean>>({});
   const [updatingPoster, setUpdatingPoster] = useState(false);
@@ -383,7 +489,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
     void loadData();
   }, [loadData]);
 
-  // 合并后端下发词库与本地 7 套兜底主题，保证全部 7 个内置主题都能稳定展示
+  // 合并后端下发词库与本地 7 套兜底主题 + 3 套双人主题
   const mergedBuiltinThemes = useMemo(() => {
     const catalog = productsData?.catalogs.stickerScripts || [];
     return BUILTIN_THEMES.map((base) => {
@@ -398,12 +504,87 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
     });
   }, [productsData]);
 
+  const mergedDuoThemes = useMemo(() => {
+    const catalog = productsData?.catalogs.stickerScripts || [];
+    return DUO_BUILTIN_THEMES.map((base) => {
+      const remote = catalog.find((c) => c.id === base.id);
+      if (!remote) return base;
+      return {
+        ...base,
+        title: remote.title || base.title,
+        subtitle: remote.subtitle || base.subtitle,
+        captions: remote.captions?.length ? remote.captions : base.captions,
+        isDuo: true,
+      };
+    });
+  }, [productsData]);
+
+  const allMergedThemes = useMemo(
+    () => [...mergedBuiltinThemes, ...mergedDuoThemes],
+    [mergedBuiltinThemes, mergedDuoThemes]
+  );
+
+  const rewriteThemes = useMemo<StickerCaptionRewriteThemeMeta[]>(() => {
+    const remote = productsData?.catalogs.stickerCaptionRewriteThemes;
+    if (Array.isArray(remote) && remote.length > 0) {
+      return remote.filter((t) => t.id !== 'custom');
+    }
+    return DEFAULT_REWRITE_THEMES;
+  }, [productsData]);
+
   // 当主题或张数变化时，同步默认预填文案
   useEffect(() => {
     if (scriptId === 'custom' || scriptId === 'mix-pick') return;
-    setDraftCaptions(getScriptDefaultCaptions(scriptId, mergedBuiltinThemes, count));
+    setDraftCaptions(getScriptDefaultCaptions(scriptId, allMergedThemes, count));
     setCaptionsDirty(false);
-  }, [scriptId, count, mergedBuiltinThemes]);
+  }, [scriptId, count, allMergedThemes]);
+
+  // 双人模式下默认挑选另一位已有数字人作为角色 B
+  const partnerCandidates = useMemo(() => {
+    const others = personas.filter((p) => p.id !== persona?.id);
+    return others.length > 0 ? others : personas;
+  }, [personas, persona?.id]);
+
+  useEffect(() => {
+    if (duoMode !== 'duo' || partnerSourceMode !== 'persona') return;
+    if (partnerCandidates.length === 0) {
+      setPartnerSourceMode('upload');
+      return;
+    }
+    const stillValid = partnerCandidates.some((p) => p.id === partnerPersonaId);
+    if (!stillValid) {
+      const fallback = partnerCandidates[0]!;
+      setPartnerPersonaId(fallback.id);
+      setPartnerLabel(fallback.name);
+    }
+  }, [duoMode, partnerSourceMode, partnerCandidates, partnerPersonaId]);
+
+  const selectedPartnerPersona = useMemo(
+    () => personas.find((p) => p.id === partnerPersonaId) || null,
+    [personas, partnerPersonaId]
+  );
+
+  const handleToggleDuoMode = (nextMode: 'solo' | 'duo') => {
+    if (nextMode === duoMode || isGenerating) return;
+    setDuoMode(nextMode);
+    setErrorMsg(null);
+    setCustomPlan(null);
+    if (nextMode === 'duo') {
+      setScriptId('duo-couple');
+      const otherPersona = personas.find((p) => p.id !== persona?.id);
+      if (otherPersona) {
+        setPartnerSourceMode('persona');
+        setPartnerPersonaId(otherPersona.id);
+        setPartnerLabel((prev) => prev.trim() || otherPersona.name);
+      } else if (personas.length === 0) {
+        setPartnerSourceMode('upload');
+      } else if (!partnerPersonaId && personas[0]) {
+        setPartnerSourceMode('upload');
+      }
+    } else {
+      setScriptId('office');
+    }
+  };
 
   const filteredPacks = useMemo(() => {
     const all = productsData?.stickerPacks || [];
@@ -425,12 +606,33 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
     });
   }, [filteredPacks, persona, sourceMode]);
 
-  // 切换套包时重置横幅与动图切换态
+  // 切换套包时重置横幅、动图切换态与合体选图
   const activePackId = activePack?.id;
   useEffect(() => {
     setShowPackGifBanner(false);
     setPreviewGifItemIds({});
+    setActiveProDrawer('none');
   }, [activePackId]);
+
+  useEffect(() => {
+    if (!activePack) {
+      setComboSelectedIds([]);
+      return;
+    }
+    const validIds = new Set(activePack.items.map((it) => it.id));
+    if (activePack.comboGifRhythm) {
+      setComboRhythm(activePack.comboGifRhythm);
+    }
+    setComboSelectedIds((prev) => {
+      const kept = prev.filter((id) => validIds.has(id)).slice(0, 4);
+      if (kept.length >= 2) return kept;
+      const fromSaved = (activePack.comboGifItemIds || [])
+        .filter((id) => validIds.has(id))
+        .slice(0, 4);
+      if (fromSaved.length >= 2) return fromSaved;
+      return activePack.items.slice(0, Math.min(4, activePack.items.length)).map((it) => it.id);
+    });
+  }, [activePack?.id, activePack?.items, activePack?.comboGifItemIds, activePack?.comboGifRhythm]);
 
   const isOnline = Boolean(health?.reachable);
   const isGenerating = startingJob || activeJob?.status === 'running';
@@ -459,6 +661,55 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
     },
     [onNotify]
   );
+
+  const loadPartnerFile = useCallback(
+    async (file: File, sourceHint: 'select' | 'drop' | 'paste' = 'select') => {
+      if (!file.type.startsWith('image/')) {
+        setErrorMsg('请上传常见图片格式（JPG / PNG / WebP）的清晰正面照片作为搭子角色 B');
+        return;
+      }
+      try {
+        setErrorMsg(null);
+        const dataUrl = await fileToDataUrl(file);
+        setPartnerImageDataUrl(dataUrl);
+        if (file.name && !/^image\.(png|jpe?g|webp)$/i.test(file.name)) {
+          setPartnerLabel((prev) => prev.trim() || file.name.replace(/\.[^.]+$/, ''));
+        }
+        if (sourceHint === 'paste') {
+          onNotify('已粘贴搭子角色 B 照片，点击一键生成即可拍双人合体表情包！');
+        } else if (sourceHint === 'drop') {
+          onNotify('已拖入搭子角色 B 照片，点击一键生成即可拍双人合体表情包！');
+        }
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : '读取搭子照片失败');
+      }
+    },
+    [onNotify]
+  );
+
+  // 双人上传模式下支持直接 Cmd+V / Ctrl+V 粘贴搭子照片
+  useEffect(() => {
+    if (duoMode !== 'duo' || partnerSourceMode !== 'upload' || isGenerating || memeStealOpen) {
+      return;
+    }
+    const handlePaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items || items.length === 0) return;
+      for (let i = 0; i < items.length; i++) {
+        const clipItem = items[i];
+        if (clipItem && clipItem.type.startsWith('image/')) {
+          const file = clipItem.getAsFile();
+          if (file) {
+            e.preventDefault();
+            void loadPartnerFile(file, 'paste');
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  }, [duoMode, partnerSourceMode, isGenerating, memeStealOpen, loadPartnerFile]);
 
   // 自拍模式下支持直接 Cmd+V / Ctrl+V 粘贴截图或照片
   useEffect(() => {
@@ -593,6 +844,17 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
       return;
     }
 
+    if (duoMode === 'duo') {
+      if (partnerSourceMode === 'persona' && !partnerPersonaId) {
+        setErrorMsg('双人模式请先选择一位搭子数字人，或切到「上传照片」拖入/粘贴朋友照片');
+        return;
+      }
+      if (partnerSourceMode === 'upload' && !partnerImageDataUrl) {
+        setErrorMsg('双人模式请先上传或 Cmd+V 粘贴搭子角色 B 的清晰照片');
+        return;
+      }
+    }
+
     let resolvedPlan = customPlan;
     if (scriptId === 'custom') {
       if (!resolvedPlan || resolvedPlan.slots.length === 0) {
@@ -668,12 +930,27 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
           ? '自选戏精表情拼盘'
           : undefined;
 
+    const duoPartnerPayload =
+      duoMode === 'duo'
+        ? partnerSourceMode === 'upload'
+          ? {
+              partnerImageDataUrl,
+              partnerLabel: partnerLabel.trim() || '搭子',
+            }
+          : {
+              partnerPersonaId,
+              partnerLabel:
+                partnerLabel.trim() || selectedPartnerPersona?.name || '搭子',
+            }
+        : {};
+
     try {
       const { job } = await api.startGnmStickerPackJob(
         sourceMode === 'selfie'
           ? {
               selfieDataUrl,
               subjectName: selfieName.trim() || '我的自拍',
+              ...duoPartnerPayload,
               scriptId,
               styleId,
               count: effectiveCount,
@@ -686,6 +963,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
             }
           : {
               personaId: persona!.id,
+              ...duoPartnerPayload,
               scriptId,
               styleId,
               count: effectiveCount,
@@ -1091,6 +1369,125 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
     }
   };
 
+  const handleBatchGenerateGifs = async () => {
+    if (!activePack || batchGeneratingGif) return;
+    const allHaveGif =
+      activePack.items.length > 0 && activePack.items.every((it) => Boolean(it.gifUrl));
+    setBatchGeneratingGif(true);
+    setErrorMsg(null);
+    try {
+      const res = await api.batchGenerateGnmStickerGifs(activePack.id, {
+        motion: 'auto',
+        overwriteExisting: allHaveGif,
+      });
+      syncUpdatedPack(res.pack);
+      const nextPreviewMap: Record<string, boolean> = {};
+      for (const it of res.pack.items) {
+        if (it.gifUrl) nextPreviewMap[it.id] = true;
+      }
+      setPreviewGifItemIds(nextPreviewMap);
+      onNotify(
+        `⚡ 0 算力智能匹配节奏，已合成 ${res.generatedCount} 枚微信动图（${res.timingSec}s）！可直接去「微信试发」或一键打包 ZIP。`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '批量合成全套微信动图失败');
+    } finally {
+      setBatchGeneratingGif(false);
+    }
+  };
+
+  const handleToggleComboItem = (itemId: string) => {
+    setComboSelectedIds((prev) => {
+      if (prev.includes(itemId)) {
+        return prev.filter((id) => id !== itemId);
+      }
+      if (prev.length >= 4) {
+        onNotify('鬼畜变脸合体最多挑选 4 枚表情，请先取消 1 枚再选');
+        return prev;
+      }
+      return [...prev, itemId];
+    });
+  };
+
+  const handleGenerateComboGif = async () => {
+    if (!activePack || generatingComboGif) return;
+    if (comboSelectedIds.length < 2 || comboSelectedIds.length > 4) {
+      setErrorMsg('请先挑选 2～4 枚表情再合成鬼畜变脸合体 GIF');
+      return;
+    }
+    setGeneratingComboGif(true);
+    setErrorMsg(null);
+    try {
+      const res = await api.generateGnmStickerComboGif(activePack.id, {
+        itemIds: comboSelectedIds,
+        rhythm: comboRhythm,
+      });
+      syncUpdatedPack(res.pack);
+      const sizeKb = Math.max(1, Math.round(res.sizeBytes / 1024));
+      onNotify(
+        `🎬 变脸鬼畜合体 GIF 已生成（${res.itemIds.length} 枚连变 · ${sizeKb}KB · ${res.timingSec}s），已自动加入「💬 微信试发」托盘首位！`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '合成鬼畜变脸合体 GIF 失败');
+    } finally {
+      setGeneratingComboGif(false);
+    }
+  };
+
+  const handleRewritePackCaptions = async (themeId: StickerCaptionRewriteThemeId) => {
+    if (!activePack || rewritingThemeId) return;
+    if (themeId === 'custom' && !customRewriteTone.trim()) {
+      setErrorMsg('请先输入自定义换梗口吻（例如：东北老铁 / 古风文言文 / 霸道总裁）');
+      return;
+    }
+    setRewritingThemeId(themeId);
+    setErrorMsg(null);
+    try {
+      const res = await api.rewriteGnmStickerPackCaptions(activePack.id, {
+        themeId,
+        customTone: themeId === 'custom' ? customRewriteTone.trim() : undefined,
+      });
+      syncUpdatedPack(res.pack);
+      onNotify(
+        `🗣️ 已按「${res.themeLabel}」0 算力改写全套 ${res.pack.items.length} 枚配文并刷新海报（${res.timingSec}s）！`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '0 算力一键全套换梗失败');
+    } finally {
+      setRewritingThemeId(null);
+    }
+  };
+
+  const handleReorderItem = async (
+    e: React.MouseEvent,
+    index: number,
+    direction: -1 | 1
+  ) => {
+    e.stopPropagation();
+    if (!activePack || reorderingItemId) return;
+    const targetIdx = index + direction;
+    if (targetIdx < 0 || targetIdx >= activePack.items.length) return;
+    const movedItem = activePack.items[index];
+    if (!movedItem) return;
+
+    const nextIds = activePack.items.map((it) => it.id);
+    const temp = nextIds[index]!;
+    nextIds[index] = nextIds[targetIdx]!;
+    nextIds[targetIdx] = temp;
+
+    setReorderingItemId(movedItem.id);
+    setErrorMsg(null);
+    try {
+      const { pack } = await api.reorderGnmStickerItems(activePack.id, nextIds);
+      syncUpdatedPack(pack);
+      onNotify('已调整贴纸排序，炫耀海报已同步刷新！');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '调整贴纸顺序失败');
+    } finally {
+      setReorderingItemId(null);
+    }
+  };
+
   const handleSwitchPosterTheme = async (theme: StickerPosterTheme) => {
     if (!activePack || updatingPoster) return;
     setUpdatingPoster(true);
@@ -1159,6 +1556,10 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
 
   const subjectDisplayName =
     sourceMode === 'selfie' ? selfieName.trim() || '自拍' : persona?.name || '角色';
+  const partnerDisplayName =
+    partnerLabel.trim() ||
+    (partnerSourceMode === 'persona' ? selectedPartnerPersona?.name : '') ||
+    '搭子';
 
   const editingItemIndex = useMemo(() => {
     if (!activePack || !editingItemId) return -1;
@@ -1175,15 +1576,22 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   const activePackGifSrc = activePack?.packGifUrl
     ? withStickerCacheBust(activePack.packGifUrl, posterVersion)
     : '';
+  const activeComboGifSrc = activePack?.comboGifUrl
+    ? withStickerCacheBust(activePack.comboGifUrl, posterVersion)
+    : '';
+  const activePackGifCount = useMemo(
+    () => (activePack ? activePack.items.filter((it) => Boolean(it.gifUrl)).length : 0),
+    [activePack]
+  );
 
   const editedDraftCount = useMemo(() => {
     if (scriptId === 'custom' || scriptId === 'mix-pick') return 0;
-    const defaults = getScriptDefaultCaptions(scriptId, mergedBuiltinThemes, count);
+    const defaults = getScriptDefaultCaptions(scriptId, allMergedThemes, count);
     return draftCaptions.reduce(
       (acc, val, idx) => (val.trim() !== (defaults[idx] || '').trim() ? acc + 1 : acc),
       0
     );
-  }, [draftCaptions, scriptId, mergedBuiltinThemes, count]);
+  }, [draftCaptions, scriptId, allMergedThemes, count]);
 
   const liveJobDraftCaptions = useMemo(() => {
     if (scriptId === 'mix-pick' && mixPickSlots.length > 0) {
@@ -1220,7 +1628,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
               <span className="gnm-lab-badge">AI Studio</span>
             </div>
             <div className="gnm-card-sub">
-              8 大戏精视角 · 32+ 表情图鉴 · 自由拼盘追加 · 动态 GIF · 微信群聊试发
+              单人 / 双人 CP 合体 · 7 款爆款画风 · 0 算力批量动图 / 变脸合体 / 一键换梗 · 微信试发
             </div>
           </div>
         </div>
@@ -1241,27 +1649,259 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
         {errorMsg && <div className="gnm-error-banner">{errorMsg}</div>}
 
         <div className="gnm-split-grid">
-          {/* 左侧：紧凑首屏主控（7+1 主题 + 5 款画风 + 贴纸底形 + 主按钮稳居 800px 首屏内） */}
+          {/* 左侧：紧凑首屏主控（单/双人切换 + 主题 + 7 款画风 + 视角/底形 + 主按钮稳居首屏内） */}
           <div className="gnm-card gnm-control-stack gnm-sticker-left-card">
+            {/* 单人 / 双人 CP 紧凑模式切换条 */}
+            <div
+              className="gnm-segmented-2 gnm-segmented-compact gnm-duo-mode-toggle"
+              role="radiogroup"
+              aria-label="表情包人物模式"
+              data-testid="sticker-duo-mode-toggle"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={duoMode === 'solo'}
+                className={`gnm-segmented-btn ${duoMode === 'solo' ? 'active' : ''}`}
+                disabled={isGenerating}
+                onClick={() => handleToggleDuoMode('solo')}
+                data-testid="sticker-mode-solo-btn"
+              >
+                👤 单人表情
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={duoMode === 'duo'}
+                className={`gnm-segmented-btn gnm-duo-tab-btn ${duoMode === 'duo' ? 'active' : ''}`}
+                disabled={isGenerating}
+                onClick={() => handleToggleDuoMode('duo')}
+                data-testid="sticker-mode-duo-btn"
+              >
+                👥 双人 CP/搭子
+              </button>
+            </div>
+
+            {/* 双人模式：紧凑搭子 / CP 角色 B 选择器 */}
+            {duoMode === 'duo' && (
+              <div className="gnm-duo-partner-card" data-testid="sticker-duo-partner-picker">
+                <div className="gnm-duo-partner-header">
+                  <div className="gnm-duo-partner-title">
+                    <span>👥 搭子 / CP 角色 B</span>
+                    <span className="gnm-duo-role-a-hint">主角色 A：{subjectDisplayName}</span>
+                  </div>
+                  <div className="gnm-duo-source-pills" role="group" aria-label="角色B来源">
+                    <button
+                      type="button"
+                      className={`gnm-duo-source-btn ${partnerSourceMode === 'persona' ? 'active' : ''}`}
+                      disabled={isGenerating || partnerCandidates.length === 0}
+                      onClick={() => setPartnerSourceMode('persona')}
+                      data-testid="sticker-partner-source-persona"
+                    >
+                      选数字人
+                    </button>
+                    <button
+                      type="button"
+                      className={`gnm-duo-source-btn ${partnerSourceMode === 'upload' ? 'active' : ''}`}
+                      disabled={isGenerating}
+                      onClick={() => setPartnerSourceMode('upload')}
+                      data-testid="sticker-partner-source-upload"
+                    >
+                      传照片/粘贴
+                    </button>
+                  </div>
+                </div>
+
+                {partnerSourceMode === 'persona' ? (
+                  <div className="gnm-duo-partner-row">
+                    {selectedPartnerPersona?.coverImageUrl ? (
+                      <img
+                        src={selectedPartnerPersona.coverImageUrl}
+                        alt={selectedPartnerPersona.name}
+                        className="gnm-duo-partner-avatar"
+                      />
+                    ) : (
+                      <div className="gnm-duo-partner-avatar placeholder">B</div>
+                    )}
+                    <div className="gnm-duo-partner-fields">
+                      <select
+                        className="gnm-select gnm-duo-select"
+                        value={partnerPersonaId}
+                        disabled={isGenerating || partnerCandidates.length === 0}
+                        aria-label="选择搭子数字人"
+                        data-testid="sticker-partner-persona-select"
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          setPartnerPersonaId(nextId);
+                          const picked = personas.find((p) => p.id === nextId);
+                          if (picked) setPartnerLabel(picked.name);
+                        }}
+                      >
+                        {partnerCandidates.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                            {p.id === persona?.id ? '（当前角色）' : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        className="gnm-input gnm-duo-nickname-input"
+                        maxLength={12}
+                        value={partnerLabel}
+                        disabled={isGenerating}
+                        onChange={(e) => setPartnerLabel(e.target.value)}
+                        placeholder="搭子昵称（如：对象 / 闺蜜 / 搭子）"
+                        data-testid="sticker-partner-label-input"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="gnm-duo-upload-stack">
+                    {partnerImageDataUrl ? (
+                      <div
+                        className={`gnm-duo-partner-row ${partnerDragOver ? 'drag-over' : ''}`}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          if (!isGenerating) setPartnerDragOver(true);
+                        }}
+                        onDragLeave={(e) => {
+                          e.preventDefault();
+                          setPartnerDragOver(false);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          setPartnerDragOver(false);
+                          if (isGenerating) return;
+                          const f = e.dataTransfer.files?.[0];
+                          if (f) void loadPartnerFile(f, 'drop');
+                        }}
+                      >
+                        <img
+                          src={partnerImageDataUrl}
+                          alt="搭子照片预览"
+                          className="gnm-duo-partner-avatar"
+                        />
+                        <div className="gnm-duo-partner-fields">
+                          <input
+                            type="text"
+                            className="gnm-input gnm-duo-nickname-input"
+                            maxLength={12}
+                            value={partnerLabel}
+                            disabled={isGenerating}
+                            onChange={(e) => setPartnerLabel(e.target.value)}
+                            placeholder="搭子昵称（如：闺蜜小美 / 对象）"
+                            data-testid="sticker-partner-label-input"
+                          />
+                          <div className="gnm-duo-upload-btns">
+                            <label className="gnm-btn small">
+                              更换照片
+                              <input
+                                type="file"
+                                accept="image/*"
+                                style={{ display: 'none' }}
+                                disabled={isGenerating}
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  if (f) void loadPartnerFile(f, 'select');
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              className="gnm-btn small"
+                              disabled={isGenerating}
+                              onClick={() => setPartnerImageDataUrl('')}
+                            >
+                              清除
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <label
+                          className={`gnm-duo-dropzone ${partnerDragOver ? 'drag-over' : ''}`}
+                          data-testid="sticker-partner-dropzone"
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            if (!isGenerating) setPartnerDragOver(true);
+                          }}
+                          onDragLeave={(e) => {
+                            e.preventDefault();
+                            setPartnerDragOver(false);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setPartnerDragOver(false);
+                            if (isGenerating) return;
+                            const f = e.dataTransfer.files?.[0];
+                            if (f) void loadPartnerFile(f, 'drop');
+                          }}
+                        >
+                          <span className="gnm-duo-dropzone-title">
+                            {partnerDragOver
+                              ? '松手载入搭子照片'
+                              : '📷 上传朋友 / CP 清晰正面照'}
+                          </span>
+                          <span className="gnm-duo-dropzone-hint">
+                            支持拖入或直接按 <code>Cmd+V</code> 粘贴
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            style={{ display: 'none' }}
+                            disabled={isGenerating}
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f) void loadPartnerFile(f, 'select');
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                        <input
+                          type="text"
+                          className="gnm-input gnm-duo-nickname-input"
+                          maxLength={12}
+                          value={partnerLabel}
+                          disabled={isGenerating}
+                          onChange={(e) => setPartnerLabel(e.target.value)}
+                          placeholder="搭子昵称（如：对象 / 闺蜜 / 职场搭子）"
+                          data-testid="sticker-partner-label-input"
+                        />
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="gnm-field">
               <div className="gnm-field-label">
-                <span>1. 选择主题</span>
-                <button
-                  type="button"
-                  className={`gnm-mix-pick-trigger ${scriptId === 'mix-pick' ? 'active' : ''}`}
-                  disabled={isGenerating}
-                  onClick={() => setPickerModalMode('mix-pick')}
-                  data-testid="sticker-mix-pick-trigger"
-                  title="从 32+ 表情与 8 大戏精视角图鉴中自由挑选 4/8/12 枚"
-                >
-                  🎭 32+ 自选表情拼盘
-                  {scriptId === 'mix-pick' && mixPickSlots.length > 0
-                    ? ` (${mixPickSlots.length})`
-                    : ''}
-                </button>
+                <span>{duoMode === 'duo' ? '1. 选择双人剧本' : '1. 选择主题'}</span>
+                {duoMode === 'solo' && (
+                  <button
+                    type="button"
+                    className={`gnm-mix-pick-trigger ${scriptId === 'mix-pick' ? 'active' : ''}`}
+                    disabled={isGenerating}
+                    onClick={() => setPickerModalMode('mix-pick')}
+                    data-testid="sticker-mix-pick-trigger"
+                    title="从 32+ 表情与 8 大戏精视角图鉴中自由挑选 4/8/12 枚"
+                  >
+                    🎭 32+ 自选表情拼盘
+                    {scriptId === 'mix-pick' && mixPickSlots.length > 0
+                      ? ` (${mixPickSlots.length})`
+                      : ''}
+                  </button>
+                )}
               </div>
-              <div className="gnm-theme-grid-8" role="radiogroup" aria-label="表情包主题">
-                {mergedBuiltinThemes.map((sc) => (
+              <div
+                className={duoMode === 'duo' ? 'gnm-theme-grid-duo' : 'gnm-theme-grid-8'}
+                role="radiogroup"
+                aria-label={duoMode === 'duo' ? '双人表情包剧本' : '表情包主题'}
+              >
+                {(duoMode === 'duo' ? mergedDuoThemes : mergedBuiltinThemes).map((sc) => (
                   <button
                     key={sc.id}
                     type="button"
@@ -1270,6 +1910,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                     className={`gnm-theme-pill ${scriptId === sc.id ? 'active' : ''}`}
                     onClick={() => setScriptId(sc.id)}
                     disabled={isGenerating}
+                    data-testid={`sticker-theme-${sc.id}`}
                     title={`${sc.title}：${sc.captions.slice(0, 4).join(' / ')}`}
                   >
                     <span className="gnm-theme-pill-icon">{sc.icon}</span>
@@ -1284,10 +1925,16 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                   onClick={() => setScriptId('custom')}
                   disabled={isGenerating}
                   data-testid="sticker-theme-custom"
-                  title="输入一句话脑洞，AI 实时策划全套微表情与神态文案"
+                  title={
+                    duoMode === 'duo'
+                      ? '输入一句话双人互动脑洞，AI 实时策划全套双人神态与互怼文案'
+                      : '输入一句话脑洞，AI 实时策划全套微表情与神态文案'
+                  }
                 >
                   <span className="gnm-theme-pill-icon">✨</span>
-                  <span className="gnm-theme-pill-label">AI 一句话定制</span>
+                  <span className="gnm-theme-pill-label">
+                    {duoMode === 'duo' ? 'AI 定制双人' : 'AI 一句话定制'}
+                  </span>
                 </button>
               </div>
 
@@ -1336,25 +1983,31 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                           void handlePlanCustomScript();
                         }
                       }}
-                      placeholder="输入你的脑洞，例如：猫奴程序员周五催需求、周末约闺蜜喝咖啡…"
+                      placeholder={
+                        duoMode === 'duo'
+                          ? '输入双人脑洞，例如：情侣互怼撒狗粮、闺蜜深夜喝奶茶吃瓜…'
+                          : '输入你的脑洞，例如：猫奴程序员周五催需求、周末约闺蜜喝咖啡…'
+                      }
                     />
                   </div>
 
                   <div className="gnm-chip-row">
-                    {CUSTOM_INSPIRATION_CHIPS.map((chip) => (
-                      <button
-                        key={chip.label}
-                        type="button"
-                        className="gnm-chip gnm-inspiration-chip"
-                        disabled={isGenerating || planningScript}
-                        onClick={() => {
-                          setCustomIdea(chip.idea);
-                          setCustomPlan(null);
-                        }}
-                      >
-                        {chip.label}
-                      </button>
-                    ))}
+                    {(duoMode === 'duo' ? DUO_CUSTOM_INSPIRATION_CHIPS : CUSTOM_INSPIRATION_CHIPS).map(
+                      (chip) => (
+                        <button
+                          key={chip.label}
+                          type="button"
+                          className="gnm-chip gnm-inspiration-chip"
+                          disabled={isGenerating || planningScript}
+                          onClick={() => {
+                            setCustomIdea(chip.idea);
+                            setCustomPlan(null);
+                          }}
+                        >
+                          {chip.label}
+                        </button>
+                      )
+                    )}
                   </div>
 
                   <button
@@ -1413,9 +2066,9 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
 
             <div className="gnm-field">
               <div className="gnm-field-label">
-                <span>2. 画风风格（5 款）</span>
+                <span>2. 画风风格（7 款）</span>
               </div>
-              <div className="gnm-style-chips-5" role="radiogroup" aria-label="画风风格">
+              <div className="gnm-style-chips-7" role="radiogroup" aria-label="画风风格">
                 {STYLE_PILLS.map((st) => (
                   <button
                     key={st.id}
@@ -1425,6 +2078,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                     className={`gnm-style-chip-btn ${styleId === st.id ? 'active' : ''}`}
                     onClick={() => setStyleId(st.id)}
                     disabled={isGenerating}
+                    data-testid={`sticker-style-${st.id}`}
                     title={st.fullLabel}
                   >
                     {st.label}
@@ -1453,7 +2107,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                     data-testid="sticker-angle-mode-mix"
                     title="自动混排 0.5x 广角贴脸、高机位俯拍、角落探头、手势/道具等 8 大戏精视角"
                   >
-                    🎬 多视角戏精
+                    ✦ 多视角戏精
                   </button>
                   <button
                     type="button"
@@ -1502,9 +2156,11 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                 ? activeJob?.phaseLabel || `正在生成 ${heroDisplayCount} 枚表情包…`
                 : planningScript
                   ? 'AI 策划剧本中…'
-                  : scriptId === 'mix-pick' && mixPickSlots.length > 0
-                    ? `✨ 一键生成「${subjectDisplayName}」${heroDisplayCount} 枚拼盘`
-                    : `✨ 一键生成「${subjectDisplayName}」${heroDisplayCount} 枚表情包`}
+                  : duoMode === 'duo'
+                    ? `✨ 一键生成 ${heroDisplayCount} 枚双人合体表情`
+                    : scriptId === 'mix-pick' && mixPickSlots.length > 0
+                      ? `✨ 一键生成「${subjectDisplayName}」${heroDisplayCount} 枚拼盘`
+                      : `✨ 一键生成「${subjectDisplayName}」${heroDisplayCount} 枚表情包`}
             </button>
 
             {/* 轻量可折叠：内置主题的预生成文案微调 */}
@@ -1533,7 +2189,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                         className="gnm-text-link"
                         onClick={() => {
                           setDraftCaptions(
-                            getScriptDefaultCaptions(scriptId, mergedBuiltinThemes, count)
+                            getScriptDefaultCaptions(scriptId, allMergedThemes, count)
                           );
                           setCaptionsDirty(false);
                         }}
@@ -1838,10 +2494,20 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                 <div className="gnm-sticker-stage-header">
                   <div>
                     <div className="gnm-card-title">
-                      {activePack.subjectLabel} · {activePack.scriptTitle}
+                      <span>
+                        {activePack.subjectLabel} · {activePack.scriptTitle}
+                      </span>
+                      {activePack.isDuo && (
+                        <span className="gnm-duo-badge" data-testid="sticker-stage-duo-badge">
+                          👥 双人合体
+                        </span>
+                      )}
                     </div>
                     <div className="gnm-card-sub">
                       {activePack.styleTitle}
+                      {activePack.isDuo && activePack.partnerLabel && (
+                        <> · 搭子 {activePack.partnerLabel}</>
+                      )}
                       {activePack.angleMode && (
                         <>
                           {' '}
@@ -2063,6 +2729,300 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
 
                 {stageView === 'stickers' ? (
                   <>
+                    {/* 0 算力 Pro 动效与换梗工具栏 */}
+                    <div className="gnm-pro-action-bar" data-testid="sticker-pro-action-bar">
+                      <span className="gnm-pro-bar-label">0 算力秒出</span>
+                      <div className="gnm-pro-bar-btns">
+                        <button
+                          type="button"
+                          className={`gnm-pro-action-btn batch-gif ${
+                            activePackGifCount === activePack.items.length &&
+                            activePack.items.length > 0
+                              ? 'ready'
+                              : ''
+                          }`}
+                          disabled={batchGeneratingGif || activePack.items.length === 0}
+                          onClick={() => void handleBatchGenerateGifs()}
+                          data-testid="sticker-batch-gif-btn"
+                          title="0 算力按每枚神态智能匹配最佳动效，一键全套转 240×240 微信动图"
+                        >
+                          {batchGeneratingGif ? (
+                            <>
+                              <span className="gnm-mini-spinner" aria-hidden="true" />
+                              正在合成动图…
+                            </>
+                          ) : activePackGifCount > 0 ? (
+                            <>
+                              ⚡ 全套转微信动图 ({activePackGifCount}/{activePack.items.length})
+                            </>
+                          ) : (
+                            '⚡ 全套转微信动图'
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          className={`gnm-pro-action-btn combo-gif ${
+                            activeProDrawer === 'combo' ? 'active' : ''
+                          }`}
+                          disabled={activePack.items.length < 2}
+                          onClick={() =>
+                            setActiveProDrawer((cur) => (cur === 'combo' ? 'none' : 'combo'))
+                          }
+                          data-testid="sticker-combo-gif-toggle"
+                          title={
+                            activePack.items.length < 2
+                              ? '套包至少需要 2 枚表情才能合成变脸鬼畜动图'
+                              : '挑选 2～4 枚表情拼成 240×240 鬼畜变脸合体动图'
+                          }
+                        >
+                          🎬 鬼畜变脸合体 GIF
+                          {activePack.comboGifUrl && (
+                            <span className="gnm-pro-ready-dot" title="已生成合体动图" />
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          className={`gnm-pro-action-btn rewrite-captions ${
+                            activeProDrawer === 'rewrite' ? 'active' : ''
+                          }`}
+                          disabled={activePack.items.length === 0}
+                          onClick={() =>
+                            setActiveProDrawer((cur) => (cur === 'rewrite' ? 'none' : 'rewrite'))
+                          }
+                          data-testid="sticker-rewrite-captions-toggle"
+                          title="0 算力 ~1.5 秒用爆款梗主题一键重写全套配文并自动重绘海报"
+                        >
+                          🗣️ 0算力一键全套换梗
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 内联抽屉 1：鬼畜变脸合体 GIF 生成器 */}
+                    {activeProDrawer === 'combo' && (
+                      <div className="gnm-pro-drawer" data-testid="sticker-combo-gif-drawer">
+                        <div className="gnm-pro-drawer-header">
+                          <div className="gnm-pro-drawer-title-group">
+                            <strong>🎬 鬼畜变脸合体 GIF</strong>
+                            <span className="gnm-pro-drawer-sub">
+                              任选 2～4 枚表情连变（240×240 微信动态规格 · 0 算力秒出）
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="gnm-btn small"
+                            onClick={() => setActiveProDrawer('none')}
+                          >
+                            收起
+                          </button>
+                        </div>
+
+                        <div className="gnm-combo-builder-body">
+                          <div className="gnm-combo-builder-left">
+                            <div className="gnm-field-label">
+                              <span>1. 挑选变脸顺序（已选 {comboSelectedIds.length}/4 枚）</span>
+                              <button
+                                type="button"
+                                className="gnm-text-link"
+                                disabled={generatingComboGif}
+                                onClick={() =>
+                                  setComboSelectedIds(
+                                    activePack.items
+                                      .slice(0, Math.min(4, activePack.items.length))
+                                      .map((it) => it.id)
+                                  )
+                                }
+                              >
+                                选前 {Math.min(4, activePack.items.length)} 枚
+                              </button>
+                            </div>
+
+                            <div className="gnm-combo-tile-grid">
+                              {activePack.items.map((item) => {
+                                const orderIdx = comboSelectedIds.indexOf(item.id);
+                                const isPicked = orderIdx >= 0;
+                                const thumbUrl = withStickerCacheBust(
+                                  item.stickerUrl,
+                                  item.updatedAt || posterVersion
+                                );
+                                return (
+                                  <button
+                                    key={item.id}
+                                    type="button"
+                                    className={`gnm-combo-tile ${isPicked ? 'selected' : ''}`}
+                                    disabled={generatingComboGif}
+                                    onClick={() => handleToggleComboItem(item.id)}
+                                    data-testid={`combo-select-${item.id}`}
+                                    title={`点击${isPicked ? '取消' : '选中'}「${item.caption}」`}
+                                  >
+                                    <img src={thumbUrl} alt={item.caption} />
+                                    {isPicked && (
+                                      <span className="gnm-combo-order-badge">{orderIdx + 1}</span>
+                                    )}
+                                    <span className="gnm-combo-tile-cap">{item.caption}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            <div className="gnm-combo-rhythm-row">
+                              <span className="gnm-combo-rhythm-label">2. 变脸节奏：</span>
+                              <div className="gnm-combo-rhythm-pills" role="radiogroup">
+                                {COMBO_RHYTHM_OPTIONS.map((opt) => (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={comboRhythm === opt.id}
+                                    className={`gnm-chip gnm-combo-rhythm-pill ${
+                                      comboRhythm === opt.id ? 'active' : ''
+                                    }`}
+                                    disabled={generatingComboGif}
+                                    onClick={() => setComboRhythm(opt.id)}
+                                    data-testid={`combo-rhythm-${opt.id}`}
+                                    title={opt.hint}
+                                  >
+                                    {opt.emoji} {opt.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div className="gnm-combo-submit-row">
+                              <button
+                                type="button"
+                                className="gnm-btn primary small"
+                                disabled={
+                                  generatingComboGif ||
+                                  comboSelectedIds.length < 2 ||
+                                  comboSelectedIds.length > 4
+                                }
+                                onClick={() => void handleGenerateComboGif()}
+                                data-testid="sticker-combo-gif-submit"
+                              >
+                                {generatingComboGif ? (
+                                  <>
+                                    <span className="gnm-mini-spinner" aria-hidden="true" />
+                                    正在合成变脸合体 GIF…
+                                  </>
+                                ) : activeComboGifSrc ? (
+                                  `🔄 重新合成变脸合体 (${comboSelectedIds.length} 枚)`
+                                ) : (
+                                  `🎬 生成变脸合体 GIF (${comboSelectedIds.length} 枚)`
+                                )}
+                              </button>
+                            </div>
+                          </div>
+
+                          {activeComboGifSrc && (
+                            <div
+                              className="gnm-combo-preview-card"
+                              data-testid="sticker-combo-gif-preview"
+                            >
+                              <div className="gnm-pack-gif-preview-frame gnm-combo-preview-frame">
+                                <img src={activeComboGifSrc} alt="鬼畜变脸合体动图" />
+                                <span className="gnm-combo-live-pill">🎬 变脸合体</span>
+                              </div>
+                              <div className="gnm-combo-preview-actions">
+                                <a
+                                  className="gnm-btn primary small"
+                                  href={activeComboGifSrc}
+                                  download={`${activePack.subjectLabel}-变脸鬼畜合体动图.gif`}
+                                  data-testid="sticker-combo-gif-download"
+                                >
+                                  📥 下载合体 GIF
+                                </a>
+                                <button
+                                  type="button"
+                                  className="gnm-btn small"
+                                  onClick={() => setStageView('wechat')}
+                                >
+                                  💬 去微信试发
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 内联抽屉 2：0 算力一键全套换梗 */}
+                    {activeProDrawer === 'rewrite' && (
+                      <div className="gnm-pro-drawer" data-testid="sticker-rewrite-captions-drawer">
+                        <div className="gnm-pro-drawer-header">
+                          <div className="gnm-pro-drawer-title-group">
+                            <strong>🗣️ 0 算力一键全套换梗</strong>
+                            <span className="gnm-pro-drawer-sub">
+                              点一下主题，~1.5 秒改写整套 {activePack.items.length} 枚配文并自动刷新贴纸与海报
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="gnm-btn small"
+                            disabled={Boolean(rewritingThemeId)}
+                            onClick={() => setActiveProDrawer('none')}
+                          >
+                            收起
+                          </button>
+                        </div>
+
+                        <div className="gnm-rewrite-theme-row">
+                          {rewriteThemes.map((th) => {
+                            const isLoadingThis = rewritingThemeId === th.id;
+                            return (
+                              <button
+                                key={th.id}
+                                type="button"
+                                className={`gnm-rewrite-pill ${isLoadingThis ? 'loading' : ''}`}
+                                disabled={Boolean(rewritingThemeId)}
+                                onClick={() => void handleRewritePackCaptions(th.id)}
+                                data-testid={`rewrite-theme-${th.id}`}
+                                title={th.desc}
+                              >
+                                <span className="gnm-rewrite-pill-badge">{th.badge}</span>
+                                <span className="gnm-rewrite-pill-label">
+                                  {isLoadingThis ? '改写中…' : th.label}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="gnm-rewrite-custom-row">
+                          <input
+                            type="text"
+                            className="gnm-input gnm-rewrite-custom-input"
+                            maxLength={28}
+                            value={customRewriteTone}
+                            disabled={Boolean(rewritingThemeId)}
+                            onChange={(e) => setCustomRewriteTone(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (
+                                e.key === 'Enter' &&
+                                customRewriteTone.trim() &&
+                                !rewritingThemeId
+                              ) {
+                                e.preventDefault();
+                                void handleRewritePackCaptions('custom');
+                              }
+                            }}
+                            placeholder="自定义口吻（如：东北老铁 / 古风甄嬛体 / 霸道总裁 / 职场嘴替）…"
+                            data-testid="rewrite-custom-tone-input"
+                          />
+                          <button
+                            type="button"
+                            className="gnm-btn primary small"
+                            disabled={Boolean(rewritingThemeId) || !customRewriteTone.trim()}
+                            onClick={() => void handleRewritePackCaptions('custom')}
+                            data-testid="rewrite-custom-tone-submit"
+                          >
+                            {rewritingThemeId === 'custom' ? '改写中…' : '✨ 按此口吻换全套'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     {!activePack.defaultStyleConfig && (
                       <div className="gnm-upgrade-banner" data-testid="sticker-legacy-upgrade-banner">
                         <span className="gnm-upgrade-banner-text">
@@ -2105,7 +3065,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                     )}
 
                     <div className="gnm-four-grid">
-                      {activePack.items.map((item) => {
+                      {activePack.items.map((item, itemIdx) => {
                         const isSelected = editingItemId === item.id;
                         const version = item.updatedAt || posterVersion;
                         const staticImgSrc = withStickerCacheBust(item.stickerUrl, version);
@@ -2117,6 +3077,11 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                         const isCopied = copiedId === item.id;
                         const isFavorited = Boolean(item.favorited);
                         const isTogglingFav = togglingFavKey === `${activePack.id}:${item.id}`;
+                        const hasChineseProp = Boolean(
+                          item.gestureProp && /[\u4e00-\u9fff]/.test(item.gestureProp)
+                        );
+                        const isFirst = itemIdx === 0;
+                        const isLast = itemIdx === activePack.items.length - 1;
 
                         return (
                           <div
@@ -2171,6 +3136,36 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                                   {showingGif ? 'GIF ▶' : 'GIF'}
                                 </button>
                               )}
+
+                              {activePack.items.length > 1 && (
+                                <div
+                                  className="gnm-card-reorder-bar"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <button
+                                    type="button"
+                                    className="gnm-card-reorder-btn"
+                                    disabled={isFirst || Boolean(reorderingItemId)}
+                                    aria-label="向前移动一枚"
+                                    title={isFirst ? '已是第一枚' : '向前移一位（同步刷新海报）'}
+                                    data-testid={`sticker-move-left-${item.id}`}
+                                    onClick={(e) => void handleReorderItem(e, itemIdx, -1)}
+                                  >
+                                    ←
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="gnm-card-reorder-btn"
+                                    disabled={isLast || Boolean(reorderingItemId)}
+                                    aria-label="向后移动一枚"
+                                    title={isLast ? '已是最后一枚' : '向后移一位（同步刷新海报）'}
+                                    data-testid={`sticker-move-right-${item.id}`}
+                                    onClick={(e) => void handleReorderItem(e, itemIdx, 1)}
+                                  >
+                                    →
+                                  </button>
+                                </div>
+                              )}
                             </div>
 
                             <div className="gnm-sticker-card-footer">
@@ -2186,7 +3181,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                                   <span
                                     className="gnm-angle-badge"
                                     title={
-                                      item.gestureProp
+                                      hasChineseProp
                                         ? `${getCameraAngleBadge(item.cameraAngle, catalogCameraAngles, item.cameraAngleLabel)} · ${item.gestureProp}`
                                         : getCameraAngleBadge(
                                             item.cameraAngle,
@@ -2202,7 +3197,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                                       item.cameraAngleLabel
                                     )}
                                   </span>
-                                  {item.gestureProp && /[\u4e00-\u9fff]/.test(item.gestureProp) && (
+                                  {hasChineseProp && (
                                     <span className="gnm-sticker-prop-mini" title={item.gestureProp}>
                                       {item.gestureProp}
                                     </span>
@@ -2543,6 +3538,11 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                             src={p.items[0]?.stickerUrl || p.posterUrl}
                             alt={p.scriptTitle}
                           />
+                          {p.isDuo && (
+                            <span className="gnm-duo-badge mini" title="双人 CP/搭子合体表情包">
+                              👥 双人合体
+                            </span>
+                          )}
                           <span>
                             {p.scriptTitle} ({p.items.length})
                           </span>

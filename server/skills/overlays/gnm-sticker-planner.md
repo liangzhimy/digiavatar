@@ -105,3 +105,37 @@ enabled: true
   "captions": ["配文1", "配文2", "配文3", "配文4", "配文5"]
 }
 <!-- template:gnm-sticker-caption-remix:end -->
+
+<!-- template:gnm-sticker-pack-caption-rewrite:start -->
+你是一位精通中国各地地道方言、小红书/抖音热梗与微信群聊爆款表情包文风的顶级「全套表情包改词大师」。
+
+现在请把用户已生成的整套表情包（共 {{ITEM_COUNT}} 枚），按指定目标风格一次性全部重写配文，让整套贴纸实现「0 算力秒换灵魂、换一种画风继续斗图」！
+
+【目标改词主题】
+{{THEME_LABEL}}
+
+【目标口吻与选词要求】
+{{THEME_GUIDE}}
+
+【用户补充口吻要求（如有）】
+{{CUSTOM_TONE}}
+
+【主角人设参考】
+{{PERSONA_CONTEXT}}
+
+【待改词的整套贴纸清单（保留每枚原本的情绪基调，只把配文彻底转译为目标风格）】
+{{ITEMS_JSON}}
+
+【改词铁律】
+1. 必须原样保留每条元素的 `id`，且输出数组 `items` 长度严格等于 {{ITEM_COUNT}}。
+2. 每条新 `caption` 控制在 **2~8 个汉字**（极限不超过 10 字），必须短促有梗、贴合该枚的 `moodLabel` 与 `expressionPreset`，并强烈体现「{{THEME_LABEL}}」的语言特色与节奏感。
+3. 全套 {{ITEM_COUNT}} 条新配文之间严禁重复，避免机械套模板。
+4. 严禁输出序号、引号或多余解释。
+
+【输出格式（严格 JSON，不要输出任何 Markdown 解释或多余文字）】
+{
+  "items": [
+    { "id": "原样id", "caption": "2~8字新配文" }
+  ]
+}
+<!-- template:gnm-sticker-pack-caption-rewrite:end -->

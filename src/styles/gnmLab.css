@@ -89,6 +89,7 @@
   border-radius: 16px;
   padding: 16px 18px;
   box-shadow: 0 2px 10px rgba(22, 21, 19, 0.03);
+  min-width: 0;
 }
 
 .gnm-card-header {
@@ -187,7 +188,7 @@
 
 .gnm-split-grid {
   display: grid;
-  grid-template-columns: minmax(300px, 360px) 1fr;
+  grid-template-columns: minmax(300px, 360px) minmax(0, 1fr);
   gap: 18px;
   align-items: start;
 }
@@ -202,6 +203,7 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
 }
 
 .gnm-field {
@@ -815,7 +817,7 @@
    ============================================================================ */
 
 .gnm-sticker-left-card {
-  gap: 12px;
+  gap: 9px;
 }
 
 .gnm-segmented-2 {
@@ -3799,4 +3801,833 @@
   justify-content: center;
   padding: 6px 9px;
   font-size: 12px;
+}
+
+/* ============================================================================
+   11. 表情包工厂 Iteration 6（双人 CP/搭子模式 / 7 款画风 / 0算力 Pro 栏 / 排序）
+   ============================================================================ */
+
+/* 单人 / 双人紧凑切换条 */
+.gnm-duo-mode-toggle {
+  margin-bottom: -1px;
+}
+
+.gnm-duo-tab-btn.active {
+  background: linear-gradient(135deg, #be185d 0%, #db2777 100%);
+  color: #ffffff;
+  border-color: transparent;
+}
+
+[data-theme='darkroom'] .gnm-duo-tab-btn.active {
+  background: linear-gradient(135deg, #ec4899 0%, #f43f5e 100%);
+  color: #ffffff;
+}
+
+/* 双人搭子 / CP 角色 B 卡片 */
+.gnm-duo-partner-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(219, 39, 119, 0.28);
+  background: linear-gradient(
+    135deg,
+    rgba(219, 39, 119, 0.06) 0%,
+    var(--bg-surface-soft) 100%
+  );
+}
+
+[data-theme='darkroom'] .gnm-duo-partner-card {
+  border-color: rgba(244, 114, 182, 0.36);
+  background: linear-gradient(
+    135deg,
+    rgba(236, 72, 153, 0.14) 0%,
+    var(--bg-surface-soft) 100%
+  );
+}
+
+.gnm-duo-partner-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.gnm-duo-partner-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #9d174d;
+  flex-wrap: wrap;
+}
+
+[data-theme='darkroom'] .gnm-duo-partner-title {
+  color: #f9a8d4;
+}
+
+.gnm-duo-role-a-hint {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.gnm-duo-source-pills {
+  display: inline-flex;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.gnm-duo-source-btn {
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.gnm-duo-source-btn:hover:not(:disabled) {
+  color: var(--ink-primary);
+}
+
+.gnm-duo-source-btn.active {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
+}
+
+.gnm-duo-source-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.gnm-duo-partner-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.gnm-duo-partner-row.drag-over {
+  border-color: #db2777;
+  box-shadow: 0 0 0 2px rgba(219, 39, 119, 0.2);
+}
+
+.gnm-duo-partner-avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 9px;
+  object-fit: cover;
+  border: 1px solid var(--border-hairline);
+  flex-shrink: 0;
+  background: var(--bg-surface-soft);
+}
+
+.gnm-duo-partner-avatar.placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  font-weight: 700;
+  color: #be185d;
+  background: rgba(219, 39, 119, 0.12);
+}
+
+[data-theme='darkroom'] .gnm-duo-partner-avatar.placeholder {
+  color: #f9a8d4;
+  background: rgba(236, 72, 153, 0.2);
+}
+
+.gnm-duo-partner-fields {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.gnm-duo-select {
+  padding: 5px 8px;
+  font-size: 11.5px;
+  border-radius: 8px;
+}
+
+.gnm-duo-nickname-input {
+  padding: 5px 8px;
+  font-size: 11.5px;
+  border-radius: 8px;
+}
+
+.gnm-duo-upload-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gnm-duo-upload-btns {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.gnm-duo-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 10px 8px;
+  border-radius: 10px;
+  border: 1.5px dashed rgba(219, 39, 119, 0.36);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  text-align: center;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.gnm-duo-dropzone:hover,
+.gnm-duo-dropzone.drag-over {
+  border-color: #db2777;
+  background: rgba(219, 39, 119, 0.08);
+}
+
+[data-theme='darkroom'] .gnm-duo-dropzone {
+  border-color: rgba(244, 114, 182, 0.42);
+}
+
+[data-theme='darkroom'] .gnm-duo-dropzone:hover,
+[data-theme='darkroom'] .gnm-duo-dropzone.drag-over {
+  border-color: #f472b6;
+  background: rgba(236, 72, 153, 0.15);
+}
+
+.gnm-duo-dropzone-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.gnm-duo-dropzone-hint {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.gnm-duo-dropzone-hint code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-primary);
+  font-size: 10px;
+}
+
+/* 双人剧本 2×2 网格 */
+.gnm-theme-grid-duo {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+/* 7 款画风紧凑均衡 2 行排布（首行 4 枚 + 次行 3 枚撑满，不增加首屏高度） */
+.gnm-style-chips-7 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.gnm-style-chips-7 .gnm-style-chip-btn {
+  flex: 1 1 calc(25% - 5px);
+  min-width: 66px;
+  padding: 5px 4px;
+  font-size: 11.5px;
+  border-radius: 8px;
+}
+
+/* 双人合体徽章（舞台顶栏 & 历史套装架） */
+.gnm-duo-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.35;
+  background: rgba(219, 39, 119, 0.11);
+  color: #be185d;
+  border: 1px solid rgba(219, 39, 119, 0.3);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+[data-theme='darkroom'] .gnm-duo-badge {
+  background: rgba(236, 72, 153, 0.22);
+  color: #fbcfe8;
+  border-color: rgba(244, 114, 182, 0.48);
+}
+
+.gnm-duo-badge.mini {
+  padding: 1px 6px;
+  font-size: 10px;
+}
+
+/* 0 算力 Pro 动效与换梗工具栏 */
+.gnm-pro-action-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-hairline);
+  flex-wrap: wrap;
+}
+
+[data-theme='darkroom'] .gnm-pro-action-bar {
+  background: rgba(255, 250, 240, 0.035);
+  border-color: var(--border-hairline);
+}
+
+.gnm-pro-bar-label {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: var(--sage-soft);
+  color: var(--sage);
+  border: 1px solid rgba(30, 122, 76, 0.24);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+[data-theme='darkroom'] .gnm-pro-bar-label {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+  border-color: rgba(52, 211, 153, 0.36);
+}
+
+.gnm-pro-bar-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 1;
+}
+
+.gnm-pro-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.gnm-pro-action-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  transform: translateY(-0.5px);
+}
+
+.gnm-pro-action-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.gnm-pro-action-btn.batch-gif {
+  border-color: rgba(217, 119, 6, 0.34);
+  background: rgba(217, 119, 6, 0.08);
+  color: #b45309;
+}
+
+.gnm-pro-action-btn.batch-gif:hover:not(:disabled) {
+  border-color: rgba(217, 119, 6, 0.62);
+  background: rgba(217, 119, 6, 0.15);
+}
+
+.gnm-pro-action-btn.batch-gif.ready {
+  border-color: rgba(22, 163, 74, 0.36);
+  background: rgba(22, 163, 74, 0.09);
+  color: #15803d;
+}
+
+[data-theme='darkroom'] .gnm-pro-action-btn.batch-gif {
+  border-color: rgba(251, 191, 36, 0.38);
+  background: rgba(245, 158, 11, 0.15);
+  color: #fcd34d;
+}
+
+[data-theme='darkroom'] .gnm-pro-action-btn.batch-gif:hover:not(:disabled) {
+  border-color: #fbbf24;
+  background: rgba(245, 158, 11, 0.25);
+  color: #fef3c7;
+}
+
+[data-theme='darkroom'] .gnm-pro-action-btn.batch-gif.ready {
+  border-color: rgba(52, 211, 153, 0.42);
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+
+.gnm-pro-action-btn.combo-gif {
+  border-color: rgba(219, 39, 119, 0.3);
+  background: rgba(219, 39, 119, 0.07);
+  color: #be185d;
+}
+
+.gnm-pro-action-btn.combo-gif:hover:not(:disabled) {
+  border-color: rgba(219, 39, 119, 0.56);
+  background: rgba(219, 39, 119, 0.14);
+}
+
+[data-theme='darkroom'] .gnm-pro-action-btn.combo-gif {
+  border-color: rgba(244, 114, 182, 0.4);
+  background: rgba(236, 72, 153, 0.15);
+  color: #f9a8d4;
+}
+
+[data-theme='darkroom'] .gnm-pro-action-btn.combo-gif:hover:not(:disabled) {
+  border-color: #f472b6;
+  background: rgba(236, 72, 153, 0.25);
+  color: #fce7f3;
+}
+
+.gnm-pro-action-btn.rewrite-captions {
+  border-color: rgba(37, 99, 235, 0.28);
+  background: rgba(37, 99, 235, 0.07);
+  color: #1d4ed8;
+}
+
+.gnm-pro-action-btn.rewrite-captions:hover:not(:disabled) {
+  border-color: rgba(37, 99, 235, 0.54);
+  background: rgba(37, 99, 235, 0.14);
+}
+
+[data-theme='darkroom'] .gnm-pro-action-btn.rewrite-captions {
+  border-color: rgba(96, 165, 250, 0.4);
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+}
+
+[data-theme='darkroom'] .gnm-pro-action-btn.rewrite-captions:hover:not(:disabled) {
+  border-color: #60a5fa;
+  background: rgba(59, 130, 246, 0.26);
+  color: #dbeafe;
+}
+
+.gnm-pro-action-btn.active {
+  background: var(--btn-primary-bg) !important;
+  color: var(--btn-primary-ink) !important;
+  border-color: var(--btn-primary-bg) !important;
+  box-shadow: 0 2px 8px rgba(22, 21, 19, 0.14);
+}
+
+.gnm-pro-ready-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #16a34a;
+  display: inline-block;
+}
+
+[data-theme='darkroom'] .gnm-pro-ready-dot {
+  background: #34d399;
+}
+
+@keyframes gnmMiniSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.gnm-mini-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  display: inline-block;
+  animation: gnmMiniSpin 0.65s linear infinite;
+}
+
+/* Pro 内联抽屉（鬼畜变脸合体 GIF / 0 算力一键全套换梗） */
+.gnm-pro-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 12px 14px;
+  border-radius: 13px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-pill, 0 4px 16px rgba(22, 21, 19, 0.06));
+}
+
+.gnm-pro-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.gnm-pro-drawer-title-group {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--ink-primary);
+}
+
+.gnm-pro-drawer-sub {
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+/* 鬼畜变脸合体 GIF 构建器 */
+.gnm-combo-builder-body {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.gnm-combo-builder-left {
+  flex: 1;
+  min-width: 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gnm-combo-tile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: 7px;
+}
+
+.gnm-combo-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.gnm-combo-tile:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.gnm-combo-tile.selected {
+  border-color: #db2777;
+  background: rgba(219, 39, 119, 0.07);
+  box-shadow: 0 0 0 2px rgba(219, 39, 119, 0.16);
+}
+
+[data-theme='darkroom'] .gnm-combo-tile.selected {
+  border-color: #f472b6;
+  background: rgba(236, 72, 153, 0.16);
+  box-shadow: 0 0 0 2px rgba(244, 114, 182, 0.22);
+}
+
+.gnm-combo-tile img {
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+  display: block;
+}
+
+.gnm-combo-order-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: #db2777;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 6px rgba(219, 39, 119, 0.35);
+}
+
+[data-theme='darkroom'] .gnm-combo-order-badge {
+  background: #ec4899;
+}
+
+.gnm-combo-tile-cap {
+  font-size: 10.5px;
+  color: var(--ink-secondary);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gnm-combo-rhythm-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gnm-combo-rhythm-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.gnm-combo-rhythm-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.gnm-combo-rhythm-pill {
+  padding: 4px 10px;
+  font-size: 11.5px;
+}
+
+.gnm-combo-submit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gnm-combo-preview-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  flex-shrink: 0;
+}
+
+.gnm-combo-preview-frame {
+  position: relative;
+  width: 128px;
+  height: 128px;
+}
+
+.gnm-combo-live-pill {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(219, 39, 119, 0.9);
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.gnm-combo-preview-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+}
+
+.gnm-combo-preview-actions .gnm-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+/* 0 算力一键全套换梗抽屉 */
+.gnm-rewrite-theme-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.gnm-rewrite-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.gnm-rewrite-pill:hover:not(:disabled) {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.08);
+  color: #1d4ed8;
+  transform: translateY(-0.5px);
+}
+
+[data-theme='darkroom'] .gnm-rewrite-pill:hover:not(:disabled) {
+  border-color: #60a5fa;
+  background: rgba(59, 130, 246, 0.18);
+  color: #bfdbfe;
+}
+
+.gnm-rewrite-pill:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+
+.gnm-rewrite-pill.loading {
+  border-style: dashed;
+  border-color: var(--amber);
+}
+
+.gnm-rewrite-pill-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 6px;
+  min-height: 18px;
+  white-space: nowrap;
+  border-radius: 6px;
+  background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+  font-size: 10.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+[data-theme='darkroom'] .gnm-rewrite-pill-badge {
+  background: rgba(96, 165, 250, 0.22);
+  color: #93c5fd;
+}
+
+.gnm-rewrite-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gnm-rewrite-custom-input {
+  flex: 1;
+  min-width: 200px;
+  padding: 6px 10px;
+  font-size: 12px;
+  border-radius: 9px;
+}
+
+/* 贴纸卡片排序微控件（← / →） */
+.gnm-card-reorder-bar {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(22, 21, 19, 0.14);
+  backdrop-filter: blur(6px);
+  opacity: 0.72;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+[data-theme='darkroom'] .gnm-card-reorder-bar {
+  background: rgba(28, 26, 23, 0.88);
+  border-color: rgba(255, 248, 236, 0.18);
+}
+
+.gnm-sticker-card:hover .gnm-card-reorder-bar,
+.gnm-sticker-card:focus-within .gnm-card-reorder-bar {
+  opacity: 1;
+}
+
+.gnm-card-reorder-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.gnm-card-reorder-btn:hover:not(:disabled) {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
+}
+
+.gnm-card-reorder-btn:disabled {
+  opacity: 0.28;
+  cursor: not-allowed;
+}
+
+/* 微信试发托盘：鬼畜变脸合体 GIF 置顶槽 */
+.gnm-wechat-tray-item.combo {
+  border-color: rgba(219, 39, 119, 0.36);
+  background: rgba(219, 39, 119, 0.08);
+}
+
+.gnm-wechat-tray-item.combo:hover {
+  border-color: #db2777;
+  background: rgba(219, 39, 119, 0.14);
+}
+
+.gnm-wechat-tray-combo-badge {
+  position: absolute;
+  left: -4px;
+  top: -4px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 8.5px;
+  font-weight: 700;
+  background: linear-gradient(135deg, #db2777 0%, #f43f5e 100%);
+  color: #ffffff;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(219, 39, 119, 0.3);
 }
