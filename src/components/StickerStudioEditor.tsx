@@ -169,7 +169,7 @@ export interface StickerStudioEditorProps {
   defaultStyleConfig?: StickerStyleConfig;
   expressions?: StickerExpressionPresetPublic[];
   cameraAngles?: StickerCameraAnglePublic[];
-  isOnline: boolean;
+  isOnline?: boolean;
   saving: boolean;
   regenerating: boolean;
   generatingGif?: boolean;
@@ -209,7 +209,6 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
   defaultStyleConfig,
   expressions,
   cameraAngles,
-  isOnline,
   saving,
   regenerating,
   generatingGif = false,
@@ -800,12 +799,6 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
         </div>
       ) : activeTab === 'reshoot' ? (
         <div className="gnm-studio-reshoot" data-testid="sticker-reshoot-panel">
-          {!isOnline && (
-            <div className="gnm-error-banner">
-              3D 算力当前离线，无法重拍表情；你仍可切回左侧「花字精修」或右侧「合成动态 GIF」零算力加工贴纸。
-            </div>
-          )}
-
           {/* 1. 6 大分类筛选 + 32+ 表情预设滚动网格 */}
           <div className="gnm-field">
             <div className="gnm-field-label">
@@ -962,7 +955,7 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
             <button
               type="button"
               className="gnm-btn primary"
-              disabled={!isOnline || busy}
+              disabled={busy}
               onClick={handleReshoot}
               data-testid="sticker-reshoot-submit-btn"
             >

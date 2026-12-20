@@ -367,6 +367,25 @@ export interface GnmPoseStealRecord {
   createdAt: string;
 }
 
+export type GnmMoldMode =
+  | 'auto-offline'
+  | 'offline-3d-rig'
+  | 'static-library'
+  | 'remote-live'
+  | 'direct-no-mold';
+
+export interface GnmOfflineEngineStatus {
+  ready: boolean;
+  rigReady: boolean;
+  rigExpressionCount: number;
+  rigExpressions: string[];
+  staticMoldCount: number;
+  personaObjIds: string[];
+  remoteOnline: boolean;
+  recommendedMode: GnmMoldMode;
+  activeTierLabel: string;
+}
+
 export interface GnmStickerItem {
   id: string;
   caption: string;
@@ -374,6 +393,7 @@ export interface GnmStickerItem {
   rawImageUrl: string;
   stickerUrl: string;
   clayUrl: string;
+  moldSource?: string;
   expressionPreset?: string;
   yawDeg?: number;
   pitchDeg?: number;
@@ -401,6 +421,7 @@ export interface GnmStickerPackRecord {
   styleId: GnmStickerStyleId;
   styleTitle: string;
   angleMode?: StickerAngleMode;
+  moldMode?: GnmMoldMode;
   items: GnmStickerItem[];
   posterUrl: string;
   posterTheme?: StickerPosterTheme;
@@ -465,6 +486,7 @@ export interface GnmProductsOverviewResponse {
   poseSteals: GnmPoseStealRecord[];
   stickerPacks: GnmStickerPackRecord[];
   mirrorSessions: GnmMirrorSessionRecord[];
+  offlineEngine?: GnmOfflineEngineStatus;
   catalogs: {
     stickerScripts: Array<{
       id: GnmStickerScriptId;

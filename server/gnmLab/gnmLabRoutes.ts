@@ -1,6 +1,17 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import express, { type Express } from 'express';
 import { GNM_LAB_DIR } from '../paths.js';
+import {
+  findPersonaLocalObjPath,
+  normalizeGnmMoldMode,
+} from './gnmOfflineMoldHub.js';
+import {
+  loadOfflineExpressionRig,
+  parseObjFile,
+  renderOfflineGnmPrior,
+} from './gnmOfflineRenderer.js';
 import {
   applyGnmCastingToPersona,
   fitPersonaGnmIdentity,
@@ -390,6 +401,10 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
           gestureProp: typeof req.body?.gestureProp === 'string' ? req.body.gestureProp : undefined,
           expressionScale:
             typeof req.body?.expressionScale === 'number' ? req.body.expressionScale : undefined,
+          moldMode:
+            typeof req.body?.moldMode === 'string'
+              ? normalizeGnmMoldMode(req.body.moldMode)
+              : undefined,
           styleConfig:
             req.body?.styleConfig && typeof req.body.styleConfig === 'object'
               ? req.body.styleConfig
@@ -453,6 +468,10 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
             req.body?.angleMode === 'classic-headshot' || req.body?.angleMode === 'cinematic-mix'
               ? req.body.angleMode
               : undefined,
+          moldMode:
+            typeof req.body?.moldMode === 'string'
+              ? normalizeGnmMoldMode(req.body.moldMode)
+              : undefined,
           count: req.body?.count,
           customCaptions: Array.isArray(req.body?.customCaptions)
             ? req.body.customCaptions
@@ -496,6 +515,10 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
           angleMode:
             req.body?.angleMode === 'classic-headshot' || req.body?.angleMode === 'cinematic-mix'
               ? req.body.angleMode
+              : undefined,
+          moldMode:
+            typeof req.body?.moldMode === 'string'
+              ? normalizeGnmMoldMode(req.body.moldMode)
               : undefined,
           count: req.body?.count,
           customCaptions: Array.isArray(req.body?.customCaptions)
@@ -579,7 +602,9 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
     try {
       const packId = String(req.params.packId || '').trim();
       const slots = Array.isArray(req.body?.slots) ? req.body.slots : [];
-      const result = await appendGnmStickerItems({ packId, slots }, deps);
+      const moldMode =
+        typeof req.body?.moldMode === 'string' ? normalizeGnmMoldMode(req.body.moldMode) : undefined;
+      const result = await appendGnmStickerItems({ packId, slots, moldMode }, deps);
       res.json(result);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '追加新表情到套包失败';
@@ -620,6 +645,10 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
             typeof req.body?.gestureProp === 'string' ? req.body.gestureProp : undefined,
           duoInteraction:
             typeof req.body?.duoInteraction === 'string' ? req.body.duoInteraction : undefined,
+          moldMode:
+            typeof req.body?.moldMode === 'string'
+              ? normalizeGnmMoldMode(req.body.moldMode)
+              : undefined,
           styleConfig:
             req.body?.styleConfig && typeof req.body.styleConfig === 'object'
               ? req.body.styleConfig
@@ -861,6 +890,90 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
       res.json({ session });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : '3D 多角度试镜失败' });
+    }
+  });
+
+  // ===== 本地 3D 离线渲染实时预览 API（0 GPU / CPU 软件光栅化） =====
+  app.post('/api/labs/gnm/offline/render-preview', async (req, res) => {
+    try {
+      const personaId =
+        typeof req.body?.personaId === 'string' && req.body.personaId.trim()
+          ? req.body.personaId.trim()
+          : undefined;
+      const yawDeg = Number.isFinite(Number(req.body?.yawDeg)) ? Number(req.body.yawDeg) : 0;
+      const pitchDeg = Number.isFinite(Number(req.body?.pitchDeg)) ? Number(req.body.pitchDeg) : 0;
+      const rollDeg = Number.isFinite(Number(req.body?.rollDeg)) ? Number(req.body.rollDeg) : 0;
+      const expressionPreset =
+        typeof req.body?.expressionPreset === 'string' && req.body.expressionPreset.trim()
+          ? req.body.expressionPreset.trim().toUpperCase()
+          : 'NEUTRAL';
+      const expressionIntensity = Number.isFinite(Number(req.body?.expressionIntensity))
+        ? Number(req.body.expressionIntensity)
+        : 1.0;
+
+      const rig = loadOfflineExpressionRig(labDir);
+      const objPath = findPersonaLocalObjPath(labDir, personaId);
+      const personaMesh = objPath ? parseObjFile(objPath) : null;
+
+      if (!personaMesh && !rig) {
+        res.status(404).json({
+          error: '本地尚无可用 3D 骨相模型或离线表情骨架，请先建档或运行 gnm:bake-rig 烘焙离线骨架',
+        });
+        return;
+      }
+
+      const delta = expressionPreset === 'NEUTRAL' ? null : (rig?.deltas.get(expressionPreset) ?? null);
+      let baseVertices: Float32Array;
+      let faces: Uint32Array;
+      if (personaMesh && (!delta || personaMesh.vertices.length === delta.length)) {
+        baseVertices = personaMesh.vertices;
+        faces = personaMesh.faces;
+      } else if (rig) {
+        baseVertices = rig.neutralVertices;
+        faces = rig.faces;
+      } else {
+        baseVertices = personaMesh!.vertices;
+        faces = personaMesh!.faces;
+      }
+
+      const rendered = await renderOfflineGnmPrior({
+        baseVertices,
+        faces,
+        expressionDelta: delta,
+        expressionIntensity,
+        yawDeg,
+        pitchDeg,
+        rollDeg,
+        width: 512,
+        height: 640,
+      });
+
+      const outDir = path.join(labDir, 'offline-previews');
+      fs.mkdirSync(outDir, { recursive: true });
+      const stamp = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`;
+      const clayName = `preview-${stamp}-clay.png`;
+      const depthName = `preview-${stamp}-depth.png`;
+      fs.writeFileSync(path.join(outDir, clayName), rendered.clayPng);
+      fs.writeFileSync(path.join(outDir, depthName), rendered.depthPng);
+
+      const hasExpressionDelta = Boolean(delta);
+      const source =
+        expressionPreset === 'NEUTRAL' || hasExpressionDelta
+          ? 'offline-3d-rig'
+          : 'offline-3d-pose-only';
+
+      res.json({
+        clayUrl: `/gnm-lab-media/offline-previews/${clayName}`,
+        depthUrl: `/gnm-lab-media/offline-previews/${depthName}`,
+        timingMs: rendered.timingMs,
+        source,
+        vertexCount: rendered.vertexCount,
+        hasExpressionDelta,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : '本地 3D 离线渲染预览失败',
+      });
     }
   });
 

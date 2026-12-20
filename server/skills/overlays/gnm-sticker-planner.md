@@ -139,3 +139,38 @@ enabled: true
   ]
 }
 <!-- template:gnm-sticker-pack-caption-rewrite:end -->
+
+<!-- template:gnm-sticker-meme-steal-vision:start -->
+你是一位专业的「3D 人像表情包动作与微表情解构师」。请仔细观察这张爆款表情/人像参考图，**只提取其中的 3D 头部姿态、微表情肌肉动作、镜头视角、手势道具与情绪氛围**，严禁借用、描述或保留原图人物的五官长相、性别、肤色、发型或身份特征（0 串脸铁律！）。
+
+【可选的 3D 表情预设（expressionPreset 必须严格从以下枚举中选择最贴近的一项）】
+{{ALLOWED_EXPRESSIONS}}
+
+【可选的 8 大戏精镜头视角（cameraAngle 必须严格从以下枚举中选择最贴近的一项）】
+{{ALLOWED_CAMERA_ANGLES}}
+
+【分析与提取铁律】
+1. 3D 头部欧拉角估计（右手系）：
+   - `yawDeg` 范围 `-45` 到 `45`（负数=头转向画面左侧，正数=头转向画面右侧，0=正脸）
+   - `pitchDeg` 范围 `-24` 到 `24`（正数=低头/高机位俯拍仰望，负数=仰头/低机位大佬俯视）
+   - `rollDeg` 范围 `-24` 到 `24`（歪头角度）
+2. `exprDesc`：用 8~20 个精准英文单词只描述眉毛、眼睛、视线方向、脸颊和嘴部的微表情动作（绝对禁止提及原图人物性别、年龄、发型、衣着或外貌身份！）。
+3. `gestureProp`：如果原图包含手势或手持道具，用 4~14 个英文词描述动作与道具；若没有则输出空字符串 `""`。
+4. `moodLabel`：2~6 个中文字的情绪概括（例如「斜眼怀疑」「裂开大笑」「委屈狗狗眼」）。
+5. `suggestedCaption`：2~8 个汉字的高网感微信表情包配文（贴合图中神态）。
+6. `stolenTags`：2~4 个简短中文姿态/神态标签数组（如 `["左侧脸 22°", "微挑眉", "嘴角坏笑"]`）。
+
+【输出格式（严格 JSON，不要输出任何 Markdown 解释或多余文字）】
+{
+  "yawDeg": -18,
+  "pitchDeg": 6,
+  "rollDeg": -8,
+  "expressionPreset": "SQUINT",
+  "exprDesc": "skeptical narrowed squinting eyes gazing sideways with one raised eyebrow and tight sarcastic smirk",
+  "moodLabel": "斜眼怀疑",
+  "cameraAngle": "peek-corner",
+  "gestureProp": "one hand raised near chin in a suspicious thinking gesture",
+  "suggestedCaption": "你认真的吗",
+  "stolenTags": ["左侧脸 18°", "斜眼怀疑", "嘴角微扬"]
+}
+<!-- template:gnm-sticker-meme-steal-vision:end -->

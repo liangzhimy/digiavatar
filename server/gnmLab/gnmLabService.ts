@@ -203,6 +203,7 @@ export interface GnmLabDeps {
   getSettingsFn?: typeof getEffectiveSettings;
   loadImageBufferFn?: typeof loadImageUrlAsBuffer;
   generateImageFn?: typeof generateImageWithProvider;
+  visionLlmCallFn?: (params: { prompt: string; imageDataUrl: string }) => Promise<string>;
 }
 
 const EXPRESSION_DESC_MAP: Record<string, string> = {
@@ -309,6 +310,16 @@ function readLabMediaAsDataUri(labDir: string, mediaUrl: string): string {
   const buf = fs.readFileSync(abs);
   const mime = buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xd8 ? 'image/jpeg' : 'image/png';
   return `data:${mime};base64,${buf.toString('base64')}`;
+}
+
+export function getCachedPersonaGnmIdentity(
+  personaId: string,
+  labDir = GNM_LAB_DIR
+): GnmIdentityProfile | null {
+  const pid = (personaId || '').trim();
+  if (!pid) return null;
+  const state = loadLabState(labDir);
+  return state.identities[pid] || null;
 }
 
 export function findPersonaFaceLockImageUrl(persona: PersonaEntity): string | null {

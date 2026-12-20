@@ -4,6 +4,12 @@ import { PROJECT_ROOT } from '../paths.js';
 
 export const GNM_TUNNEL_FILE = path.join(PROJECT_ROOT, 'current_gnm_tunnel_url.txt');
 
+let lastKnownGnmRemoteOnline = false;
+
+export function getLastKnownGnmRemoteOnline(): boolean {
+  return lastKnownGnmRemoteOnline;
+}
+
 export interface GnmWorkerHealth {
   reachable: boolean;
   baseUrl: string;
@@ -238,8 +244,10 @@ async function fetchGnmJson<T>(
     if (!parsed) {
       throw new Error('GNM 算力服务返回了非 JSON 响应');
     }
+    lastKnownGnmRemoteOnline = true;
     return parsed as T;
   } catch (err) {
+    lastKnownGnmRemoteOnline = false;
     if (err instanceof Error && err.name === 'AbortError') {
       throw new Error('调用 GNM 3D 算力超时，请检查 Colab 实例是否仍在运行');
     }
@@ -267,8 +275,10 @@ export async function probeGnmWorkerHealth(opts?: {
       timeoutMs: 8_000,
       fetchFn: opts?.fetchFn,
     });
+    const reachable = Boolean(data.ok);
+    lastKnownGnmRemoteOnline = reachable;
     return {
-      reachable: Boolean(data.ok),
+      reachable,
       baseUrl,
       gpu: typeof data.gpu === 'string' ? data.gpu : undefined,
       vramMb: typeof data.vramMb === 'number' ? data.vramMb : undefined,
@@ -280,6 +290,7 @@ export async function probeGnmWorkerHealth(opts?: {
       checkedAt,
     };
   } catch (err) {
+    lastKnownGnmRemoteOnline = false;
     return {
       reachable: false,
       baseUrl,

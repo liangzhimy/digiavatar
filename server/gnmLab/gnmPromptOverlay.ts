@@ -27,6 +27,18 @@ export type GnmLabTemplateName =
   | 'gnm-sticker-script-planner'
   | 'gnm-sticker-caption-remix'
   | 'gnm-sticker-pack-caption-rewrite'
+  | 'gnm-sticker-meme-steal-vision'
+  | 'gnm-sticker-style-spec-realistic'
+  | 'gnm-sticker-style-spec-film-anime'
+  | 'gnm-sticker-style-spec-chibi-3d'
+  | 'gnm-sticker-style-spec-crayon-doodle'
+  | 'gnm-sticker-style-spec-retro-pixel'
+  | 'gnm-sticker-style-spec-plush-felt'
+  | 'gnm-sticker-style-spec-ink-meme'
+  | 'gnm-sticker-pose-guide-solo'
+  | 'gnm-sticker-pose-guide-duo'
+  | 'gnm-sticker-direct-solo'
+  | 'gnm-sticker-direct-duo'
   | 'gnm-mirror-3view';
 
 function extractMarkedTemplate(markdown: string, name: string): string {
