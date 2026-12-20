@@ -695,6 +695,7 @@ export interface CandidateImage {
   id: string;
   imageUrl: string;
   aspectRatio: AspectRatio;
+  source?: 'upload' | 'generated';
   shotTitle?: string;
   shotType?: string;
   sceneDetail?: string;

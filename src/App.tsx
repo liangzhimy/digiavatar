@@ -57,6 +57,7 @@ import {
   IconLock,
   IconOutfit,
   IconPlus,
+  IconRefresh,
   IconSparkles,
   IconSunMoon,
   IconTrash,
@@ -590,6 +591,10 @@ const StudioWorkspace: React.FC = () => {
       (activeVariant.committedCandidateId === activeCandidate.id ||
         activeVariant.committedImageUrl === activeCandidate.imageUrl)
   );
+  const isActiveCandidateUploaded = Boolean(
+    activeCandidate &&
+      (activeCandidate.source === 'upload' || activeCandidate.id.startsWith('cand-up-'))
+  );
 
   const handleSelectMode = async (target: 'headshot' | 'turnaround') => {
     if (!activePersona) return;
@@ -654,6 +659,7 @@ const StudioWorkspace: React.FC = () => {
     label: string;
     message: string;
     attachments?: RefineReferenceAttachment[];
+    discardSelfBase?: boolean;
   }) => {
     if (!activePersona || !activeVariant || busyLabel) return;
     setStyleJustChanged(false);
@@ -663,7 +669,8 @@ const StudioWorkspace: React.FC = () => {
       const res = await api.chatRefine(activePersona.id, activeVariant.id, {
         message: params.message,
         attachments: params.attachments,
-        baseCandidateImageUrl: activeCandidate?.imageUrl,
+        baseCandidateImageUrl: params.discardSelfBase ? undefined : activeCandidate?.imageUrl,
+        discardSelfBase: params.discardSelfBase,
         batchCount: 1,
       });
       upsertPersona(res.persona);
@@ -846,53 +853,70 @@ const StudioWorkspace: React.FC = () => {
     setBlendRatio(next.id);
   };
 
+  const submitStagedRefsGeneration = () => {
+    if (stagedRefs.length === 0) return;
+    const text = quickPrompt.trim();
+    const effectiveMode: StagedRefIntent =
+      stagedMode === 'auto' ? drawerMode || 'auto' : stagedMode;
+    const partHint =
+      effectiveMode === 'auto'
+        ? undefined
+        : effectiveMode === 'head' || effectiveMode === 'blend'
+          ? 'face'
+          : effectiveMode;
+    const attachments: RefineReferenceAttachment[] = stagedRefs.map((ref) => ({
+      id: ref.id,
+      name: ref.name,
+      imageUrl: ref.imageUrl,
+      source: 'upload',
+      partHint,
+    }));
+    const ratioClause = buildBlendRatioClause(blendRatio);
+    const extraClause = text ? `；补充要求：${text}` : '';
+    const isFreshFromRef = !activeCandidate;
+    const autoFreshMessage = isPortraitMode
+      ? `参考所附图片的人物气质、五官风格与发型，全新生成 3:4 正面锁脸大头照${extraClause}`
+      : `参考所附图片的穿搭造型、配饰发型与整体风格，基于人物锁脸母版全新生成完整标准定妆照（保留当前锁脸五官，不照搬参考图原人物脸部与背景）${extraClause}`;
+    const modeMessages: Record<StagedRefIntent, string> = {
+      auto: isFreshFromRef
+        ? autoFreshMessage
+        : text || '参考所附图片对当前人物进行精准精修',
+      blend: `融脸（双脸融合·全新高清重绘）：将当前人物脸部与贴入的参考脸进行自然融脸，${ratioClause}，融合两者五官与骨相优势，务必基于两张脸的特征全新重新生成一张高清锐利新图，严禁在原图底图上修改叠绘导致画质发糊${extraClause}`,
+      face: `换脸：保持当前发型与服装不变，将人物面部五官与骨相替换为参考图的人脸特征${extraClause}`,
+      head: `换头：保持当前服装与身材比例不变，将人物整个头部替换为参考图的人物头部${extraClause}`,
+      hair: `换发型：保持人物面部五官与当前衣服不变，将发型替换为参考图中的发型${extraClause}`,
+      outfit: `换衣服：严格锁死人物面部五官与发型不变，将全身穿搭与鞋履替换为参考图中的服装${extraClause}`,
+    };
+    const modeLabels: Record<StagedRefIntent, string> = {
+      auto: isFreshFromRef
+        ? isPortraitMode
+          ? t('busy.headshot')
+          : t('busy.turnaround')
+        : '正在按参考图精修…',
+      blend: '正在双脸融合全新重绘…',
+      face: '正在换脸…',
+      head: '正在换头…',
+      hair: '正在换发型…',
+      outfit: '正在换衣服…',
+    };
+
+    setStagedRefs([]);
+    setQuickPrompt('');
+    setStagedMode('auto');
+    void runSwapOrRefine({
+      label: modeLabels[effectiveMode],
+      message: modeMessages[effectiveMode],
+      attachments,
+      discardSelfBase: isFreshFromRef,
+    });
+  };
+
   const handleQuickPromptSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const text = quickPrompt.trim();
 
     if (stagedRefs.length > 0) {
-      const effectiveMode: StagedRefIntent =
-        stagedMode === 'auto' ? drawerMode || 'auto' : stagedMode;
-      const partHint =
-        effectiveMode === 'auto'
-          ? undefined
-          : effectiveMode === 'head' || effectiveMode === 'blend'
-            ? 'face'
-            : effectiveMode;
-      const attachments: RefineReferenceAttachment[] = stagedRefs.map((ref) => ({
-        id: ref.id,
-        name: ref.name,
-        imageUrl: ref.imageUrl,
-        source: 'upload',
-        partHint,
-      }));
-      const ratioClause = buildBlendRatioClause(blendRatio);
-      const extraClause = text ? `；补充要求：${text}` : '';
-      const modeMessages: Record<StagedRefIntent, string> = {
-        auto: text || '参考所附图片对当前人物进行精准精修',
-        blend: `融脸（双脸融合·全新高清重绘）：将当前人物脸部与贴入的参考脸进行自然融脸，${ratioClause}，融合两者五官与骨相优势，务必基于两张脸的特征全新重新生成一张高清锐利新图，严禁在原图底图上修改叠绘导致画质发糊${extraClause}`,
-        face: `换脸：保持当前发型与服装不变，将人物面部五官与骨相替换为参考图的人脸特征${extraClause}`,
-        head: `换头：保持当前服装与身材比例不变，将人物整个头部替换为参考图的人物头部${extraClause}`,
-        hair: `换发型：保持人物面部五官与当前衣服不变，将发型替换为参考图中的发型${extraClause}`,
-        outfit: `换衣服：严格锁死人物面部五官与发型不变，将全身穿搭与鞋履替换为参考图中的服装${extraClause}`,
-      };
-      const modeLabels: Record<StagedRefIntent, string> = {
-        auto: '正在按参考图精修…',
-        blend: '正在双脸融合全新重绘…',
-        face: '正在换脸…',
-        head: '正在换头…',
-        hair: '正在换发型…',
-        outfit: '正在换衣服…',
-      };
-
-      setStagedRefs([]);
-      setQuickPrompt('');
-      setStagedMode('auto');
-      void runSwapOrRefine({
-        label: modeLabels[effectiveMode],
-        message: modeMessages[effectiveMode],
-        attachments,
-      });
+      submitStagedRefsGeneration();
       return;
     }
 
@@ -907,6 +931,51 @@ const StudioWorkspace: React.FC = () => {
     });
   };
 
+  const handleDeleteCandidate = async (cand: CandidateImage) => {
+    if (!activePersona || !activeVariant || busyLabel) return;
+    const wasUploaded = cand.source === 'upload' || cand.id.startsWith('cand-up-');
+    try {
+      const res = await api.deleteCandidate(activePersona.id, activeVariant.id, cand.id);
+      upsertPersona(res.persona);
+      const nextVar = res.persona.variants.find((v) => v.id === activeVariant.id);
+      setSelectedCandidateId(nextVar?.committedCandidateId || nextVar?.candidates[0]?.id || null);
+      setCompareMode(false);
+      setQaOpen(false);
+      notify(wasUploaded ? t('toast.undoUploadDone') : t('toast.deleteCandDone'));
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '删除失败');
+    }
+  };
+
+  const handleConvertCandidateToRef = async (cand: CandidateImage) => {
+    if (!activePersona || !activeVariant || busyLabel) return;
+    const refUrl = cand.imageUrl;
+    try {
+      const res = await api.deleteCandidate(activePersona.id, activeVariant.id, cand.id);
+      upsertPersona(res.persona);
+      const nextVar = res.persona.variants.find((v) => v.id === activeVariant.id);
+      setSelectedCandidateId(nextVar?.committedCandidateId || nextVar?.candidates[0]?.id || null);
+      setCompareMode(false);
+      setQaOpen(false);
+      setStagedMode('auto');
+      setStagedRefs((prev) => {
+        if (prev.some((item) => item.imageUrl === refUrl) || prev.length >= 4) return prev;
+        return [
+          ...prev,
+          {
+            id: `ref-from-upload-${Date.now()}`,
+            name: `${activeVariant.variantLabel}参考图`,
+            imageUrl: refUrl,
+          },
+        ];
+      });
+      notify(t('toast.convertedToRef'));
+      setTimeout(() => dockInputRef.current?.focus(), 20);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '转换参考图失败');
+    }
+  };
+
   const handleUploadCanvas = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !activePersona || !activeVariant) return;
@@ -919,7 +988,13 @@ const StudioWorkspace: React.FC = () => {
           String(reader.result || '')
         );
         upsertPersona(res.persona);
-        notify('已设为当前底图');
+        const updatedVar = res.persona.variants.find((v) => v.id === activeVariant.id);
+        setSelectedCandidateId(
+          updatedVar?.committedCandidateId || updatedVar?.candidates[0]?.id || null
+        );
+        setCompareMode(false);
+        setQaOpen(false);
+        notify(t('toast.baseSet'));
       } catch (err) {
         notify(err instanceof Error ? err.message : '上传失败');
       }
@@ -1428,7 +1503,11 @@ const StudioWorkspace: React.FC = () => {
 
             <div className="topbar-tools">
               <div className="white-pill-group">
-                <label className="icon-pill-btn" title={t('stage.uploadBase')} style={{ cursor: 'pointer' }}>
+                <label
+                  className="icon-pill-btn"
+                  title={isPortraitMode ? t('stage.uploadBase') : t('stage.importFinished')}
+                  style={{ cursor: 'pointer' }}
+                >
                   <IconUpload />
                   <input
                     type="file"
@@ -1502,6 +1581,80 @@ const StudioWorkspace: React.FC = () => {
                 ) : (
                   <img src={activeCandidate.imageUrl} alt={activePersona?.name || ''} />
                 )
+              ) : stagedRefs.length > 0 ? (
+                <div className="champagne-empty-inner">
+                  <div className="champagne-top-badge">
+                    <span className="black-dot-icon">
+                      <IconImagePlus size={13} />
+                    </span>
+                    <span>
+                      {isPortraitMode
+                        ? t('stage.refReadyHeadshotBadge', { count: stagedRefs.length })
+                        : t('stage.refReadyBadge', { count: stagedRefs.length })}
+                    </span>
+                  </div>
+
+                  <div className="champagne-ref-strip">
+                    {stagedRefs.map((ref) => (
+                      <div key={ref.id} className="champagne-ref-card" title={ref.name}>
+                        <img src={ref.imageUrl} alt={ref.name} />
+                        <button
+                          type="button"
+                          className="champagne-ref-remove"
+                          aria-label={t('dock.removeRef')}
+                          onClick={() =>
+                            setStagedRefs((prev) => prev.filter((item) => item.id !== ref.id))
+                          }
+                        >
+                          <IconClose size={10} />
+                        </button>
+                      </div>
+                    ))}
+                    {stagedRefs.length < 4 && (
+                      <label className="champagne-ref-add" title={t('dock.addMoreRef')}>
+                        <IconPlus size={16} />
+                        <input
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          style={{ display: 'none' }}
+                          onChange={handleDockFileInput}
+                        />
+                      </label>
+                    )}
+                  </div>
+
+                  <div className="champagne-hero-copy">
+                    <h2 className="champagne-serif-title">
+                      {isPortraitMode
+                        ? t('stage.refReadyHeadshotTitle')
+                        : t('stage.refReadyTitle')}
+                    </h2>
+                    <p className="champagne-sub">
+                      {isPortraitMode ? t('stage.refReadyHeadshotSub') : t('stage.refReadySub')}
+                    </p>
+                  </div>
+
+                  <div className="champagne-actions">
+                    <button
+                      type="button"
+                      className="btn-flat primary"
+                      disabled={Boolean(busyLabel)}
+                      onClick={submitStagedRefsGeneration}
+                    >
+                      <IconSparkles size={14} />
+                      {t('stage.genFromRef')}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-flat"
+                      disabled={Boolean(busyLabel)}
+                      onClick={() => setStagedRefs([])}
+                    >
+                      <IconClose size={14} /> {t('stage.clearRefs')}
+                    </button>
+                  </div>
+                </div>
               ) : (
                 <div className="champagne-empty-inner">
                   <div className="champagne-top-badge">
@@ -1530,16 +1683,56 @@ const StudioWorkspace: React.FC = () => {
                       <IconSparkles size={14} />
                       {isPortraitMode ? t('stage.genHeadshot') : t('stage.genTurnaround')}
                     </button>
-                    <label className="btn-flat" style={{ cursor: 'pointer' }}>
-                      <IconUpload size={14} /> {t('stage.uploadBase')}
-                      <input
-                        type="file"
-                        accept="image/*"
-                        style={{ display: 'none' }}
-                        onChange={handleUploadCanvas}
-                      />
-                    </label>
+                    {isPortraitMode ? (
+                      <>
+                        <label className="btn-flat" style={{ cursor: 'pointer' }}>
+                          <IconUpload size={14} /> {t('stage.uploadBase')}
+                          <input
+                            type="file"
+                            accept="image/*"
+                            style={{ display: 'none' }}
+                            onChange={handleUploadCanvas}
+                          />
+                        </label>
+                        <label className="btn-flat" style={{ cursor: 'pointer' }}>
+                          <IconImagePlus size={14} /> {t('stage.uploadRefGen')}
+                          <input
+                            type="file"
+                            accept="image/*"
+                            multiple
+                            style={{ display: 'none' }}
+                            onChange={handleDockFileInput}
+                          />
+                        </label>
+                      </>
+                    ) : (
+                      <label className="btn-flat" style={{ cursor: 'pointer' }}>
+                        <IconImagePlus size={14} /> {t('stage.uploadRefGen')}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          style={{ display: 'none' }}
+                          onChange={handleDockFileInput}
+                        />
+                      </label>
+                    )}
                   </div>
+
+                  {!isPortraitMode && (
+                    <div className="champagne-secondary-link">
+                      <span>{t('stage.importFinishedHint')}</span>
+                      <label>
+                        {t('stage.importFinished')}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          style={{ display: 'none' }}
+                          onChange={handleUploadCanvas}
+                        />
+                      </label>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1555,8 +1748,7 @@ const StudioWorkspace: React.FC = () => {
                   ) : (
                     <button
                       type="button"
-                      className="micro-pill"
-                      style={{ cursor: 'pointer' }}
+                      className="micro-pill interactive"
                       onClick={async () => {
                         if (!activePersona || !activeVariant) return;
                         const res = await api.commitCandidate(
@@ -1572,6 +1764,10 @@ const StudioWorkspace: React.FC = () => {
                     </button>
                   )}
 
+                  {isActiveCandidateUploaded && (
+                    <span className="micro-pill muted">{t('stage.uploadedBadge')}</span>
+                  )}
+
                   {qa?.status === 'warning' && (
                     <button
                       type="button"
@@ -1581,6 +1777,41 @@ const StudioWorkspace: React.FC = () => {
                       <IconAlert size={12} /> {t('stage.qaSuggest')}
                     </button>
                   )}
+                </div>
+              )}
+
+              {activeCandidate && (
+                <div className="corner-actions">
+                  {isActiveCandidateUploaded && (
+                    <button
+                      type="button"
+                      className="micro-pill interactive accent"
+                      disabled={Boolean(busyLabel)}
+                      title={t('stage.convertToRef')}
+                      onClick={() => void handleConvertCandidateToRef(activeCandidate)}
+                    >
+                      <IconImagePlus size={12} /> {t('stage.convertToRef')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="micro-pill interactive"
+                    disabled={Boolean(busyLabel)}
+                    title={t('stage.regenerate')}
+                    onClick={() => void handleGenerate()}
+                  >
+                    <IconRefresh size={12} /> {t('stage.regenerate')}
+                  </button>
+                  <button
+                    type="button"
+                    className="micro-pill interactive danger"
+                    disabled={Boolean(busyLabel)}
+                    title={isActiveCandidateUploaded ? t('stage.undoUpload') : t('stage.deleteCand')}
+                    onClick={() => void handleDeleteCandidate(activeCandidate)}
+                  >
+                    <IconTrash size={12} />{' '}
+                    {isActiveCandidateUploaded ? t('stage.undoUpload') : t('stage.deleteCand')}
+                  </button>
                 </div>
               )}
 
@@ -1658,22 +1889,14 @@ const StudioWorkspace: React.FC = () => {
                     </button>
                   );
                 })}
-                {activeCandidate && activeVariant.candidates.length > 1 && (
+                {activeCandidate && activeVariant.candidates.length > 0 && (
                   <button
                     type="button"
                     className="icon-pill-btn"
                     style={{ width: 32, height: 32 }}
-                    title="删除当前候选"
-                    onClick={async () => {
-                      if (!activePersona || !activeVariant) return;
-                      const res = await api.deleteCandidate(
-                        activePersona.id,
-                        activeVariant.id,
-                        activeCandidate.id
-                      );
-                      upsertPersona(res.persona);
-                      setSelectedCandidateId(null);
-                    }}
+                    disabled={Boolean(busyLabel)}
+                    title={isActiveCandidateUploaded ? t('stage.undoUpload') : t('stage.deleteCand')}
+                    onClick={() => void handleDeleteCandidate(activeCandidate)}
                   >
                     <IconTrash size={13} />
                   </button>
@@ -1830,7 +2053,11 @@ const StudioWorkspace: React.FC = () => {
                 disabled={Boolean(busyLabel)}
               >
                 <IconSparkles size={14} />
-                {quickPrompt.trim() || stagedRefs.length > 0 ? t('dock.refine') : t('dock.generate')}
+                {!activeCandidate && stagedRefs.length > 0
+                  ? t('stage.genFromRef')
+                  : quickPrompt.trim() || stagedRefs.length > 0
+                    ? t('dock.refine')
+                    : t('dock.generate')}
               </button>
             </form>
           </div>

@@ -72,6 +72,10 @@ import {
   chatAndPlanRefine,
   generateVariantDirectly,
 } from './refine/refineService.js';
+import {
+  deleteVariantCandidate,
+  isUploadedCandidate,
+} from './refine/variantCandidates.js';
 import { saveDataUrlToMedia } from './providers/imageProvider.js';
 import {
   ensureYoliokuImageCached,
@@ -245,6 +249,7 @@ export function sanitizePersonaForClient(persona: PersonaEntity) {
         id: c.id,
         imageUrl: c.imageUrl,
         aspectRatio: c.aspectRatio,
+        source: isUploadedCandidate(c) ? ('upload' as const) : ('generated' as const),
         createdAt: c.createdAt,
         qaReview: c.qaReview
           ? {
@@ -1555,6 +1560,7 @@ app.post('/api/personas/:id/variants/:variantId/chat', async (req, res) => {
         id: c.id,
         imageUrl: c.imageUrl,
         aspectRatio: c.aspectRatio,
+        source: 'generated' as const,
         createdAt: c.createdAt,
       })),
     });
@@ -1591,6 +1597,7 @@ app.post('/api/personas/:id/variants/:variantId/generate', async (req, res) => {
         id: c.id,
         imageUrl: c.imageUrl,
         aspectRatio: c.aspectRatio,
+        source: 'generated' as const,
         createdAt: c.createdAt,
       })),
     });
@@ -1639,6 +1646,7 @@ app.post('/api/personas/:id/variants/:variantId/qa-fix', async (req, res) => {
         id: c.id,
         imageUrl: c.imageUrl,
         aspectRatio: c.aspectRatio,
+        source: 'generated' as const,
         createdAt: c.createdAt,
       })),
     });
@@ -1719,14 +1727,9 @@ app.delete('/api/personas/:id/variants/:variantId/candidates/:candId', (req, res
   let updated: PersonaEntity | null = null;
   mutateStore((s) => {
     const p = s.personas.find((x) => x.id === req.params.id);
-    const v = p?.variants.find((x) => x.id === req.params.variantId);
-    if (!p || !v) return;
-    v.candidates = v.candidates.filter((c) => c.id !== req.params.candId);
-    if (v.committedCandidateId === req.params.candId) {
-      v.committedCandidateId = v.candidates[0]?.id;
-      v.committedImageUrl = v.candidates[0]?.imageUrl;
-    }
-    v.updatedAt = new Date().toISOString();
+    if (!p) return;
+    const removed = deleteVariantCandidate(p, req.params.variantId, req.params.candId);
+    if (!removed) return;
     updated = p;
   });
   if (!updated) {
