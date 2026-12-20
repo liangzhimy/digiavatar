@@ -663,6 +663,61 @@ export interface WebLookbookSearchResult {
   expandedQuery: string;
 }
 
+export interface PhotoChannelTopic {
+  id: string;
+  label: string;
+  query: string;
+  femaleQuery?: string;
+  maleQuery?: string;
+}
+
+export interface PhotoChannelPublic {
+  id: string;
+  name: string;
+  tagline: string;
+  order: number;
+  isPersonalized?: boolean;
+  topics: PhotoChannelTopic[];
+}
+
+export interface RealPhotoFeedItem {
+  id: string;
+  title: string;
+  /** 前端展示用代理缩略图 URL（/api/photo-feed/proxy-image?url=... 或本地 /lookbook/...） */
+  previewUrl: string;
+  /** 用于点击「拍同款」时服务端采入的高清原图 URL */
+  sourceUrl: string;
+  width: number;
+  height: number;
+  aspectRatio: number;
+  sourceEngine: 'baidu' | 'bing' | 'wikimedia' | 'local';
+  topicLabel?: string;
+}
+
+export interface RealPhotoFeedSearchResult {
+  items: RealPhotoFeedItem[];
+  page: number;
+  hasMore: boolean;
+  source: 'baidu' | 'bing' | 'wikimedia' | 'local_fallback';
+  activeQuery: string;
+  activeLabel: string;
+}
+
+export interface PersonaFeedSummary {
+  personaId: string;
+  personaName: string;
+  gender: 'female' | 'male' | 'neutral';
+  subjectQualifier: string;
+  styleHints: string[];
+  nicheHints: string[];
+}
+
+export interface PhotoFeedChannelsResponse {
+  channels: PhotoChannelPublic[];
+  defaultChannelId: string;
+  personaSummary?: PersonaFeedSummary;
+}
+
 export interface IpPhotoShootEntity {
   id: string;
   personaId: string;

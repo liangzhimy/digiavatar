@@ -463,6 +463,71 @@ export interface WebLookbookSearchResult {
   expandedQuery: string;
 }
 
+/** 动态流行场景频道子主题（Skill-First：来自 server/skills/photo-channels/*.md） */
+export interface PhotoChannelTopic {
+  id: string;
+  label: string;
+  query: string;
+  femaleQuery?: string;
+  maleQuery?: string;
+}
+
+/** 面向前端的脱敏场景频道（剥离 filePath 与 contentHash） */
+export interface PhotoChannelPublic {
+  id: string;
+  name: string;
+  tagline: string;
+  order: number;
+  isPersonalized?: boolean;
+  topics: PhotoChannelTopic[];
+}
+
+/** 服务端场景频道完整元数据 */
+export interface PhotoChannelMetadata extends PhotoChannelPublic {
+  enabled: boolean;
+  filePath: string;
+  contentHash: string;
+}
+
+/** 全网现代真人实拍图流条目 */
+export interface RealPhotoFeedItem {
+  id: string;
+  title: string;
+  /** 前端展示用代理缩略图 URL（/api/photo-feed/proxy-image?url=... 或本地 /lookbook/...） */
+  previewUrl: string;
+  /** 用于点击「拍同款」时服务端采入的高清原图 URL */
+  sourceUrl: string;
+  width: number;
+  height: number;
+  aspectRatio: number;
+  sourceEngine: 'baidu' | 'bing' | 'wikimedia' | 'local';
+  topicLabel?: string;
+}
+
+export interface RealPhotoFeedSearchResult {
+  items: RealPhotoFeedItem[];
+  page: number;
+  hasMore: boolean;
+  source: 'baidu' | 'bing' | 'wikimedia' | 'local_fallback';
+  activeQuery: string;
+  activeLabel: string;
+}
+
+export interface PersonaFeedSummary {
+  personaId: string;
+  personaName: string;
+  gender: 'female' | 'male' | 'neutral';
+  subjectQualifier: string;
+  styleHints: string[];
+  nicheHints: string[];
+}
+
+export interface PhotoFeedChannelsResponse {
+  channels: PhotoChannelPublic[];
+  defaultChannelId: string;
+  personaSummary?: PersonaFeedSummary;
+}
+
 /** Agent 策划的单个镜头分镜草稿（创作者可读，不含底层工程提示词） */
 export interface PhotoCampaignShotDraft {
   id: string;

@@ -22,8 +22,10 @@ const WEB_SEARCH_TIMEOUT_MS = 8_000;
 const WEB_SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
 const WEB_SEARCH_CACHE_MAX = 64;
 const USER_AGENT = 'AvatorPlat-PhotoReference/1.0 (+https://github.com/avatorplat)';
+export const BROWSER_IMAGE_USER_AGENT =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-const ALLOWED_IMAGE_MIMES = new Set([
+export const ALLOWED_IMAGE_MIMES = new Set([
   'image/jpeg',
   'image/jpg',
   'image/png',
@@ -31,6 +33,48 @@ const ALLOWED_IMAGE_MIMES = new Set([
   'image/avif',
   'image/gif',
 ]);
+
+/**
+ * 为外部图片站点构造友好的防盗链 Referer，解决百度/Bing/主流图床 403 问题。
+ */
+export function buildFriendlyRefererForUrl(parsed: URL): string {
+  const host = (parsed.hostname || '').toLowerCase();
+  if (
+    host === 'baidu.com' ||
+    host.endsWith('.baidu.com') ||
+    host === 'bdstatic.com' ||
+    host.endsWith('.bdstatic.com') ||
+    host === 'bdimg.com' ||
+    host.endsWith('.bdimg.com') ||
+    host.endsWith('.bcebos.com')
+  ) {
+    return 'https://image.baidu.com/';
+  }
+  if (
+    host === 'bing.com' ||
+    host.endsWith('.bing.com') ||
+    host === 'bing.net' ||
+    host.endsWith('.bing.net')
+  ) {
+    return 'https://www.bing.com/';
+  }
+  if (host.endsWith('.xhscdn.com') || host.endsWith('.xiaohongshu.com')) {
+    return 'https://www.xiaohongshu.com/';
+  }
+  if (host.endsWith('.sinaimg.cn') || host.endsWith('.weibo.com')) {
+    return 'https://weibo.com/';
+  }
+  return `${parsed.origin}/`;
+}
+
+export function buildExternalImageRequestHeaders(parsed: URL): Record<string, string> {
+  return {
+    'User-Agent': BROWSER_IMAGE_USER_AGENT,
+    Referer: buildFriendlyRefererForUrl(parsed),
+    Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5',
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+  };
+}
 
 const VALID_SOURCE_TYPES = new Set<PhotoReferenceSourceType>([
   'upload',
@@ -238,7 +282,10 @@ export async function assertSafeRemoteImageUrl(
   return parsed;
 }
 
-async function readResponseBufferWithLimit(
+/** 统一 SSRF 安全外链校验入口（供参考图采入与防盗链图片代理共用） */
+export const assertSafeExternalUrl = assertSafeRemoteImageUrl;
+
+export async function readResponseBufferWithLimit(
   resp: Response,
   maxBytes: number
 ): Promise<Buffer> {
@@ -326,10 +373,7 @@ export async function importReferenceImageFromUrl(
         method: 'GET',
         redirect: 'manual',
         signal: ctrl.signal,
-        headers: {
-          'User-Agent': USER_AGENT,
-          Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5',
-        },
+        headers: buildExternalImageRequestHeaders(currentUrl),
       });
 
       if (

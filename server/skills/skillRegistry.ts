@@ -7,6 +7,7 @@ import {
   LIBRARY_SKILLS_DIR,
   OPERATIONS_SKILLS_DIR,
   OVERLAYS_DIR,
+  PHOTO_CHANNELS_DIR,
   PHOTO_LOOKBOOK_DIR,
   PHOTO_REALISM_DIR,
   PHOTO_SCENES_DIR,
@@ -22,6 +23,9 @@ import type {
   IpPlatformCardMetadata,
   IpPlatformCardPublic,
   OverlayMetadata,
+  PhotoChannelMetadata,
+  PhotoChannelPublic,
+  PhotoChannelTopic,
   PhotoDegradePreset,
   PhotoLookbookCategory,
   PhotoLookbookItemMetadata,
@@ -66,6 +70,7 @@ const IGNORED_DROPIN_DIRS = new Set([
   'ip-platforms',
   'photo-scenes',
   'photo-lookbook',
+  'photo-channels',
   'photo-realism',
   'operations',
 ]);
@@ -1140,6 +1145,153 @@ export function getPhotoLookbookCatalogForClient(opts?: {
   }));
 }
 
+// ==================== 动态流行场景频道库（server/skills/photo-channels/*.md 零白名单热插拔） ====================
+
+function parsePhotoChannelTopics(body: string): PhotoChannelTopic[] {
+  const section = extractMarkdownSection(body, 'Topics') || body;
+  const fenced =
+    section.match(/```json\s*([\s\S]*?)```/i) ||
+    section.match(/```\s*([\s\S]*?)```/);
+  const raw = (fenced ? fenced[1] : '').trim();
+  if (!raw) return [];
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+
+  const list = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === 'object' && Array.isArray((parsed as { topics?: unknown }).topics)
+      ? (parsed as { topics: unknown[] }).topics
+      : [];
+
+  const topics: PhotoChannelTopic[] = [];
+  const seenIds = new Set<string>();
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i];
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const label = typeof obj.label === 'string' ? obj.label.trim() : '';
+    const query = typeof obj.query === 'string' ? obj.query.trim() : label;
+    if (!label || !query) continue;
+    const id =
+      typeof obj.id === 'string' && obj.id.trim()
+        ? obj.id.trim()
+        : `topic-${i + 1}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    const femaleQuery =
+      typeof obj.femaleQuery === 'string' && obj.femaleQuery.trim()
+        ? obj.femaleQuery.trim()
+        : undefined;
+    const maleQuery =
+      typeof obj.maleQuery === 'string' && obj.maleQuery.trim()
+        ? obj.maleQuery.trim()
+        : undefined;
+
+    topics.push({
+      id,
+      label,
+      query,
+      femaleQuery,
+      maleQuery,
+    });
+  }
+  return topics;
+}
+
+/**
+ * 零文件名白名单动态扫描流行场景频道（server/skills/photo-channels/*.md）。
+ * 拖入或修改任意频道 .md 文件即可零改代码立即生效。
+ */
+export function loadPhotoChannels(customDir?: string): PhotoChannelMetadata[] {
+  const dir = customDir || PHOTO_CHANNELS_DIR;
+  if (!fs.existsSync(dir)) return [];
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const out: PhotoChannelMetadata[] = [];
+  for (const ent of entries) {
+    if (!ent.isFile() || ent.name.startsWith('.') || !ent.name.endsWith('.md')) continue;
+    const fp = path.join(dir, ent.name);
+    let raw = '';
+    try {
+      raw = fs.readFileSync(fp, 'utf8');
+    } catch {
+      continue;
+    }
+    const { fields, body } = parseMarkdownFrontmatter(raw);
+    if (fields.enabled === false) continue;
+
+    const id =
+      typeof fields.id === 'string' && fields.id.trim()
+        ? fields.id.trim()
+        : ent.name.replace(/\.md$/i, '');
+    const name =
+      typeof fields.name === 'string' && fields.name.trim() ? fields.name.trim() : id;
+    const tagline =
+      typeof fields.tagline === 'string' && fields.tagline.trim() ? fields.tagline.trim() : '';
+    const parsedOrder = Number(fields.order);
+    const order = Number.isFinite(parsedOrder) ? parsedOrder : 100;
+    const topics = parsePhotoChannelTopics(body);
+
+    out.push({
+      id,
+      name,
+      tagline,
+      order,
+      enabled: true,
+      topics,
+      filePath: fp,
+      contentHash: hashFileList([fp]),
+    });
+  }
+
+  return out.sort((a, b) => {
+    if (a.order !== b.order) return a.order - b.order;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+export function getPhotoChannelById(
+  id: string,
+  customDir?: string
+): PhotoChannelMetadata | null {
+  const clean = (id || '').trim();
+  if (!clean) return null;
+  const all = loadPhotoChannels(customDir);
+  return (
+    all.find((c) => c.id === clean) ||
+    all.find((c) => c.id.toLowerCase() === clean.toLowerCase()) ||
+    null
+  );
+}
+
+/** 面向前端的脱敏流行场景频道目录：严格剥离 filePath 与 contentHash */
+export function getPhotoChannelsForClient(customDir?: string): PhotoChannelPublic[] {
+  return loadPhotoChannels(customDir).map((ch) => ({
+    id: ch.id,
+    name: ch.name,
+    tagline: ch.tagline,
+    order: ch.order,
+    topics: ch.topics.map((t) => ({
+      id: t.id,
+      label: t.label,
+      query: t.query,
+      femaleQuery: t.femaleQuery,
+      maleQuery: t.maleQuery,
+    })),
+  }));
+}
+
 // ==================== 去 AI 感摄影 Skill 库（server/skills/photo-realism 零白名单热插拔 · 支持目录包 + 单文件 + 外带 Overlay） ====================
 
 export const PHOTO_REALISM_NONE_ID = 'none';
@@ -1639,11 +1791,6 @@ export interface ColabPhotoRefinerOverlayConfig {
 }
 
 function extractMarkdownSection(body: string, heading: string): string {
-  const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`^##\\s+${escaped}\\s*\\n([\\s\\S]*?)(?=^##\\s+|\\Z)`, 'im');
-  const m = body.match(re);
-  if (m && m[1]) return m[1].trim();
-  // Fallback: manually split by H2 headings
   const lines = body.replace(/\r\n?/g, '\n').split('\n');
   let capturing = false;
   const buf: string[] = [];
