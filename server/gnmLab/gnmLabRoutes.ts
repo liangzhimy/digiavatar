@@ -87,11 +87,9 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
 
   app.use('/gnm-lab-media', express.static(labDir));
 
-  // Local MediaPipe Tasks Vision WASM assets (zero-CDN fallback for Webcam Puppet)
+  // Local MediaPipe Tasks Vision WASM assets (always mounted dynamically; dotfiles:'allow' needed for pnpm .pnpm store)
   const mediapipeWasmDir = path.join(PROJECT_ROOT, 'node_modules', '@mediapipe', 'tasks-vision', 'wasm');
-  if (fs.existsSync(mediapipeWasmDir)) {
-    app.use('/mediapipe-wasm', express.static(mediapipeWasmDir));
-  }
+  app.use('/mediapipe-wasm', express.static(mediapipeWasmDir, { dotfiles: 'allow' }));
 
   app.get('/api/labs/gnm/overview', async (_req, res) => {
     try {
@@ -1121,6 +1119,73 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
   });
 
   // ===== 开源 3D 实验室（Open 3D Lab：Three.js GLB / MediaPipe 驱偶 / 口型 / ControlNet 四件套）=====
+  let faceLandmarkerDownloadPromise: Promise<string> | null = null;
+  const FACE_LANDMARKER_UPSTREAM_URL =
+    'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+
+  app.get('/api/labs/gnm/open-lab/mediapipe-wasm/:filename', (req, res) => {
+    const filename = String(req.params.filename || '').trim();
+    if (!/^[a-zA-Z0-9._-]+$/.test(filename)) {
+      res.status(400).json({ error: '无效的 WASM 文件名' });
+      return;
+    }
+    const absPath = path.resolve(mediapipeWasmDir, filename);
+    if (!absPath.startsWith(path.resolve(mediapipeWasmDir) + path.sep) || !fs.existsSync(absPath)) {
+      res.status(404).json({ error: `未找到本地 MediaPipe WASM 文件：${filename}` });
+      return;
+    }
+    const stat = fs.statSync(absPath);
+    if (filename.endsWith('.js')) {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    } else if (filename.endsWith('.wasm')) {
+      res.setHeader('Content-Type', 'application/wasm');
+    }
+    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    fs.createReadStream(absPath).pipe(res);
+  });
+
+  app.get('/api/labs/gnm/open-lab/face-landmarker.task', async (_req, res) => {
+    try {
+      const cacheDir = path.join(labDir, 'mediapipe');
+      const cachePath = path.join(cacheDir, 'face_landmarker.task');
+      if (!fs.existsSync(cachePath)) {
+        if (!faceLandmarkerDownloadPromise) {
+          faceLandmarkerDownloadPromise = (async () => {
+            fs.mkdirSync(cacheDir, { recursive: true });
+            const upstream = await fetch(FACE_LANDMARKER_UPSTREAM_URL);
+            if (!upstream.ok) {
+              throw new Error(`下载 face_landmarker.task 失败 (HTTP ${upstream.status})`);
+            }
+            const buf = Buffer.from(await upstream.arrayBuffer());
+            if (buf.byteLength < 100_000) {
+              throw new Error('下载的 face_landmarker.task 文件不完整');
+            }
+            const tmp = `${cachePath}.tmp`;
+            fs.writeFileSync(tmp, buf);
+            fs.renameSync(tmp, cachePath);
+            return cachePath;
+          })().finally(() => {
+            faceLandmarkerDownloadPromise = null;
+          });
+        }
+        await faceLandmarkerDownloadPromise;
+      }
+      const stat = fs.statSync(cachePath);
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Length', String(stat.size));
+      res.setHeader('Cache-Control', 'public, max-age=604800');
+      fs.createReadStream(cachePath).pipe(res);
+    } catch (err) {
+      res.status(502).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : '获取 MediaPipe 人脸模型失败，请检查网络或在高级设置中上传本地 .task 文件',
+      });
+    }
+  });
+
   app.get('/api/labs/gnm/open-lab/meta', (req, res) => {
     try {
       const personaId =
