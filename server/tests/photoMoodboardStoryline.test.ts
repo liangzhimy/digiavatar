@@ -448,6 +448,37 @@ test('4. findSimilarRealPhotosByImage 准确推导中文摄影关键词并返回
   );
   assert.ok(fallbackRes.derivedQuery.includes('女生'));
   assert.equal(fallbackRes.items.length, 1);
+
+  // 原图外链失败时，应透传 fallbackImageUrl 给 importFromUrlFn 兜底解析 DNA
+  let capturedFallbackUrls: string[] | undefined;
+  await findSimilarRealPhotosByImage(
+    {
+      imageUrl: 'https://p3-pc-sign.douyinpic.com/expired.webp',
+      fallbackImageUrl:
+        '/api/photo-feed/proxy-image?url=' +
+        encodeURIComponent('https://img0.baidu.com/it/u=123,456'),
+      persona,
+      limit: 6,
+    },
+    {
+      importFromUrlFn: async (inArg) => {
+        capturedFallbackUrls = inArg.fallbackUrls;
+        return {
+          imageUrl: '/media/ref-fallback-sim.jpg',
+          sourceUrl: 'https://img0.baidu.com/it/u=123,456',
+          width: 800,
+          height: 1067,
+          usedFallback: true,
+        };
+      },
+      extractReferenceDnaFn: async () => mockDna,
+      searchFeedFn: async (input) => ({
+        ...mockFeedResult,
+        activeQuery: input.query || '',
+      }),
+    }
+  );
+  assert.deepEqual(capturedFallbackUrls, ['https://img0.baidu.com/it/u=123,456']);
 });
 
 test('5. getDailyPhotoPicksForPersona 稳定返回 3 张今日推荐卡并验证当日内存缓存复用', async () => {

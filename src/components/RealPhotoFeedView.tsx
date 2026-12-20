@@ -400,6 +400,10 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
     void api
       .findSimilarPhotosByImage({
         imageUrl: target.sourceUrl,
+        fallbackImageUrl:
+          target.previewUrl && target.previewUrl !== target.sourceUrl
+            ? target.previewUrl
+            : undefined,
         personaId: persona.id,
         limit: PAGE_LIMIT,
       })
@@ -453,6 +457,24 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
     }
     return set;
   }, [references]);
+
+  const isFeedItemSaved = useCallback(
+    (item: RealPhotoFeedItem): boolean => {
+      if (savedSourceUrls.has(item.sourceUrl) || savedSourceUrls.has(item.previewUrl)) {
+        return true;
+      }
+      if (item.previewUrl.startsWith('/api/photo-feed/proxy-image?')) {
+        try {
+          const inner = new URL(item.previewUrl, window.location.origin).searchParams.get('url');
+          if (inner && savedSourceUrls.has(inner.trim())) return true;
+        } catch {
+          // ignore
+        }
+      }
+      return false;
+    },
+    [savedSourceUrls]
+  );
 
   const moodboardIndexByUrl = useMemo(() => {
     const map = new Map<string, number>();
@@ -1070,8 +1092,7 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
                 <div key={colIdx} className="ps-feed-masonry-col">
                   {col.map((item) => {
                     const isLocal = item.sourceEngine === 'local';
-                    const isSaved =
-                      savedSourceUrls.has(item.sourceUrl) || savedSourceUrls.has(item.previewUrl);
+                    const isSaved = isFeedItemSaved(item);
                     const mbIdx = moodboardIndexByUrl.get(item.sourceUrl) ?? -1;
                     const targetObj: MimicTargetPhoto = {
                       previewUrl: item.previewUrl,

@@ -123,6 +123,7 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
   // 已落盘后的 URL 缓存（sourceUrl -> localUrl，避免同弹层重复 importReferenceFromUrl）
   const resolvedUrlCacheRef = useRef<Map<string, string>>(new Map());
   const [submitting, setSubmitting] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // 可选：0 消耗光影基因
   const [dna, setDna] = useState<PhotoReferenceDna | null>(null);
@@ -153,9 +154,11 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
       setPreviewShots([]);
       setSplittingShots(false);
       setSubmitting(false);
+      setActionError(null);
     } else {
       // 在情绪板内移除某张图时清空旧分镜草稿
       setPreviewShots([]);
+      setActionError(null);
     }
   }, [open, targetsKey, primaryTarget]);
 
@@ -180,8 +183,11 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
       resolvedUrlCacheRef.current.set(item.sourceUrl, item.sourceUrl);
       return item.sourceUrl;
     }
+    const fallbackUrls =
+      item.previewUrl && item.previewUrl !== item.sourceUrl ? [item.previewUrl] : undefined;
     const res = await api.importReferenceFromUrl({
       url: item.sourceUrl,
+      fallbackUrls,
       title: item.title || '全网真人实拍灵感',
       saveToCollection: false,
       sourceType: item.sourceType || 'web',
@@ -266,9 +272,19 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
 
   const handlePrimaryShoot = async () => {
     if (submitting || busy) return;
+    setActionError(null);
     setSubmitting(true);
     try {
-      const { primaryUrl, extraUrls } = await ensureAllLocalReferenceUrls();
+      let resolved: { primaryUrl: string; extraUrls: string[] };
+      try {
+        resolved = await ensureAllLocalReferenceUrls();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '准备参考图失败，请换一张参考图重试';
+        setActionError(msg);
+        onNotify(msg);
+        return;
+      }
+      const { primaryUrl, extraUrls } = resolved;
       const effectiveCount =
         previewShots.length > 0
           ? (Math.max(1, Math.min(6, previewShots.length)) as 2 | 4 | 6)
@@ -276,18 +292,21 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
       const defaultTitle = isMoodboard
         ? `情绪板融合 · ${primaryTarget.title || '实拍大片'}`
         : primaryTarget.title || '实拍同款写真';
-      await onShoot({
-        resolvedImageUrl: primaryUrl,
-        extraResolvedImageUrls: extraUrls.length > 0 ? extraUrls : undefined,
-        title: previewSeriesTitle.trim() || defaultTitle,
-        tweakNote: tweakNote.trim(),
-        shotCount: effectiveCount,
-        storylineMode,
-        plannedShots: previewShots.length > 0 ? previewShots : undefined,
-        seriesTitle: previewSeriesTitle.trim() || undefined,
-      });
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : '准备参考图或启动拍摄失败');
+      try {
+        await onShoot({
+          resolvedImageUrl: primaryUrl,
+          extraResolvedImageUrls: extraUrls.length > 0 ? extraUrls : undefined,
+          title: previewSeriesTitle.trim() || defaultTitle,
+          tweakNote: tweakNote.trim(),
+          shotCount: effectiveCount,
+          storylineMode,
+          plannedShots: previewShots.length > 0 ? previewShots : undefined,
+          seriesTitle: previewSeriesTitle.trim() || undefined,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '启动同款拍摄失败，请稍后重试';
+        setActionError(msg);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -489,7 +508,7 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
             >
               <IconSparkles size={16} />
               <span>
-                {submitting
+                {isWorking
                   ? isMoodboard
                     ? '正在准备多图情绪板并开拍…'
                     : '正在准备参考光影并开拍…'
@@ -498,6 +517,12 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
                     : `换我拍一组（${effectiveShotDisplay} 张）`}
               </span>
             </button>
+
+            {actionError && (
+              <div className="ps-v3-mimic-error" role="alert" data-testid="quick-mimic-error">
+                {actionError}
+              </div>
+            )}
 
             {/* 底部默认收起的折叠区：更多微调 */}
             <div className={`ps-v3-more-accordion ${moreOpen ? 'open' : ''}`}>

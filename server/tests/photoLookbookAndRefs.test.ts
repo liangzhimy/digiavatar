@@ -394,6 +394,113 @@ test('importReferenceImageFromUrl：严格 SSRF 防护与正常采集落盘', as
   }
 });
 
+test('importReferenceImageFromUrl：原链 403/防盗链时自动解包回退 previewUrl，同时坚守 SSRF 红线', async () => {
+  const { dir, storePath } = makeTempStorePath('avator-ref-fallback-');
+  let createdMediaPath: string | null = null;
+  try {
+    const sampleJpg = await sharp({
+      create: { width: 320, height: 480, channels: 3, background: { r: 196, g: 132, b: 108 } },
+    })
+      .jpeg({ quality: 88 })
+      .toBuffer();
+
+    const requestedUrls: string[] = [];
+    const imported = await importReferenceImageFromUrl(
+      {
+        url: 'https://p3-pc-sign.douyinpic.com/tos-cn-i-0813/expired-403.webp',
+        fallbackUrls: [
+          '/api/photo-feed/proxy-image?url=' +
+            encodeURIComponent('https://img0.baidu.com/it/u=123456,789&fm=253&fmt=auto'),
+        ],
+        title: '氛围人像原链防盗链回退测试',
+        saveToCollection: true,
+        sourceType: 'web',
+      },
+      {
+        customStorePath: storePath,
+        dnsLookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+        fetchFn: async (input) => {
+          const target = String(input);
+          requestedUrls.push(target);
+          if (target.includes('douyinpic.com')) {
+            return new Response('Forbidden', { status: 403 });
+          }
+          if (target.includes('img0.baidu.com')) {
+            return new Response(new Uint8Array(sampleJpg), {
+              status: 200,
+              headers: { 'content-type': 'image/jpeg' },
+            });
+          }
+          return new Response('Not Found', { status: 404 });
+        },
+      }
+    );
+
+    assert.equal(requestedUrls.length, 2, '原链 403 后应自动尝试解包后的预览回退链');
+    assert.ok(requestedUrls[0]?.includes('douyinpic.com'));
+    assert.ok(requestedUrls[1]?.includes('img0.baidu.com'));
+    assert.ok(imported.imageUrl.startsWith('/media/ref-url-'));
+    assert.equal(imported.width, 320);
+    assert.equal(imported.height, 480);
+    assert.ok(imported.reference?.id);
+    createdMediaPath = path.join(MEDIA_DIR, path.basename(imported.imageUrl));
+    assert.equal(fs.existsSync(createdMediaPath), true);
+
+    // 主 URL 触发 SSRF 时，绝不允许跳过主 URL 去抓 fallbackUrls
+    await assert.rejects(
+      () =>
+        importReferenceImageFromUrl(
+          {
+            url: 'http://127.0.0.1/secret.jpg',
+            fallbackUrls: ['https://img0.baidu.com/it/u=123456,789'],
+          },
+          {
+            customStorePath: storePath,
+            dnsLookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+            fetchFn: async () =>
+              new Response(new Uint8Array(sampleJpg), {
+                status: 200,
+                headers: { 'content-type': 'image/jpeg' },
+              }),
+          }
+        ),
+      /安全拦截/
+    );
+
+    // fallbackUrls 含内网地址时同样必须拦截，且返回合理错误
+    await assert.rejects(
+      () =>
+        importReferenceImageFromUrl(
+          {
+            url: 'https://q2.itc.cn/forbidden.jpg',
+            fallbackUrls: ['http://169.254.169.254/latest/meta-data/'],
+          },
+          {
+            customStorePath: storePath,
+            dnsLookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+            fetchFn: async () => new Response('Forbidden', { status: 403 }),
+          }
+        ),
+      /HTTP 403|安全拦截/
+    );
+
+    // 全局提示 .toast-float 层级必须高于 .ps-v3-modal-backdrop，禁止被弹窗遮罩吞没
+    const css = fs.readFileSync(path.resolve(process.cwd(), 'src/styles/studio.css'), 'utf8');
+    const toastMatch = css.match(/\.toast-float\s*\{[^}]*z-index:\s*(\d+)/);
+    const modalMatch = css.match(/\.ps-v3-modal-backdrop\s*\{[^}]*z-index:\s*(\d+)/);
+    assert.ok(toastMatch && modalMatch, '应能在 studio.css 中找到 .toast-float 与 .ps-v3-modal-backdrop');
+    assert.ok(
+      Number(toastMatch[1]) > Number(modalMatch[1]),
+      `.toast-float z-index(${toastMatch[1]}) 必须大于 .ps-v3-modal-backdrop z-index(${modalMatch[1]})`
+    );
+  } finally {
+    if (createdMediaPath && fs.existsSync(createdMediaPath)) {
+      fs.rmSync(createdMediaPath, { force: true });
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('全网实拍搜索：中文关键词扩展、Wikimedia 过滤与本地 Lookbook 优雅回退', async () => {
   clearWebLookbookSearchCache();
   assert.ok(expandWebSearchQuery('东京 夜景').includes('Tokyo'));

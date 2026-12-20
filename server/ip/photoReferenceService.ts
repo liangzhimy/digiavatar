@@ -335,34 +335,27 @@ function deriveTitleFromUrl(url: URL, fallback = '网络采集参考图'): strin
   }
 }
 
-/**
- * 从网络图片 URL 安全采集参考图到本地媒体库：
- * - 严格 SSRF 防护（协议校验 + DNS 解析 IP 校验 + 逐跳重定向复检）；
- * - 限制 12s 超时、12MB 体积、仅允许常见位图 MIME（拒绝 svg/html）；
- * - 经 sharp 旋转校正并压缩为最大 1600px JPEG 落盘到 data/media/。
- */
-export async function importReferenceImageFromUrl(
-  input: {
-    url: string;
-    title?: string;
-    saveToCollection?: boolean;
-    sourceType?: PhotoReferenceSourceType;
-    sourceCredit?: string;
-    category?: string;
-    tags?: string[];
-  },
-  deps: PhotoReferenceServiceDeps = {}
-): Promise<{
-  imageUrl: string;
-  sourceUrl: string;
-  width: number;
-  height: number;
-  reference?: PhotoReferenceItem;
-}> {
-  const fetchFn = deps.fetchFn || fetch;
-  const dnsLookupFn = deps.dnsLookupFn || defaultDnsLookupAll;
+function unwrapProxyCandidateUrl(rawUrl: string): string {
+  const clean = (rawUrl || '').trim();
+  if (!clean.startsWith('/api/photo-feed/proxy-image?')) return clean;
+  try {
+    const parsed = new URL(clean, 'http://localhost');
+    const inner = parsed.searchParams.get('url');
+    return inner && /^https?:\/\//i.test(inner) ? inner.trim() : clean;
+  } catch {
+    return clean;
+  }
+}
 
-  let currentUrl = await assertSafeRemoteImageUrl(input.url, dnsLookupFn);
+async function fetchAndProcessRemoteImageUrl(
+  rawUrl: string,
+  fetchFn: typeof fetch,
+  dnsLookupFn: DnsLookupAllFn
+): Promise<{
+  processed: { data: Buffer; info: { width: number; height: number } };
+  finalUrl: URL;
+}> {
+  let currentUrl = await assertSafeRemoteImageUrl(rawUrl, dnsLookupFn);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), IMPORT_TIMEOUT_MS);
 
@@ -424,32 +417,7 @@ export async function importReferenceImageFromUrl(
       .jpeg({ quality: 88 })
       .toBuffer({ resolveWithObject: true });
 
-    const localImageUrl = await saveBufferToMedia(processed.data, 'jpg', 'ref-url');
-    const finalSourceUrl = currentUrl.toString();
-
-    let reference: PhotoReferenceItem | undefined;
-    if (input.saveToCollection) {
-      reference = await savePhotoReference(
-        {
-          title: (input.title || '').trim() || deriveTitleFromUrl(currentUrl),
-          imageUrl: localImageUrl,
-          sourceType: input.sourceType || 'url',
-          sourceUrl: finalSourceUrl,
-          sourceCredit: input.sourceCredit,
-          category: input.category,
-          tags: input.tags,
-        },
-        deps.customStorePath
-      );
-    }
-
-    return {
-      imageUrl: localImageUrl,
-      sourceUrl: finalSourceUrl,
-      width: processed.info.width,
-      height: processed.info.height,
-      reference,
-    };
+    return { processed, finalUrl: currentUrl };
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       throw new Error('抓取网络图片超时（12秒），请检查图片链接速度或换一张图');
@@ -458,6 +426,109 @@ export async function importReferenceImageFromUrl(
   } finally {
     clearTimeout(timer);
   }
+}
+
+function isSecurityOrInvalidUrlError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : '';
+  return /安全拦截|非安全协议|无效的图片链接/.test(msg);
+}
+
+/**
+ * 从网络图片 URL 安全采集参考图到本地媒体库：
+ * - 严格 SSRF 防护（协议校验 + DNS 解析 IP 校验 + 逐跳重定向复检）；
+ * - 支持 fallbackUrls（自动解包 /api/photo-feed/proxy-image?url=...）：原站 403/防盗链/超时时无缝回退已验证预览图；
+ * - 限制 12s 超时、12MB 体积、仅允许常见位图 MIME（拒绝 svg/html）；
+ * - 经 sharp 旋转校正并压缩为最大 1600px JPEG 落盘到 data/media/。
+ */
+export async function importReferenceImageFromUrl(
+  input: {
+    url: string;
+    fallbackUrls?: string[];
+    title?: string;
+    saveToCollection?: boolean;
+    sourceType?: PhotoReferenceSourceType;
+    sourceCredit?: string;
+    category?: string;
+    tags?: string[];
+  },
+  deps: PhotoReferenceServiceDeps = {}
+): Promise<{
+  imageUrl: string;
+  sourceUrl: string;
+  width: number;
+  height: number;
+  usedFallback?: boolean;
+  reference?: PhotoReferenceItem;
+}> {
+  const fetchFn = deps.fetchFn || fetch;
+  const dnsLookupFn = deps.dnsLookupFn || defaultDnsLookupAll;
+
+  const primaryUrl = unwrapProxyCandidateUrl(input.url);
+  const fallbackList = Array.from(
+    new Set(
+      (Array.isArray(input.fallbackUrls) ? input.fallbackUrls : [])
+        .map((u) => unwrapProxyCandidateUrl(String(u || '')))
+        .filter((u) => Boolean(u) && u !== primaryUrl)
+    )
+  ).slice(0, 3);
+
+  let result: {
+    processed: { data: Buffer; info: { width: number; height: number } };
+    finalUrl: URL;
+  } | null = null;
+  let usedFallback = false;
+  let primaryErr: unknown = null;
+
+  try {
+    result = await fetchAndProcessRemoteImageUrl(primaryUrl, fetchFn, dnsLookupFn);
+  } catch (err) {
+    // 主 URL 命中 SSRF / 非法协议拦截时，绝不允许绕过直接尝试 fallbackUrls
+    if (isSecurityOrInvalidUrlError(err) || fallbackList.length === 0) {
+      throw err;
+    }
+    primaryErr = err;
+    for (const fallbackUrl of fallbackList) {
+      try {
+        result = await fetchAndProcessRemoteImageUrl(fallbackUrl, fetchFn, dnsLookupFn);
+        usedFallback = true;
+        break;
+      } catch {
+        // 继续尝试下一个候选或最终回抛主错误
+      }
+    }
+  }
+
+  if (!result) {
+    throw primaryErr instanceof Error ? primaryErr : new Error('下载网络图片失败');
+  }
+
+  const localImageUrl = await saveBufferToMedia(result.processed.data, 'jpg', 'ref-url');
+  const finalSourceUrl = result.finalUrl.toString();
+
+  let reference: PhotoReferenceItem | undefined;
+  if (input.saveToCollection) {
+    reference = await savePhotoReference(
+      {
+        title: (input.title || '').trim() || deriveTitleFromUrl(result.finalUrl),
+        imageUrl: localImageUrl,
+        sourceType: input.sourceType || 'url',
+        sourceUrl: finalSourceUrl,
+        sourceCredit: input.sourceCredit,
+        category: input.category,
+        tags: input.tags,
+      },
+      deps.customStorePath
+    );
+  }
+
+  return {
+    imageUrl: localImageUrl,
+    sourceUrl: finalSourceUrl,
+    width: result.processed.info.width,
+    height: result.processed.info.height,
+    ...(usedFallback ? { usedFallback: true } : {}),
+    reference,
+  };
 }
 
 // ==================== 全网实拍灵感图搜索（Wikimedia Commons + 本地 Lookbook 优雅回退） ====================

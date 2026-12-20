@@ -1653,6 +1653,7 @@ export interface SimilarPhotoByImageDeps extends RealPhotoFeedDeps {
 export async function findSimilarRealPhotosByImage(
   input: {
     imageUrl: string;
+    fallbackImageUrl?: string;
     persona?: PersonaEntity | null;
     limit?: number;
   },
@@ -1662,6 +1663,7 @@ export async function findSimilarRealPhotosByImage(
   if (!rawImageUrl) {
     throw new Error('请提供要反搜同类的参考图地址');
   }
+  const rawFallbackUrl = input.fallbackImageUrl ? unwrapProxyImageUrl(input.fallbackImageUrl) : '';
 
   const limit = Math.max(1, Math.min(48, Math.round(Number(input.limit) || 24)));
   const personaProfile = buildPersonaFeedProfile(input.persona, deps.channelsDir);
@@ -1672,6 +1674,8 @@ export async function findSimilarRealPhotosByImage(
     try {
       const imported = await importFn({
         url: rawImageUrl,
+        fallbackUrls:
+          rawFallbackUrl && rawFallbackUrl !== rawImageUrl ? [rawFallbackUrl] : undefined,
         saveToCollection: false,
         sourceType: 'web',
       });
