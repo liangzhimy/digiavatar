@@ -288,6 +288,20 @@ test('Open 3D Lab 3：服务层 Meta / GLB 导出 / ControlNet 四件套 / Skill
       assert.equal(glbResp.headers.get('content-type'), 'model/gltf-binary');
       const glbBytes = Buffer.from(await glbResp.arrayBuffer());
       assert.equal(glbBytes.readUInt32LE(0), 0x46546c67);
+
+      // Verify MediaPipe WASM assets served under /api/labs/gnm/open-lab/mediapipe-wasm/*
+      const wasmJsResp = await fetch(
+        `${base}/api/labs/gnm/open-lab/mediapipe-wasm/vision_wasm_internal.js`
+      );
+      assert.equal(wasmJsResp.status, 200);
+      assert.match(wasmJsResp.headers.get('content-type') || '', /javascript/);
+      const wasmJsText = await wasmJsResp.text();
+      assert.ok(wasmJsText.includes('ModuleFactory'), 'WASM loader 必须包含 ModuleFactory 定义');
+
+      const badWasmResp = await fetch(
+        `${base}/api/labs/gnm/open-lab/mediapipe-wasm/..%2Fpackage.json`
+      );
+      assert.equal(badWasmResp.status, 400);
     } finally {
       server.close();
     }

@@ -38,8 +38,8 @@ interface GnmOpenLabViewProps {
   offlineEngineSyncTick?: number;
 }
 
-const DEFAULT_FACE_LANDMARKER_TASK_URL =
-  'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+const DEFAULT_FACE_LANDMARKER_TASK_URL = '/api/labs/gnm/open-lab/face-landmarker.task';
+const MEDIAPIPE_WASM_BASE_URL = '/api/labs/gnm/open-lab/mediapipe-wasm';
 
 const QUICK_EXPRESSIONS: Array<{
   id: string;
@@ -333,19 +333,24 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
 
       if (!landmarkerRef.current) {
         const vision = await import('@mediapipe/tasks-vision');
-        const fileset = await vision.FilesetResolver.forVisionTasks('/mediapipe-wasm');
+        const fileset = await vision.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_BASE_URL);
         const modelPath = customTaskUrl.trim() || DEFAULT_FACE_LANDMARKER_TASK_URL;
-        const landmarker = await vision.FaceLandmarker.createFromOptions(fileset, {
-          baseOptions: {
-            modelAssetPath: modelPath,
-            delegate: 'GPU',
-          },
-          runningMode: 'VIDEO',
-          numFaces: 1,
-          outputFaceBlendshapes: true,
-          outputFacialTransformationMatrixes: true,
-        });
-        landmarkerRef.current = landmarker;
+        const createLandmarker = (delegate: 'GPU' | 'CPU') =>
+          vision.FaceLandmarker.createFromOptions(fileset, {
+            baseOptions: {
+              modelAssetPath: modelPath,
+              delegate,
+            },
+            runningMode: 'VIDEO',
+            numFaces: 1,
+            outputFaceBlendshapes: true,
+            outputFacialTransformationMatrixes: true,
+          });
+        try {
+          landmarkerRef.current = await createLandmarker('GPU');
+        } catch {
+          landmarkerRef.current = await createLandmarker('CPU');
+        }
       }
 
       setWebcamRunning(true);
