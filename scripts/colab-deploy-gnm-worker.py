@@ -414,6 +414,66 @@ def _draw_landmarks_simple(img_rgb: np.ndarray, coords: np.ndarray) -> np.ndarra
     return canvas
 
 
+def _compute_3d_face_metrics(vertices: np.ndarray) -> Dict[str, Any]:
+    """Compute real 3D cranial/facial proportion metrics directly from GNM Head vertices."""
+    v = np.asarray(vertices, dtype=np.float32)
+    # Focus on the front face volume (z > median z, excluding neck below chin)
+    z_med = float(np.median(v[:, 2]))
+    y_min, y_max = float(v[:, 1].min()), float(v[:, 1].max())
+    y_span = max(y_max - y_min, 1e-4)
+    # Approximate cranial/facial region: upper 72% of bust height
+    face_mask = (v[:, 2] >= z_med - 0.01) & (v[:, 1] >= y_min + 0.28 * y_span)
+    fv = v[face_mask] if np.any(face_mask) else v
+    fy_min, fy_max = float(fv[:, 1].min()), float(fv[:, 1].max())
+    fy_span = max(fy_max - fy_min, 1e-4)
+
+    # Mid-face (cheekbone) width vs lower-face (jaw) width
+    mid_band = fv[(fv[:, 1] >= fy_min + 0.35 * fy_span) & (fv[:, 1] <= fy_min + 0.62 * fy_span)]
+    low_band = fv[(fv[:, 1] >= fy_min + 0.08 * fy_span) & (fv[:, 1] <= fy_min + 0.28 * fy_span)]
+    cheek_w = float(mid_band[:, 0].max() - mid_band[:, 0].min()) if len(mid_band) > 10 else 0.14
+    jaw_w = float(low_band[:, 0].max() - low_band[:, 0].min()) if len(low_band) > 10 else 0.11
+    front_depth = float(fv[:, 2].max() - np.percentile(fv[:, 2], 20))
+
+    aspect = round(fy_span / max(cheek_w, 1e-4), 2)
+    jaw_ratio = round(jaw_w / max(cheek_w, 1e-4), 2)
+    depth_ratio = round(front_depth / max(cheek_w, 1e-4), 2)
+
+    if jaw_ratio <= 0.72:
+        face_shape = "精致心形/瓜子脸"
+        recs = ["法式八字刘海长卷发", "轻盈层次锁骨发", "偏分大波浪"]
+        avoids = ["过于贴头皮的中分直发"]
+    elif jaw_ratio >= 0.84:
+        face_shape = "高级方圆/轮廓脸"
+        recs = ["蓬松高颅顶八字刘海", "耳下层次微卷中长发", "氛围感挂耳长发"]
+        avoids = ["齐下巴硬朗一刀切短发"]
+    elif aspect <= 1.24:
+        face_shape = "柔和圆润/幼态脸"
+        recs = ["高颅顶空气八字刘海", "拉长轮廓的锁骨层次直发", "斜分微卷修饰侧颊"]
+        avoids = ["厚重齐眉平刘海"]
+    else:
+        face_shape = "流畅标准鹅蛋脸"
+        recs = ["法式慵懒锁骨卷", "日系清透层次碎发", "利落初恋一刀切"]
+        avoids = ["几乎百搭，避免过度厚重遮挡额头"]
+
+    profile_label = (
+        "高立体度深邃侧颜"
+        if depth_ratio >= 0.56
+        else "流畅自然东亚侧颜"
+        if depth_ratio >= 0.44
+        else "柔和清透淡颜轮廓"
+    )
+    return {
+        "faceShape": face_shape,
+        "profileLabel": profile_label,
+        "faceAspectRatio": aspect,
+        "jawTaperRatio": jaw_ratio,
+        "profileDepthRatio": depth_ratio,
+        "recommendedHairstyles": recs,
+        "avoidHairstyles": avoids,
+        "summary": f"3D 头骨测算：{face_shape}（长宽比 {aspect} · 颌颧比 {jaw_ratio}），{profile_label}。",
+    }
+
+
 def _get_openxr_summary(expr_vec: np.ndarray) -> Dict[str, Any]:
     oxr = np.asarray(_STATE["openxr_conv"].pca_to_openxr(expr_vec[None, :]))[0]
     top_idx = np.argsort(oxr)[::-1][:6]
@@ -469,6 +529,14 @@ class AnalyzePoseItem(BaseModel):
 
 class AnalyzePoseRequest(BaseModel):
     images: List[AnalyzePoseItem]
+
+
+class TransferPoseRequest(BaseModel):
+    referenceImageBase64: str
+    targetIdentity: List[float]
+    expressionScale: float = 1.0
+    width: int = 512
+    height: int = 640
 
 
 @app.get("/health")
@@ -613,6 +681,7 @@ def fit_identity(req: FitIdentityRequest):
         obj_text = _export_obj_text(verts_neutral, gnm_np.triangles)
         pose_deg = _extract_camera_relative_pose_deg(rots[0])
         oxr_info = _get_openxr_summary(expr_vec)
+        face_metrics = _compute_3d_face_metrics(verts_neutral)
 
         return {
             "quality": req.quality,
@@ -622,6 +691,7 @@ def fit_identity(req: FitIdentityRequest):
             "translation": [round(float(x), 5) for x in trans.tolist()],
             "poseDeg": pose_deg,
             "vertexCount": int(verts_neutral.shape[0]),
+            "faceMetrics": face_metrics,
             "overlayPngBase64": _encode_jpg_b64(overlay_img, max_edge=768),
             "landmarksPngBase64": _encode_jpg_b64(lmk_img, max_edge=768),
             "canonicalClayPngBase64": _encode_jpg_b64(can_renders["clay"], max_edge=640),
@@ -953,6 +1023,68 @@ def analyze_pose(req: AnalyzePoseRequest):
 
         return {
             "items": items_out,
+            "timingSec": round(time.time() - t0, 2),
+        }
+
+
+@app.post("/gnm/transfer-pose")
+def transfer_pose(req: TransferPoseRequest):
+    """Extract ONLY 3D head pose + eye gaze + expression from a reference photo and apply onto targetIdentity."""
+    t0 = time.time()
+    try:
+        img = _decode_image_b64(req.referenceImageBase64)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid referenceImageBase64: {exc}")
+
+    with _LOCK:
+        _ensure_core_models()
+        gnm_np = _STATE["gnm_np"]
+        det_xxs = _STATE["det_xxs"]
+        gmr_model = _STATE["gmr"]
+        h, w = img.shape[:2]
+
+        boxes = det_xxs.predict_from_image(img)
+        if not boxes:
+            raise HTTPException(status_code=422, detail="爆款参考图中未检测到清晰人脸，请换一张人像参考图")
+
+        roi_gmr = gmr_model.roi_from_box(boxes[0])
+        cam_intr = pred_camera.PinholeIntrinsics.from_image_sizes([(w, h)])
+        gmr_pred = gmr_model.predict_from_rois(
+            [img], [roi_gmr], camera_to_image=cam_intr.crop([roi_gmr])
+        )
+        ref_expr = np.asarray(gmr_pred.expression[0]).reshape(-1) * float(
+            np.clip(req.expressionScale, 0.3, 1.4)
+        )
+        ref_rots = np.asarray(gmr_pred.rotations[0]).reshape(-1, 3)
+
+        pose = _extract_camera_relative_pose_deg(ref_rots[0])
+        oxr_info = _get_openxr_summary(ref_expr)
+        oxr_arr = np.asarray(oxr_info["weights68"], dtype=np.float32)
+        tags = _build_pose_and_expr_tags(pose, oxr_arr, 2.0)
+
+        # Build canonical-space rotations transferring yaw/pitch/roll + eye rotations onto target persona's own skull!
+        target_id = np.asarray(req.targetIdentity, dtype=np.float32).reshape(gnm_np.identity_dim)
+        render_rots = np.zeros((gnm_np.num_joints, 3), dtype=np.float32)
+        render_rots[0] = Rotation.from_euler(
+            "yxz", [pose["yaw"], pose["pitch"], pose["roll"]], degrees=True
+        ).as_rotvec()
+        if gnm_np.num_joints >= 4 and len(ref_rots) >= 4:
+            render_rots[2] = ref_rots[2]
+            render_rots[3] = ref_rots[3]
+
+        verts = np.asarray(gnm_np(identity=target_id, expression=ref_expr, rotations=render_rots))
+        width = int(np.clip(req.width, 256, 1024))
+        height = int(np.clip(req.height, 256, 1024))
+        renders = _render_clay_depth_normal(
+            verts, gnm_np.triangles, width=width, height=height, need_normal=True
+        )
+        return {
+            "poseDeg": pose,
+            "tags": tags,
+            "openxr": oxr_info,
+            "clayPngBase64": _encode_jpg_b64(renders["clay"], max_edge=640),
+            "depthPngBase64": _encode_png_b64(renders["depth"]),
+            "normalPngBase64": _encode_jpg_b64(renders["normal"], max_edge=640, quality=90),
             "timingSec": round(time.time() - t0, 2),
         }
 '''

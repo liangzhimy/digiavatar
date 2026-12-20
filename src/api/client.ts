@@ -1,8 +1,15 @@
 import type {
   GnmIdentityProfilePublic,
   GnmLabOverviewResponse,
+  GnmMirrorCategory,
+  GnmMirrorSessionRecord,
   GnmPoseAnalysisRecord,
+  GnmPoseStealRecord,
   GnmPriorRenderRecord,
+  GnmProductsOverviewResponse,
+  GnmStickerPackRecord,
+  GnmStickerScriptId,
+  GnmStickerStyleId,
   GnmStudioCastingRecord,
   GnmStudioPackRecord,
   GnmStudioPackType,
@@ -1572,4 +1579,53 @@ export const api = {
       '/api/labs/gnm/studio/apply-casting',
       { method: 'POST', body: JSON.stringify(payload) }
     ),
+
+  // ===== 衍生实验产品 A / B / C =====
+  getGnmProductsOverview: () =>
+    requestJson<GnmProductsOverviewResponse>('/api/labs/gnm/products/overview'),
+
+  runGnmPoseSteal: (payload: {
+    personaId: string;
+    referenceImageDataUrl?: string;
+    referenceImageUrl?: string;
+    sceneNote?: string;
+    aspectRatio?: AspectRatio;
+    expressionScale?: number;
+  }) =>
+    requestJson<{ steal: GnmPoseStealRecord }>('/api/labs/gnm/products/pose-steal', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  saveGnmPoseStealToPhotoShoot: (stealId: string) =>
+    requestJson<{ shoot: IpPhotoShootEntity; steal: GnmPoseStealRecord }>(
+      '/api/labs/gnm/products/pose-steal/save-to-photoshoot',
+      { method: 'POST', body: JSON.stringify({ stealId }) }
+    ),
+
+  runGnmStickerPack: (payload: {
+    personaId?: string;
+    selfieDataUrl?: string;
+    subjectName?: string;
+    scriptId: GnmStickerScriptId;
+    styleId: GnmStickerStyleId;
+    count?: 4 | 8;
+  }) =>
+    requestJson<{ pack: GnmStickerPackRecord }>('/api/labs/gnm/products/stickers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  runGnmMirrorSession: (payload: {
+    personaId?: string;
+    selfieDataUrl?: string;
+    subjectName?: string;
+    category: GnmMirrorCategory;
+    presetId?: string;
+    customNote?: string;
+  }) =>
+    requestJson<{ session: GnmMirrorSessionRecord }>('/api/labs/gnm/products/mirror', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

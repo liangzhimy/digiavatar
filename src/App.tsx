@@ -35,6 +35,8 @@ import { PhotoShootView } from './components/PhotoShootView.js';
 import { PostStudioView } from './components/PostStudioView.js';
 import { AssetHubView } from './components/AssetHubView.js';
 import { GnmLabView } from './components/GnmLabView.js';
+import { GnmStickerFactoryView } from './components/GnmStickerFactoryView.js';
+import { GnmMirrorView } from './components/GnmMirrorView.js';
 import { PersonaSwitcher } from './components/PersonaSwitcher.js';
 import {
   countWorkspaceItemsForPersona,
@@ -1356,6 +1358,34 @@ const StudioWorkspace: React.FC = () => {
                 </span>
                 <span className="sidebar-beta-pill">Beta</span>
               </button>
+              <button
+                type="button"
+                className={`nav-item compact ${workspaceMode === 'gnm-stickers' ? 'active' : ''}`}
+                onClick={() => handleNavigateWorkspace('gnm-stickers')}
+                data-testid="sidebar-gnm-stickers-btn"
+              >
+                <span className="nav-item-left">
+                  <span className="nav-icon-well">
+                    <IconImagePlus size={14} />
+                  </span>
+                  <span>表情包工厂</span>
+                </span>
+                <span className="sidebar-beta-pill">Beta</span>
+              </button>
+              <button
+                type="button"
+                className={`nav-item compact ${workspaceMode === 'gnm-mirror' ? 'active' : ''}`}
+                onClick={() => handleNavigateWorkspace('gnm-mirror')}
+                data-testid="sidebar-gnm-mirror-btn"
+              >
+                <span className="nav-item-left">
+                  <span className="nav-icon-well">
+                    <IconHead size={14} />
+                  </span>
+                  <span>3D 形象魔镜</span>
+                </span>
+                <span className="sidebar-beta-pill">Beta</span>
+              </button>
             </div>
           </div>
         </div>
@@ -1551,6 +1581,20 @@ const StudioWorkspace: React.FC = () => {
               }
             }}
             onNavigateWorkspace={handleNavigateWorkspace}
+            onNotify={notify}
+          />
+        ) : workspaceMode === 'gnm-stickers' ? (
+          <GnmStickerFactoryView
+            persona={activePersona}
+            personas={personas}
+            onSelectPersona={handleSelectPersona}
+            onNotify={notify}
+          />
+        ) : workspaceMode === 'gnm-mirror' ? (
+          <GnmMirrorView
+            persona={activePersona}
+            personas={personas}
+            onSelectPersona={handleSelectPersona}
             onNotify={notify}
           />
         ) : (

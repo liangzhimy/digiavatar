@@ -29,6 +29,7 @@ import {
   probeGnmWorkerHealth,
   saveGnmWorkerBaseUrl,
   type GnmAnalyzePoseItemResult,
+  type GnmFaceMetrics,
   type GnmOpenxrSummary,
   type GnmPoseDeg,
   type GnmWorkerHealth,
@@ -40,6 +41,7 @@ export interface GnmIdentityProfile {
   sourceImageUrl: string;
   quality: 'fast' | 'high';
   vertexCount: number;
+  faceMetrics?: GnmFaceMetrics;
   identity: number[];
   poseDeg: GnmPoseDeg;
   overlayUrl: string;
@@ -432,6 +434,7 @@ export async function fitPersonaGnmIdentity(
     sourceImageUrl,
     quality,
     vertexCount: fitResp.vertexCount,
+    faceMetrics: fitResp.faceMetrics,
     identity: fitResp.identity,
     poseDeg: fitResp.poseDeg,
     overlayUrl,
@@ -962,7 +965,7 @@ export async function runGnmPoseAnalysis(
 // 产品化一站式引擎：静默建档 + 内容套餐一键出片 + 主库打通（场景写真 / 锁脸母版）
 // ============================================================================
 
-async function ensurePersonaGnmIdentity(
+export async function ensurePersonaGnmIdentity(
   personaId: string,
   deps: GnmLabDeps = {}
 ): Promise<GnmIdentityProfile> {

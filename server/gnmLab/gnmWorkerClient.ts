@@ -34,6 +34,17 @@ export interface GnmPoseDeg {
   roll: number;
 }
 
+export interface GnmFaceMetrics {
+  faceShape: string;
+  profileLabel: string;
+  faceAspectRatio: number;
+  jawTaperRatio: number;
+  profileDepthRatio: number;
+  recommendedHairstyles: string[];
+  avoidHairstyles: string[];
+  summary: string;
+}
+
 export interface GnmFitIdentityResponse {
   quality: 'fast' | 'high';
   identity: number[];
@@ -42,12 +53,31 @@ export interface GnmFitIdentityResponse {
   translation: number[];
   poseDeg: GnmPoseDeg;
   vertexCount: number;
+  faceMetrics?: GnmFaceMetrics;
   overlayPngBase64: string;
   landmarksPngBase64: string;
   canonicalClayPngBase64: string;
   canonicalDepthPngBase64: string;
   objText: string;
   openxr: GnmOpenxrSummary;
+  timingSec: number;
+}
+
+export interface GnmTransferPoseRequest {
+  referenceImageBase64: string;
+  targetIdentity: number[];
+  expressionScale?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface GnmTransferPoseResponse {
+  poseDeg: GnmPoseDeg;
+  tags: string[];
+  openxr: GnmOpenxrSummary;
+  clayPngBase64: string;
+  depthPngBase64: string;
+  normalPngBase64: string;
   timingSec: number;
 }
 
@@ -303,6 +333,18 @@ export async function callGnmAnalyzePose(
   return fetchGnmJson<GnmAnalyzePoseResponse>(baseUrl, '/gnm/analyze-pose', {
     body: payload,
     timeoutMs: 180_000,
+    fetchFn: opts?.fetchFn,
+  });
+}
+
+export async function callGnmTransferPose(
+  payload: GnmTransferPoseRequest,
+  opts?: { baseUrl?: string; fetchFn?: typeof fetch; tunnelFile?: string }
+): Promise<GnmTransferPoseResponse> {
+  const baseUrl = resolveGnmWorkerBaseUrl(opts?.baseUrl, opts?.tunnelFile);
+  return fetchGnmJson<GnmTransferPoseResponse>(baseUrl, '/gnm/transfer-pose', {
+    body: payload,
+    timeoutMs: 90_000,
     fetchFn: opts?.fetchFn,
   });
 }

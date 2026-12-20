@@ -2,6 +2,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { OVERLAYS_DIR } from '../paths.js';
 
+export type GnmLabTemplateName =
+  | 'gnm-prior-shoot-guided'
+  | 'gnm-prior-shoot-baseline'
+  | 'gnm-blend-3d-portrait'
+  | 'gnm-original-3d-portrait'
+  | 'gnm-pose-steal-shoot'
+  | 'gnm-sticker-realistic'
+  | 'gnm-sticker-film-anime'
+  | 'gnm-sticker-chibi-3d'
+  | 'gnm-mirror-3view';
+
 function extractMarkedTemplate(markdown: string, name: string): string {
   const startTag = `<!-- template:${name}:start -->`;
   const endTag = `<!-- template:${name}:end -->`;
@@ -13,16 +24,17 @@ function extractMarkedTemplate(markdown: string, name: string): string {
   return markdown.slice(bodyStart, endIdx).trim();
 }
 
-function loadGnmLabOverlayMarkdown(overlayDir = OVERLAYS_DIR): string {
-  if (!fs.existsSync(overlayDir)) return '';
+function loadAllGnmLabOverlayMarkdowns(overlayDir = OVERLAYS_DIR): string[] {
+  if (!fs.existsSync(overlayDir)) return [];
+  const docs: string[] = [];
   for (const ent of fs.readdirSync(overlayDir, { withFileTypes: true })) {
     if (!ent.isFile() || !ent.name.endsWith('.md')) continue;
     const raw = fs.readFileSync(path.join(overlayDir, ent.name), 'utf8');
-    if (/^stage:\s*gnm-lab\s*$/m.test(raw)) {
-      return raw;
+    if (/^stage:\s*gnm-lab(?:-[a-z0-9-]+)?\s*$/m.test(raw)) {
+      docs.push(raw);
     }
   }
-  return '';
+  return docs;
 }
 
 function renderSlots(template: string, slots: Record<string, string>): string {
@@ -34,21 +46,19 @@ function renderSlots(template: string, slots: Record<string, string>): string {
 }
 
 export function renderGnmLabPromptFromDisk(params: {
-  templateName:
-    | 'gnm-prior-shoot-guided'
-    | 'gnm-prior-shoot-baseline'
-    | 'gnm-blend-3d-portrait'
-    | 'gnm-original-3d-portrait';
+  templateName: GnmLabTemplateName;
   slots: Record<string, string>;
   overlayDir?: string;
 }): string {
-  const md = loadGnmLabOverlayMarkdown(params.overlayDir);
-  if (!md) {
-    throw new Error('未找到 GNM 实验室提示词规范文件（stage: gnm-lab）');
+  const docs = loadAllGnmLabOverlayMarkdowns(params.overlayDir);
+  if (docs.length === 0) {
+    throw new Error('未找到 GNM 实验室提示词规范文件（stage: gnm-lab*）');
   }
-  const tpl = extractMarkedTemplate(md, params.templateName);
-  if (!tpl) {
-    throw new Error(`GNM 实验室规范文件中缺少模板：${params.templateName}`);
+  for (const md of docs) {
+    const tpl = extractMarkedTemplate(md, params.templateName);
+    if (tpl) {
+      return renderSlots(tpl, params.slots);
+    }
   }
-  return renderSlots(tpl, params.slots);
+  throw new Error(`GNM 实验室规范文件中缺少模板：${params.templateName}`);
 }

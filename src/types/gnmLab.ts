@@ -176,6 +176,109 @@ export interface GnmStudioCastingRecord {
   createdAt: string;
 }
 
+export interface GnmFaceMetrics {
+  faceShape: string;
+  profileLabel: string;
+  faceAspectRatio: number;
+  jawTaperRatio: number;
+  profileDepthRatio: number;
+  recommendedHairstyles: string[];
+  avoidHairstyles: string[];
+  summary: string;
+}
+
+export type GnmStickerScriptId = 'office' | 'romance' | 'blogger' | 'festival';
+export type GnmStickerStyleId = 'realistic' | 'film-anime' | 'chibi-3d';
+export type GnmMirrorCategory = 'hairstyle' | 'makeup' | 'accessory';
+
+export interface GnmPoseStealRecord {
+  id: string;
+  personaId: string;
+  personaName: string;
+  personaSourceUrl: string;
+  referenceImageUrl: string;
+  sceneNote: string;
+  aspectRatio: '16:9' | '3:4' | '4:3' | '9:16' | '1:1';
+  stolenPoseDeg: GnmPoseDeg;
+  stolenTags: string[];
+  clayUrl: string;
+  depthUrl: string;
+  resultImageUrl: string;
+  modelLabel?: string;
+  savedShootId?: string;
+  timingSec: number;
+  createdAt: string;
+}
+
+export interface GnmStickerItem {
+  id: string;
+  caption: string;
+  moodLabel: string;
+  rawImageUrl: string;
+  stickerUrl: string;
+  clayUrl: string;
+}
+
+export interface GnmStickerPackRecord {
+  id: string;
+  subjectLabel: string;
+  personaId?: string;
+  sourceImageUrl: string;
+  scriptId: GnmStickerScriptId;
+  scriptTitle: string;
+  styleId: GnmStickerStyleId;
+  styleTitle: string;
+  items: GnmStickerItem[];
+  posterUrl: string;
+  modelLabel?: string;
+  timingSec: number;
+  createdAt: string;
+}
+
+export interface GnmMirrorViewItem {
+  angleKey: 'front' | 'left30' | 'right45';
+  viewLabel: string;
+  yawDeg: number;
+  pitchDeg: number;
+  imageUrl: string;
+  clayUrl: string;
+}
+
+export interface GnmMirrorSessionRecord {
+  id: string;
+  subjectLabel: string;
+  personaId?: string;
+  sourceImageUrl: string;
+  category: GnmMirrorCategory;
+  presetId: string;
+  presetLabel: string;
+  customNote?: string;
+  faceMetrics: GnmFaceMetrics;
+  views: GnmMirrorViewItem[];
+  tonyCardUrl: string;
+  modelLabel?: string;
+  timingSec: number;
+  createdAt: string;
+}
+
+export interface GnmProductsOverviewResponse {
+  poseSteals: GnmPoseStealRecord[];
+  stickerPacks: GnmStickerPackRecord[];
+  mirrorSessions: GnmMirrorSessionRecord[];
+  catalogs: {
+    stickerScripts: Array<{
+      id: GnmStickerScriptId;
+      title: string;
+      subtitle: string;
+      captions: string[];
+    }>;
+    mirrorPresets: Record<
+      GnmMirrorCategory,
+      Array<{ id: string; label: string; tag: string; instruction: string }>
+    >;
+  };
+}
+
 export interface GnmLabOverviewResponse {
   health: GnmWorkerHealth;
   identities: Record<string, GnmIdentityProfilePublic>;

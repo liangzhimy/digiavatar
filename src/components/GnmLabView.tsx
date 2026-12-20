@@ -4,6 +4,7 @@ import type { AspectRatio, IpPhotoShootEntity, PersonaEntity } from '../types.js
 import type {
   GnmLabOverviewResponse,
   GnmPoseAnalysisRecord,
+  GnmPoseStealRecord,
   GnmStudioCastingRecord,
   GnmStudioPackRecord,
   GnmStudioPackType,
@@ -13,7 +14,7 @@ import type { IpWorkspaceMode } from './IpHomeView.js';
 import { PersonaSwitcher } from './PersonaSwitcher.js';
 import '../styles/gnmLab.css';
 
-type MainStudioTab = 'director' | 'casting';
+type MainStudioTab = 'director' | 'pose-steal' | 'casting';
 type FrontierToolTab = 'video' | 'pose' | 'config';
 
 interface GnmLabViewProps {
@@ -153,6 +154,17 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
   const [showMoldPreview, setShowMoldPreview] = useState(false);
   const [savingShoot, setSavingShoot] = useState(false);
 
+  // ===== Product C: 爆款图偷机位 & 偷表情 =====
+  const [stealRefDataUrl, setStealRefDataUrl] = useState('');
+  const [stealSceneNote, setStealSceneNote] = useState(SCENE_PRESETS[0]!.text);
+  const [stealRatio, setStealRatio] = useState<AspectRatio>('3:4');
+  const [stealExprScale, setStealExprScale] = useState(1.0);
+  const [runningSteal, setRunningSteal] = useState(false);
+  const [poseSteals, setPoseSteals] = useState<GnmPoseStealRecord[]>([]);
+  const [activeSteal, setActiveSteal] = useState<GnmPoseStealRecord | null>(null);
+  const [showStealMold, setShowStealMold] = useState(false);
+  const [savingSteal, setSavingSteal] = useState(false);
+
   // ===== Product 2: 3D 捏骨选角室 =====
   const [castingMode, setCastingMode] = useState<'blend' | 'random'>('blend');
   const [personaBId, setPersonaBId] = useState('');
@@ -183,10 +195,15 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
     setLoadingOverview(true);
     setErrorMsg(null);
     try {
-      const data = await api.getGnmLabOverview();
+      const [data, prodData] = await Promise.all([
+        api.getGnmLabOverview(),
+        api.getGnmProductsOverview(),
+      ]);
       setOverview(data);
+      setPoseSteals(prodData.poseSteals);
       setWorkerUrlDraft((prev) => prev || data.health.baseUrl || '');
       setActivePack((prev) => prev || data.studioPacks[0] || null);
+      setActiveSteal((prev) => prev || prodData.poseSteals[0] || null);
       setActiveCasting((prev) => prev || data.studioCastings[0] || null);
       setActiveTransfer((prev) => prev || data.videoTransfers[0] || null);
       setActivePoseAnalysis((prev) => prev || data.poseAnalyses[0] || null);
@@ -289,6 +306,51 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
       setErrorMsg(err instanceof Error ? err.message : '存入场景写真失败');
     } finally {
       setSavingShoot(false);
+    }
+  };
+
+  const handleRunPoseSteal = async () => {
+    if (!persona) {
+      setErrorMsg('请先在左上角选择一个数字人');
+      return;
+    }
+    if (!stealRefDataUrl) {
+      setErrorMsg('请先上传一张爆款人像参考图');
+      return;
+    }
+    setRunningSteal(true);
+    setErrorMsg(null);
+    try {
+      const { steal } = await api.runGnmPoseSteal({
+        personaId: persona.id,
+        referenceImageDataUrl: stealRefDataUrl,
+        sceneNote: stealSceneNote,
+        aspectRatio: stealRatio,
+        expressionScale: stealExprScale,
+      });
+      setActiveSteal(steal);
+      setPoseSteals((prev) => [steal, ...prev].slice(0, 16));
+      onNotify(`已将爆款神态复刻到「${steal.personaName}」（0 串脸 · ${steal.timingSec}s）`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '爆款图神态复刻失败');
+    } finally {
+      setRunningSteal(false);
+    }
+  };
+
+  const handleSaveStealToPhotoShoot = async (steal: GnmPoseStealRecord) => {
+    setSavingSteal(true);
+    setErrorMsg(null);
+    try {
+      const { shoot, steal: updated } = await api.saveGnmPoseStealToPhotoShoot(steal.id);
+      onShootUpserted(shoot);
+      setActiveSteal(updated);
+      setPoseSteals((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      onNotify(`已存入「${updated.personaName}」的场景写真`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '存入场景写真失败');
+    } finally {
+      setSavingSteal(false);
     }
   };
 
@@ -673,7 +735,7 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
           </div>
         )}
 
-        {/* 两大核心创作者产品入口 */}
+        {/* 三大核心创作者产品入口 */}
         <div className="gnm-tabs" role="tablist">
           <button
             type="button"
@@ -682,7 +744,17 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
           >
             <span>📸 多机位 & 情绪特写棚</span>
             <span className="gnm-tab-sub">
-              A/B 效果擂台 · 小红书 4 连拍 · 粉丝表情包 4 格（一键存回场景写真）
+              A/B 擂台 · 小红书 4 连拍 · 表情包 4 格
+            </span>
+          </button>
+          <button
+            type="button"
+            className={`gnm-tab-btn ${mainTab === 'pose-steal' ? 'active' : ''}`}
+            onClick={() => setMainTab('pose-steal')}
+          >
+            <span>🔥 爆款图偷机位 & 偷表情</span>
+            <span className="gnm-tab-sub">
+              传任意小红书爆款图 → 剥离原脸 0 侵权复刻神态
             </span>
           </button>
           <button
@@ -692,7 +764,7 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
           >
             <span>🧬 3D 捏骨选角室</span>
             <span className="gnm-tab-sub">
-              双角色精准融脸 · 防撞脸原创商业新 IP（一键建新数字人 / 换锁脸母版）
+              双角色融脸 · 原创防撞脸新 IP（一键建数字人）
             </span>
           </button>
         </div>
@@ -1035,6 +1107,217 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
                 选一个上方套餐，直接点 <strong>「✨ 一键开拍」</strong>，立刻看到普通纯文字生图与 GNM 3D 骨相锁定生图的直观差距，或一键产出 4 连拍并存回你的场景写真！
               </div>
             )}
+          </div>
+        )}
+
+        {/* ==================== 产品 C：爆款图偷机位 & 偷表情 ==================== */}
+        {mainTab === 'pose-steal' && (
+          <div className="gnm-split-grid">
+            <div className="gnm-card gnm-control-stack">
+              <div className="gnm-card-title">1. 上传任意爆款参考图</div>
+              <div className="gnm-card-sub">
+                GNM 只抽走参考图的「3D 头部转角 + 眼神 + 微表情」，彻底丢弃原博主五官，100% 保留「{persona?.name || '当前角色'}」的脸（0 串脸、0 肖像侵权）。
+              </div>
+
+              <label className="gnm-btn">
+                {stealRefDataUrl ? '更换爆款参考图' : '📤 上传小红书 / 抖音爆款人像图'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  style={{ display: 'none' }}
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    setStealRefDataUrl(await fileToDataUrl(f));
+                    setErrorMsg(null);
+                  }}
+                />
+              </label>
+
+              {stealRefDataUrl && (
+                <div className="gnm-media-card">
+                  <img
+                    src={stealRefDataUrl}
+                    alt="爆款参考图预览"
+                    style={{ maxHeight: 260, objectFit: 'contain' }}
+                  />
+                  <div className="gnm-media-caption">已上传爆款参考图（仅提取 3D 姿态与神态）</div>
+                </div>
+              )}
+
+              <div className="gnm-field">
+                <div className="gnm-field-label">
+                  <span>2. 拍摄场景与穿搭（自定义成片背景）</span>
+                </div>
+                <div className="gnm-chip-row">
+                  {SCENE_PRESETS.map((sc) => (
+                    <button
+                      key={sc.label}
+                      type="button"
+                      className={`gnm-chip ${stealSceneNote === sc.text ? 'active' : ''}`}
+                      onClick={() => setStealSceneNote(sc.text)}
+                    >
+                      {sc.label}
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  className="gnm-textarea"
+                  value={stealSceneNote}
+                  onChange={(e) => setStealSceneNote(e.target.value)}
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 110px', gap: 10 }}>
+                <div className="gnm-field">
+                  <div className="gnm-field-label">
+                    <span>神态复刻强度</span>
+                    <span>{Math.round(stealExprScale * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={1.3}
+                    step={0.05}
+                    value={stealExprScale}
+                    onChange={(e) => setStealExprScale(Number(e.target.value))}
+                  />
+                </div>
+                <div className="gnm-field">
+                  <div className="gnm-field-label">
+                    <span>画幅</span>
+                  </div>
+                  <select
+                    className="gnm-select"
+                    value={stealRatio}
+                    onChange={(e) => setStealRatio(e.target.value as AspectRatio)}
+                  >
+                    <option value="3:4">3:4</option>
+                    <option value="9:16">9:16</option>
+                    <option value="1:1">1:1</option>
+                  </select>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                className="gnm-btn primary"
+                disabled={!persona || !stealRefDataUrl || !isOnline || runningSteal}
+                onClick={handleRunPoseSteal}
+              >
+                {runningSteal
+                  ? '正在剥离原脸并复刻 3D 神态 (~25s)…'
+                  : `🔥 一键复刻给「${persona?.name || '角色'}」`}
+              </button>
+            </div>
+
+            <div className="gnm-card gnm-control-stack">
+              {activeSteal ? (
+                <>
+                  <div className="gnm-card-header">
+                    <div>
+                      <div className="gnm-card-title">
+                        爆款神态复刻成品 · {activeSteal.personaName}
+                        <span className="gnm-tag">{activeSteal.timingSec}s</span>
+                      </div>
+                      <div className="gnm-chip-row" style={{ marginTop: 4 }}>
+                        <span className="gnm-tag">
+                          偷取姿态：Yaw {activeSteal.stolenPoseDeg.yaw}° / Pitch{' '}
+                          {activeSteal.stolenPoseDeg.pitch}°
+                        </span>
+                        {activeSteal.stolenTags.map((t) => (
+                          <span key={t} className="gnm-tag">
+                            {t}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="gnm-btn small"
+                        onClick={() => setShowStealMold((v) => !v)}
+                      >
+                        {showStealMold ? '隐藏 3D 迁移模具' : '查看 3D 迁移模具'}
+                      </button>
+                      {activeSteal.savedShootId ? (
+                        <button
+                          type="button"
+                          className="gnm-btn primary small"
+                          onClick={() => onNavigateWorkspace('photo-shoot')}
+                        >
+                          已存入 · 去场景写真 →
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="gnm-btn primary small"
+                          disabled={savingSteal}
+                          onClick={() => handleSaveStealToPhotoShoot(activeSteal)}
+                        >
+                          {savingSteal ? '保存中…' : '✨ 存入场景写真'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="gnm-ab-stage">
+                    <div className="gnm-ab-card">
+                      <div className="gnm-media-caption">
+                        <span>爆款参考原图（仅取机位与微表情）</span>
+                      </div>
+                      <img src={activeSteal.referenceImageUrl} alt="爆款参考原图" />
+                    </div>
+                    <div className="gnm-ab-card winner">
+                      <div className="gnm-media-caption">
+                        <span style={{ fontWeight: 600 }}>
+                          {activeSteal.personaName} · 0 串脸同款神态大片
+                        </span>
+                        <a
+                          href={activeSteal.resultImageUrl}
+                          download={`${activeSteal.personaName}-爆款神态复刻.png`}
+                        >
+                          下载
+                        </a>
+                      </div>
+                      <img src={activeSteal.resultImageUrl} alt="复刻成品" />
+                    </div>
+                  </div>
+
+                  {showStealMold && (
+                    <div className="gnm-mold-strip">
+                      <span style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                        已剥离原脸并套到「{activeSteal.personaName}」3D 头骨的模具：
+                      </span>
+                      <img className="gnm-mold-thumb" src={activeSteal.clayUrl} alt="3D 迁移素模" />
+                      <img className="gnm-mold-thumb" src={activeSteal.depthUrl} alt="3D 深度图" />
+                    </div>
+                  )}
+
+                  {poseSteals.length > 1 && (
+                    <div className="gnm-history-strip">
+                      {poseSteals.map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          className={`gnm-history-pill ${activeSteal.id === s.id ? 'active' : ''}`}
+                          onClick={() => setActiveSteal(s)}
+                        >
+                          <img src={s.resultImageUrl} alt={s.personaName} />
+                          <span>
+                            {s.personaName} · Yaw {s.stolenPoseDeg.yaw}°
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="gnm-empty-box">
+                  上传任意一张你刷到的小红书/抖音爆款人像图，点击左侧「🔥 一键复刻」，30 秒把爆款的角度与神态完整搬到你的数字人脸上，绝不串脸！
+                </div>
+              )}
+            </div>
           </div>
         )}
 
