@@ -71,6 +71,7 @@ import type {
   PhotoCampaignIdea,
   PhotoCampaignShotDraft,
   PhotoExpressionTweakPresetId,
+  PhotoFeedChannelsResponse,
   PhotoIdeaPreview,
   PhotoLookbookItemPublic,
   PhotoRealismRefinerStrength,
@@ -81,6 +82,7 @@ import type {
   PhotoReferenceSourceType,
   PhotoSceneTemplatePublic,
   PromoConfig,
+  RealPhotoFeedSearchResult,
   RefineReferenceAttachment,
   StageActionTemplatePublic,
   StageCommandPriority,
@@ -159,6 +161,32 @@ export const api = {
     if (limit !== undefined) qs.set('limit', String(limit));
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return requestJson<WebLookbookSearchResult>(`/api/photo-lookbook/web-search${suffix}`);
+  },
+
+  getPhotoFeedChannels: (personaId?: string) =>
+    requestJson<PhotoFeedChannelsResponse>(
+      personaId
+        ? `/api/photo-feed/channels?personaId=${encodeURIComponent(personaId)}`
+        : '/api/photo-feed/channels'
+    ),
+
+  searchRealPhotoFeed: (params: {
+    personaId?: string;
+    channelId?: string;
+    topicId?: string;
+    q?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.personaId?.trim()) qs.set('personaId', params.personaId.trim());
+    if (params.channelId?.trim()) qs.set('channelId', params.channelId.trim());
+    if (params.topicId?.trim()) qs.set('topicId', params.topicId.trim());
+    if (params.q?.trim()) qs.set('q', params.q.trim());
+    if (params.page !== undefined) qs.set('page', String(params.page));
+    if (params.limit !== undefined) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson<RealPhotoFeedSearchResult>(`/api/photo-feed/search${suffix}`);
   },
 
   listPhotoReferences: () =>

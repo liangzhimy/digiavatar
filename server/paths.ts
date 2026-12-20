@@ -24,6 +24,7 @@ export const STAGE_TEMPLATES_DIR = path.join(SKILLS_ROOT_DIR, 'stage-templates')
 export const IP_PLATFORMS_DIR = path.join(SKILLS_ROOT_DIR, 'ip-platforms');
 export const PHOTO_SCENES_DIR = path.join(SKILLS_ROOT_DIR, 'photo-scenes');
 export const PHOTO_LOOKBOOK_DIR = path.join(SKILLS_ROOT_DIR, 'photo-lookbook');
+export const PHOTO_CHANNELS_DIR = path.join(SKILLS_ROOT_DIR, 'photo-channels');
 export const PHOTO_REALISM_DIR = path.join(SKILLS_ROOT_DIR, 'photo-realism');
 export const OPERATIONS_SKILLS_DIR = path.join(SKILLS_ROOT_DIR, 'operations');
 export const LOOKBOOK_PUBLIC_DIR = path.join(PROJECT_ROOT, 'public', 'lookbook');

@@ -8,6 +8,7 @@ export interface PhotoAlbumDrawerProps {
   platforms: IpPlatformCardPublic[];
   activeShootId: string;
   hasAnyGenerating: boolean;
+  layout?: 'drawer' | 'sidebar';
   onSelectShoot: (shoot: IpPhotoShootEntity) => void;
   onToggleStar: (shoot: IpPhotoShootEntity) => Promise<void>;
   onRenameShoot: (shootId: string, nextTitle: string) => Promise<void>;
@@ -34,12 +35,14 @@ export const PhotoAlbumDrawer: React.FC<PhotoAlbumDrawerProps> = ({
   platforms,
   activeShootId,
   hasAnyGenerating,
+  layout = 'drawer',
   onSelectShoot,
   onToggleStar,
   onRenameShoot,
   onRefillShoot,
   onDeleteShoot,
 }) => {
+  const isSidebar = layout === 'sidebar';
   const [searchQuery, setSearchQuery] = useState('');
   const [starredOnly, setStarredOnly] = useState(false);
   const [platformFilter, setPlatformFilter] = useState('');
@@ -121,21 +124,25 @@ export const PhotoAlbumDrawer: React.FC<PhotoAlbumDrawerProps> = ({
 
   return (
     <div
-      className={`ps-history-bar ps-album-drawer ${expanded ? 'expanded' : ''}`}
+      className={
+        isSidebar
+          ? 'ps-album-sidebar'
+          : `ps-history-bar ps-album-drawer ${expanded ? 'expanded' : ''}`
+      }
       data-testid="photo-album-drawer"
     >
       {/* 精简管理顶栏 */}
       <div className="ps-album-topbar">
         <div className="ps-album-heading">
           <span className="ps-history-label">
-            {personaName} 的写真相册
+            {isSidebar ? '写真相册' : `${personaName} 的写真相册`}
           </span>
           <span className="ps-album-count">
-            {hasActiveFilter ? `${filteredShoots.length} / ${shoots.length} 组` : `${shoots.length} 组`}
+            {hasActiveFilter ? `${filteredShoots.length} / ${shoots.length}` : `${shoots.length} 组`}
           </span>
           {hasAnyGenerating && (
             <span className="ps-album-live-tag">
-              <span className="ps-live-dot" /> 并发拍摄中
+              <span className="ps-live-dot" /> 拍摄中
             </span>
           )}
         </div>
@@ -163,42 +170,46 @@ export const PhotoAlbumDrawer: React.FC<PhotoAlbumDrawerProps> = ({
             )}
           </div>
 
-          <button
-            type="button"
-            className={`ps-album-filter-pill ${starredOnly ? 'active' : ''}`}
-            onClick={() => setStarredOnly((v) => !v)}
-            title="仅显示已收藏的写真组"
-          >
-            ★ 仅看收藏
-          </button>
-
-          {platformOptions.length > 0 && (
-            <select
-              className="ps-album-platform-select"
-              value={platformFilter}
-              aria-label="按平台筛选相册"
-              onChange={(e) => setPlatformFilter(e.target.value)}
+          <div className="ps-album-filter-row">
+            <button
+              type="button"
+              className={`ps-album-filter-pill ${starredOnly ? 'active' : ''}`}
+              onClick={() => setStarredOnly((v) => !v)}
+              title="仅显示已收藏的写真组"
             >
-              <option value="">全部平台</option>
-              {platformOptions.map(([id, label]) => (
-                <option key={id} value={id}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          )}
+              ★ 收藏
+            </button>
 
-          <button
-            type="button"
-            className={`ps-album-expand-btn ${expanded ? 'active' : ''}`}
-            onClick={() => setExpanded((v) => !v)}
-          >
-            {expanded ? '收起' : '展开全部'}
-          </button>
+            {platformOptions.length > 0 && (
+              <select
+                className="ps-album-platform-select"
+                value={platformFilter}
+                aria-label="按平台筛选相册"
+                onChange={(e) => setPlatformFilter(e.target.value)}
+              >
+                <option value="">全部平台</option>
+                {platformOptions.map(([id, label]) => (
+                  <option key={id} value={id}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {!isSidebar && (
+              <button
+                type="button"
+                className={`ps-album-expand-btn ${expanded ? 'active' : ''}`}
+                onClick={() => setExpanded((v) => !v)}
+              >
+                {expanded ? '收起' : '展开全部'}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* 相册列表（横向滚动条 / 多行网格） */}
+      {/* 相册列表（侧边栏纵向顺滑滚动 / 底部横向条或网格） */}
       {filteredShoots.length === 0 ? (
         <div className="ps-album-empty">
           <span>没有匹配的写真组</span>
@@ -217,8 +228,24 @@ export const PhotoAlbumDrawer: React.FC<PhotoAlbumDrawerProps> = ({
           )}
         </div>
       ) : (
-        <div className={expanded ? 'ps-album-grid-wrap' : 'ps-album-strip-wrap'}>
-          <div className={expanded ? 'ps-album-grid' : 'ps-history-strip ps-album-strip'}>
+        <div
+          className={
+            isSidebar
+              ? 'ps-album-sidebar-scroll'
+              : expanded
+                ? 'ps-album-grid-wrap'
+                : 'ps-album-strip-wrap'
+          }
+        >
+          <div
+            className={
+              isSidebar
+                ? 'ps-album-sidebar-list'
+                : expanded
+                  ? 'ps-album-grid'
+                  : 'ps-history-strip ps-album-strip'
+            }
+          >
             {filteredShoots.map((sh) => {
               const cover =
                 sh.candidates.find((c) => c.id === sh.selectedCandidateId)?.imageUrl ||

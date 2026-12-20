@@ -69,6 +69,12 @@ import {
   searchWebLookbookPhotos,
 } from './ip/photoReferenceService.js';
 import {
+  getPhotoFeedChannelsForPersona,
+  proxyFeedImage,
+  ProxyFeedImageError,
+  searchRealPhotoFeed,
+} from './ip/realPhotoFeedService.js';
+import {
   normalizePhotoRealismRefinerStrength,
   probeComfyPhotoRefinerStatus,
 } from './providers/comfyPhotoRefiner.js';
@@ -687,6 +693,65 @@ app.get('/api/photo-lookbook/web-search', async (req, res) => {
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : '搜索全网实拍灵感图失败',
+    });
+  }
+});
+
+// ==================== 场景写真工坊 V3：全网现代真人实拍图流 + 动态场景频道 + 防盗链代理 ====================
+app.get('/api/photo-feed/channels', (req, res) => {
+  const personaId = typeof req.query.personaId === 'string' ? req.query.personaId.trim() : '';
+  const persona = personaId
+    ? loadStore().personas.find((p) => p.id === personaId) || null
+    : null;
+  res.json(getPhotoFeedChannelsForPersona(persona));
+});
+
+app.get('/api/photo-feed/search', async (req, res) => {
+  const personaId = typeof req.query.personaId === 'string' ? req.query.personaId.trim() : '';
+  const channelId = typeof req.query.channelId === 'string' ? req.query.channelId.trim() : undefined;
+  const topicId = typeof req.query.topicId === 'string' ? req.query.topicId.trim() : undefined;
+  const query = typeof req.query.q === 'string' ? req.query.q : undefined;
+  const rawPage = typeof req.query.page === 'string' ? Number(req.query.page) : undefined;
+  const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined;
+  const persona = personaId
+    ? loadStore().personas.find((p) => p.id === personaId) || null
+    : null;
+  try {
+    const result = await searchRealPhotoFeed({
+      persona,
+      channelId,
+      topicId,
+      query,
+      page: Number.isFinite(rawPage) ? rawPage : 1,
+      limit: Number.isFinite(rawLimit) ? rawLimit : 24,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : '检索现代真人实拍图流失败',
+    });
+  }
+});
+
+app.get('/api/photo-feed/proxy-image', async (req, res) => {
+  const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+  if (!rawUrl) {
+    res.status(400).json({ error: '缺少图片 url 参数' });
+    return;
+  }
+  const rawW = typeof req.query.w === 'string' ? Number(req.query.w) : undefined;
+  try {
+    const proxied = await proxyFeedImage(rawUrl, {
+      maxWidth: Number.isFinite(rawW) ? rawW : undefined,
+    });
+    res.setHeader('Content-Type', proxied.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.status(200).send(proxied.buffer);
+  } catch (err) {
+    const status = err instanceof ProxyFeedImageError ? err.statusCode : 502;
+    res.status(status).json({
+      error: err instanceof Error ? err.message : '代理图片拉取失败',
     });
   }
 });
