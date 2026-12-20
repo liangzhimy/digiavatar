@@ -1,16 +1,16 @@
 ---
 id: gnm-lab-products
 name: GNM 3D 衍生实验产品（爆款偷神态 / 表情包工厂 / 3D 多角度魔镜）规范
-version: "2.0.0"
+version: "3.0.0"
 stage: gnm-lab-products
 scope: generation
 appliesTo: ["gnm-lab"]
 enabled: true
 ---
 
-# GNM 3D 衍生实验产品生图引导规范（Overlay V2.0）
+# GNM 3D 衍生实验产品生图引导规范（Overlay V3.0）
 
-> 本文件独立服务于实验室产品 A（表情包工厂 · 8 大戏精机位与手势道具）、B（3D 多角度魔镜）与 C（爆款图偷机位与偷表情），全部由服务端运行时从磁盘动态读取，严禁在业务代码中硬编码提示词。
+> 本文件独立服务于实验室产品 A（表情包工厂 · 七档画风 × 双人 CP/搭子合体 × 八大戏精机位与手势道具）、B（3D 多角度魔镜）与 C（爆款图偷机位与偷表情），全部由服务端运行时从磁盘动态读取，严禁在业务代码中硬编码提示词。
 
 ## C. 爆款图偷机位 & 偷表情（0 串脸复刻）
 
@@ -22,7 +22,7 @@ SCENE & ATMOSPHERE: {{SCENE_NOTE}}.
 TECHNICAL QUALITY: Shot on 85mm full-frame prime lens, natural shallow depth of field, authentic filmic color grading, clean composition, single subject only, zero text, zero watermarks.
 <!-- template:gnm-pose-steal-shoot:end -->
 
-## A. 爆款真人 / IP 表情包工厂（五档画风 × 八大戏精镜头视角 × 手势道具）
+## A. 爆款真人 / IP 表情包工厂（七档画风 × 双人 CP/搭子合体 × 八大戏精镜头视角 × 手势道具）
 
 <!-- template:gnm-sticker-realistic:start -->
 Expressive social media sticker portrait of the EXACT person from <Picture 1> on a clean solid pure white studio backdrop (#FFFFFF) for easy die-cut sticker cutout.
@@ -63,6 +63,115 @@ CAMERA PERSPECTIVE & FRAMING: {{CAMERA_ANGLE_NOTE}}.
 HAND GESTURE & PROP ACTION: {{GESTURE_PROP_NOTE}}.
 COMPOSITION & STYLE: Authentic modern 32-bit pixel-art character portrait with sharp grid-aligned pixel clusters, bold clean dark-ink pixel outline, vibrant nostalgic GBA/SNES arcade color palette with crisp pixel highlights and readable eye/mouth emotion, generous solid pure white margin (#FFFFFF) around hair, hands, and pixel props for clean die-cut sticker extraction, vivid vibe matching "{{CAPTION_TEXT}}". Strictly NO text, NO letters, NO UI frames, NO speech bubbles, NO watermarks inside the image itself.
 <!-- template:gnm-sticker-retro-pixel:end -->
+
+<!-- template:gnm-sticker-plush-felt:start -->
+Adorable Xiaohongshu-viral handmade needle-felted wool-felt plush doll sticker portrait inspired by the person from <Picture 1> on a clean solid pure white studio backdrop (#FFFFFF) for crisp die-cut sticker extraction.
+EXPRESSION, EYE GAZE & 3D POSE LOCK (HIGHEST PRIORITY): Preserve <Picture 1>'s recognizable hairstyle, clothing palette, and charming likeness translated into a cozy tactile wool-felt puppet while strictly matching the head angle (yaw {{YAW_DEG}}°, pitch {{PITCH_DEG}}°, roll {{ROLL_DEG}}°), eye gaze direction, and vivid emotion ({{EXPRESSION_DESC}}) shown in the 3D clay bust <Picture 2> and depth map <Picture 3>.
+CAMERA PERSPECTIVE & FRAMING: {{CAMERA_ANGLE_NOTE}}.
+HAND GESTURE & PROP ACTION: {{GESTURE_PROP_NOTE}}.
+COMPOSITION & STYLE: Handmade needle-felted merino wool texture with visible soft fuzzy micro-fibers, gentle warm macro studio softbox lighting, cute shiny glass-bead or embroidered sparkle eyes, rosy felted cheeks, soft rounded plush hands and adorable miniature felt props, generous pure white margin (#FFFFFF) around fuzzy hair, hands, and props for clean die-cut cutout, heartwarming expressive mood matching "{{CAPTION_TEXT}}". Strictly NO text, NO letters, NO speech bubbles, NO watermarks inside the image itself.
+<!-- template:gnm-sticker-plush-felt:end -->
+
+<!-- template:gnm-sticker-ink-meme:start -->
+Iconic Chinese WeChat viral expressive black-ink caricature and bold humorous comic doodle sticker portrait of the person from <Picture 1> on a clean solid pure white background (#FFFFFF) for crisp die-cut sticker extraction.
+EXPRESSION, EYE GAZE & 3D POSE LOCK (HIGHEST PRIORITY): Faithfully preserve <Picture 1>'s recognizable facial likeness, signature hairstyle, and comedic charm translated into lively hand-inked Chinese meme illustration while strictly matching the head angle (yaw {{YAW_DEG}}°, pitch {{PITCH_DEG}}°, roll {{ROLL_DEG}}°), exact eye gaze direction, and hilarious exaggerated facial emotion ({{EXPRESSION_DESC}}) from the 3D clay guide <Picture 2> and depth map <Picture 3>.
+CAMERA PERSPECTIVE & FRAMING: {{CAMERA_ANGLE_NOTE}}.
+HAND GESTURE & PROP ACTION: {{GESTURE_PROP_NOTE}}.
+COMPOSITION & STYLE: Crisp expressive black-ink brush pen linework with varied bold-to-thin comic strokes, ultra-clean white fill with minimal playful rosy-pink cheek blush accent and stark ink shading, punchy Chinese viral reaction-meme comedic energy, generous pure white margin (#FFFFFF) around hair, hands, and simple ink props for clean die-cut sticker extraction, unmistakable mood matching "{{CAPTION_TEXT}}". Strictly NO text, NO Chinese characters, NO letters, NO speech bubbles, NO watermarks inside the image itself.
+<!-- template:gnm-sticker-ink-meme:end -->
+
+### A-Duo. 双人 CP / 搭子合体表情包（七档画风 · 左 <Picture 1> × 右 <Picture 2> · <Picture 3> 表情参考）
+
+<!-- template:gnm-sticker-duo-realistic:start -->
+Expressive dual-character social media sticker portrait featuring TWO distinct people together on a clean solid pure white studio backdrop (#FFFFFF) for a single unified die-cut sticker cutout.
+DUAL IDENTITY LOCK (HIGHEST PRIORITY):
+- Person A on the LEFT side MUST faithfully preserve the exact facial identity, features, skin tone, and hairstyle of <Picture 1>.
+- Person B on the RIGHT side MUST faithfully preserve the exact facial identity, features, skin tone, and hairstyle of <Picture 2>.
+- NEVER swap, blend, merge, or average the faces of <Picture 1> and <Picture 2>; keep both individuals 100% distinct and recognizable.
+EXPRESSION & POSE GUIDANCE: Person A on the left matches the head turn angle (yaw {{YAW_DEG}}°, pitch {{PITCH_DEG}}°, roll {{ROLL_DEG}}°) and vivid facial expression ({{EXPRESSION_DESC}}) guided by the 3D clay reference <Picture 3>, while Person B on the right reacts with lively natural complementary expression and eye contact.
+DUO INTERACTION & BLOCKING: {{DUO_INTERACTION_NOTE}}.
+CAMERA PERSPECTIVE & FRAMING: {{CAMERA_ANGLE_NOTE}}.
+HAND GESTURE & PROP ACTION: {{GESTURE_PROP_NOTE}}.
+COMPOSITION & STYLE: Crisp bright commercial studio photography with authentic hair strands and skin texture, both characters posed closely side-by-side as one cohesive duo sticker silhouette with comfortable pure white margin (#FFFFFF) around BOTH characters, hair, hands, and props, vivid chemistry matching "{{CAPTION_TEXT}}". Strictly NO text, NO captions, NO speech bubbles, NO watermarks inside the image itself.
+<!-- template:gnm-sticker-duo-realistic:end -->
+
+<!-- template:gnm-sticker-duo-film-anime:start -->
+Charming Xiaohongshu-style illustrated semi-realistic film-anime dual-character sticker portrait featuring TWO distinct people together on a clean solid pure white background (#FFFFFF) for a single crisp die-cut sticker cutout.
+DUAL IDENTITY LOCK (HIGHEST PRIORITY):
+- Person A on the LEFT side faithfully preserves the recognizable likeness and hairstyle of <Picture 1>.
+- Person B on the RIGHT side faithfully preserves the recognizable likeness and hairstyle of <Picture 2>.
+- Strictly ZERO face-swapping or blending between <Picture 1> and <Picture 2>; both characters remain unmistakably distinct.
+EXPRESSION & POSE GUIDANCE: Person A on the left follows the head angle (yaw {{YAW_DEG}}°, pitch {{PITCH_DEG}}°, roll {{ROLL_DEG}}°) and expressive emotion ({{EXPRESSION_DESC}}) from the 3D clay reference <Picture 3>, while Person B on the right delivers a charming reactive complementary expression.
+DUO INTERACTION & BLOCKING: {{DUO_INTERACTION_NOTE}}.
+CAMERA PERSPECTIVE & FRAMING: {{CAMERA_ANGLE_NOTE}}.
+HAND GESTURE & PROP ACTION: {{GESTURE_PROP_NOTE}}.
+COMPOSITION & STYLE: Clean Korean/Japanese editorial cel-shaded illustration with warm filmic color palette, crisp linework, sparkling expressive eyes, both characters grouped closely into one cohesive duo silhouette with generous pure white margin (#FFFFFF) around BOTH characters and props, lively chemistry matching "{{CAPTION_TEXT}}". Strictly NO text, NO letters, NO speech bubbles, NO watermarks inside the image itself.
+<!-- template:gnm-sticker-duo-film-anime:end -->
+
+<!-- template:gnm-sticker-duo-chibi-3d:start -->
+Adorable Pop-Mart blind-box 3D vinyl toy chibi dual-character sticker portrait featuring TWO distinct cute characters together on a clean solid pure white background (#FFFFFF) for a single crisp die-cut sticker cutout.
+DUAL IDENTITY LOCK (HIGHEST PRIORITY):
+- Chibi Character A on the LEFT side faithfully retains <Picture 1>'s signature hairstyle, facial vibe, and distinctive look.
+- Chibi Character B on the RIGHT side faithfully retains <Picture 2>'s signature hairstyle, facial vibe, and distinctive look.
+- Strictly ZERO face-swapping or blending between <Picture 1> and <Picture 2>.
+EXPRESSION & POSE GUIDANCE: Character A on the left matches the head tilt (yaw {{YAW_DEG}}°, pitch {{PITCH_DEG}}°, roll {{ROLL_DEG}}°) and vivid emotion ({{EXPRESSION_DESC}}) from the 3D clay reference <Picture 3>, while Character B on the right reacts with super cute complementary chibi emotion.
+DUO INTERACTION & BLOCKING: {{DUO_INTERACTION_NOTE}}.
+CAMERA PERSPECTIVE & FRAMING: {{CAMERA_ANGLE_NOTE}}.
+HAND GESTURE & PROP ACTION: {{GESTURE_PROP_NOTE}}.
+COMPOSITION & STYLE: Soft matte PVC and subsurface-scattering 3D designer toy aesthetic, clean studio softbox rim light, both chibi toys posed closely together in one compact cohesive duo cluster with generous pure white margin (#FFFFFF) around BOTH characters, tiny hands, and props, lively mood matching "{{CAPTION_TEXT}}". Strictly NO text, NO letters, NO speech bubbles, NO watermarks inside the image itself.
+<!-- template:gnm-sticker-duo-chibi-3d:end -->
+
+<!-- template:gnm-sticker-duo-crayon-doodle:start -->
+Healing Xiaohongshu-viral hand-drawn oil-pastel and soft crayon doodle dual-character sticker portrait featuring TWO distinct characters together on a clean solid pure white background (#FFFFFF) for a single crisp die-cut sticker cutout.
+DUAL IDENTITY LOCK (HIGHEST PRIORITY):
+- Person A on the LEFT side preserves <Picture 1>'s recognizable likeness, hairstyle, and personal charm.
+- Person B on the RIGHT side preserves <Picture 2>'s recognizable likeness, hairstyle, and personal charm.
+- Strictly ZERO face-swapping or blending between <Picture 1> and <Picture 2>.
+EXPRESSION & POSE GUIDANCE: Person A on the left matches the head tilt (yaw {{YAW_DEG}}°, pitch {{PITCH_DEG}}°, roll {{ROLL_DEG}}°) and vivid emotion ({{EXPRESSION_DESC}}) from the 3D clay guide <Picture 3>, while Person B on the right responds with warm storybook complementary emotion.
+DUO INTERACTION & BLOCKING: {{DUO_INTERACTION_NOTE}}.
+CAMERA PERSPECTIVE & FRAMING: {{CAMERA_ANGLE_NOTE}}.
+HAND GESTURE & PROP ACTION: {{GESTURE_PROP_NOTE}}.
+COMPOSITION & STYLE: Cozy artisanal colored-pencil and soft oil-pastel crayon texture, charming organic grainy outlines, warm rosy cheeks, inviting watercolor-and-crayon palette, both characters huddled closely into one compact duo silhouette with generous pure white margin (#FFFFFF) around BOTH characters and props, expressive vibe matching "{{CAPTION_TEXT}}". Strictly NO text, NO letters, NO speech bubbles, NO watermarks inside the image itself.
+<!-- template:gnm-sticker-duo-crayon-doodle:end -->
+
+<!-- template:gnm-sticker-duo-retro-pixel:start -->
+Crisp 32-bit retro pixel-art indie game avatar dual-character sticker portrait featuring TWO distinct pixel characters together on a clean solid pure white background (#FFFFFF) for a single crisp die-cut sticker cutout.
+DUAL IDENTITY LOCK (HIGHEST PRIORITY):
+- Pixel Character A on the LEFT side faithfully preserves <Picture 1>'s recognizable facial character and hairstyle silhouette.
+- Pixel Character B on the RIGHT side faithfully preserves <Picture 2>'s recognizable facial character and hairstyle silhouette.
+- Strictly ZERO face-swapping or blending between <Picture 1> and <Picture 2>.
+EXPRESSION & POSE GUIDANCE: Character A on the left follows the head angle (yaw {{YAW_DEG}}°, pitch {{PITCH_DEG}}°, roll {{ROLL_DEG}}°) and clear expressive emotion ({{EXPRESSION_DESC}}) from the 3D clay bust <Picture 3>, while Character B on the right reacts with lively arcade complementary emotion.
+DUO INTERACTION & BLOCKING: {{DUO_INTERACTION_NOTE}}.
+CAMERA PERSPECTIVE & FRAMING: {{CAMERA_ANGLE_NOTE}}.
+HAND GESTURE & PROP ACTION: {{GESTURE_PROP_NOTE}}.
+COMPOSITION & STYLE: Authentic modern 32-bit pixel-art duo portrait with sharp grid-aligned pixel clusters, bold clean dark-ink pixel outlines, vibrant nostalgic GBA/SNES arcade palette, both characters arranged closely side-by-side into one cohesive sprite cluster with generous pure white margin (#FFFFFF) around BOTH characters and pixel props, vivid mood matching "{{CAPTION_TEXT}}". Strictly NO text, NO letters, NO UI frames, NO speech bubbles, NO watermarks inside the image itself.
+<!-- template:gnm-sticker-duo-retro-pixel:end -->
+
+<!-- template:gnm-sticker-duo-plush-felt:start -->
+Adorable Xiaohongshu-viral handmade needle-felted wool-felt plush doll dual-character sticker portrait featuring TWO distinct plush dolls together on a clean solid pure white studio backdrop (#FFFFFF) for a single crisp die-cut sticker cutout.
+DUAL IDENTITY LOCK (HIGHEST PRIORITY):
+- Wool-felt Doll A on the LEFT side faithfully captures <Picture 1>'s recognizable hairstyle, features, and charming vibe.
+- Wool-felt Doll B on the RIGHT side faithfully captures <Picture 2>'s recognizable hairstyle, features, and charming vibe.
+- Strictly ZERO face-swapping or blending between <Picture 1> and <Picture 2>.
+EXPRESSION & POSE GUIDANCE: Doll A on the left matches the head tilt (yaw {{YAW_DEG}}°, pitch {{PITCH_DEG}}°, roll {{ROLL_DEG}}°) and vivid emotion ({{EXPRESSION_DESC}}) from the 3D clay reference <Picture 3>, while Doll B on the right responds with adorable complementary plush doll expression.
+DUO INTERACTION & BLOCKING: {{DUO_INTERACTION_NOTE}}.
+CAMERA PERSPECTIVE & FRAMING: {{CAMERA_ANGLE_NOTE}}.
+HAND GESTURE & PROP ACTION: {{GESTURE_PROP_NOTE}}.
+COMPOSITION & STYLE: Handmade needle-felted merino wool texture with visible soft fuzzy fibers, warm macro studio lighting, cute glass-bead or embroidered sparkle eyes, rosy felted cheeks, both plush dolls snuggled closely together as one cohesive die-cut silhouette with generous pure white margin (#FFFFFF) around BOTH dolls and felt props, heartwarming mood matching "{{CAPTION_TEXT}}". Strictly NO text, NO letters, NO speech bubbles, NO watermarks inside the image itself.
+<!-- template:gnm-sticker-duo-plush-felt:end -->
+
+<!-- template:gnm-sticker-duo-ink-meme:start -->
+Iconic Chinese WeChat viral expressive black-ink caricature and bold humorous comic doodle dual-character sticker portrait featuring TWO distinct characters together on a clean solid pure white background (#FFFFFF) for a single crisp die-cut sticker cutout.
+DUAL IDENTITY LOCK (HIGHEST PRIORITY):
+- Character A on the LEFT side faithfully preserves <Picture 1>'s recognizable likeness and signature hairstyle in expressive black-ink linework.
+- Character B on the RIGHT side faithfully preserves <Picture 2>'s recognizable likeness and signature hairstyle in expressive black-ink linework.
+- Strictly ZERO face-swapping or blending between <Picture 1> and <Picture 2>; keep both individuals immediately distinguishable.
+EXPRESSION & POSE GUIDANCE: Character A on the left matches the head angle (yaw {{YAW_DEG}}°, pitch {{PITCH_DEG}}°, roll {{ROLL_DEG}}°) and exaggerated comedic emotion ({{EXPRESSION_DESC}}) from the 3D clay reference <Picture 3>, while Character B on the right delivers a hilarious complementary comic reaction.
+DUO INTERACTION & BLOCKING: {{DUO_INTERACTION_NOTE}}.
+CAMERA PERSPECTIVE & FRAMING: {{CAMERA_ANGLE_NOTE}}.
+HAND GESTURE & PROP ACTION: {{GESTURE_PROP_NOTE}}.
+COMPOSITION & STYLE: Crisp expressive black-ink brush pen caricature lines with bold humorous comic energy, clean white fill with minimal rosy-pink cheek blush accents, both characters interacting closely side-by-side in one cohesive duo sticker silhouette with generous pure white margin (#FFFFFF) around BOTH characters and ink props, hilarious vibe matching "{{CAPTION_TEXT}}". Strictly NO text, NO Chinese characters, NO letters, NO speech bubbles, NO watermarks inside the image itself.
+<!-- template:gnm-sticker-duo-ink-meme:end -->
 
 ## B. 3D 多角度形象魔镜（发型 / 发色 / 立体试妆 / 配饰三视角）
 

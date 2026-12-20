@@ -14,9 +14,10 @@ import type {
   IpPhotoShootEntity,
   ProviderSettings,
 } from '../types.js';
-import { renderGnmLabPromptFromDisk } from './gnmPromptOverlay.js';
+import { renderGnmLabPromptFromDisk, type GnmLabTemplateName } from './gnmPromptOverlay.js';
 import {
   ensurePersonaGnmIdentity,
+  findPersonaFaceLockImageUrl,
   type GnmLabDeps,
 } from './gnmLabService.js';
 import {
@@ -42,10 +43,14 @@ import {
   type StickerTextSize,
 } from './stickerComposer.js';
 import {
+  normalizeStickerComboGifRhythm,
   normalizeStickerGifMotion,
   renderAnimatedStickerGif,
+  renderComboExpressionGif,
   renderPackFlipbookGif,
   STICKER_GIF_MOTIONS,
+  suggestGifMotionForMood,
+  type StickerComboGifRhythm,
   type StickerGifMotion,
 } from './stickerGifEngine.js';
 import {
@@ -67,9 +72,14 @@ import {
   type StickerExpressionPresetSpec,
 } from './stickerExpressionCatalog.js';
 import {
+  normalizeStickerCaptionRewriteThemeId,
   planCustomStickerScript,
+  rewritePackStickerCaptions,
   sanitizeStickerSlotDraft,
+  STICKER_CAPTION_REWRITE_THEMES,
   suggestStickerCaptions,
+  type StickerCaptionRewriteThemeId,
+  type StickerCaptionRewriteThemeMeta,
   type StickerCustomSlotDraft,
   type StickerScriptPlanResponse,
 } from './stickerScriptPlanner.js';
@@ -83,24 +93,33 @@ export {
   listPublicExpressionPresets,
   normalizeCameraAngleId,
   normalizeStickerAngleMode,
+  normalizeStickerCaptionRewriteThemeId,
+  normalizeStickerComboGifRhythm,
   normalizeStickerGifMotion,
   normalizeStickerPosterTheme,
   normalizeStickerStyleConfig,
   planCustomStickerScript,
   renderAnimatedStickerGif,
+  renderComboExpressionGif,
   renderPackFlipbookGif,
   renderStickerCardPng,
   renderStickerPosterPng,
+  rewritePackStickerCaptions,
   STICKER_CAMERA_ANGLES,
+  STICKER_CAPTION_REWRITE_THEMES,
   STICKER_EXPRESSION_CATALOG,
   STICKER_GIF_MOTIONS,
   suggestDecalForMood,
+  suggestGifMotionForMood,
   suggestStickerCaptions,
   type StickerAngleMode,
   type StickerCameraAngleId,
   type StickerCameraAnglePublic,
   type StickerCameraAngleSpec,
+  type StickerCaptionRewriteThemeId,
+  type StickerCaptionRewriteThemeMeta,
   type StickerCaptionStyle,
+  type StickerComboGifRhythm,
   type StickerCustomSlotDraft,
   type StickerCutoutShape,
   type StickerDecalId,
@@ -129,6 +148,9 @@ export type GnmStickerScriptId =
   | 'gossip'
   | 'unhinged'
   | 'livestream'
+  | 'duo-couple'
+  | 'duo-bestie'
+  | 'duo-office'
   | 'mix-pick'
   | 'custom';
 export type BuiltinGnmStickerScriptId = Exclude<GnmStickerScriptId, 'custom' | 'mix-pick'>;
@@ -137,8 +159,24 @@ export type GnmStickerStyleId =
   | 'film-anime'
   | 'chibi-3d'
   | 'crayon-doodle'
-  | 'retro-pixel';
+  | 'retro-pixel'
+  | 'plush-felt'
+  | 'ink-meme';
 export type GnmMirrorCategory = 'hairstyle' | 'makeup' | 'accessory';
+
+export const STICKER_STYLES: Array<{
+  id: GnmStickerStyleId;
+  title: string;
+  subtitle: string;
+}> = [
+  { id: 'realistic', title: '超写实真人抓拍', subtitle: '商业棚拍质感·自然发丝与生动微表情' },
+  { id: 'film-anime', title: '小红书胶片轻漫', subtitle: '日韩插画赛璐璐·温暖胶片氛围感' },
+  { id: 'chibi-3d', title: '3D 潮玩盲盒 Q 版', subtitle: '盲盒磨砂手办质感·Q萌大头比例' },
+  { id: 'crayon-doodle', title: '手绘蜡笔涂鸦', subtitle: '油画棒彩铅肌理·小红书爆款绘本风' },
+  { id: 'retro-pixel', title: '复古像素游戏', subtitle: '32-bit 街机像素风·搞怪复古出圈' },
+  { id: 'plush-felt', title: '毛毡公仔', subtitle: '小红书爆款羊毛毡玩偶·蓬松治愈' },
+  { id: 'ink-meme', title: '沙雕简笔', subtitle: '灵魂暴漫线稿·微信群斗图核武器' },
+];
 
 export interface GnmPoseStealRecord {
   id: string;
@@ -177,6 +215,7 @@ export interface GnmStickerItem {
   cameraAngle?: StickerCameraAngleId;
   cameraAngleLabel?: string;
   gestureProp?: string;
+  duoInteraction?: string;
   exprDesc?: string;
   styleConfig?: StickerStyleConfig;
   favorited?: boolean;
@@ -188,6 +227,10 @@ export interface GnmStickerPackRecord {
   subjectLabel: string;
   personaId?: string;
   sourceImageUrl: string;
+  isDuo?: boolean;
+  partnerLabel?: string;
+  partnerPersonaId?: string;
+  partnerSourceImageUrl?: string;
   scriptId: GnmStickerScriptId;
   scriptTitle: string;
   styleId: GnmStickerStyleId;
@@ -196,6 +239,9 @@ export interface GnmStickerPackRecord {
   items: GnmStickerItem[];
   posterUrl: string;
   packGifUrl?: string;
+  comboGifUrl?: string;
+  comboGifRhythm?: StickerComboGifRhythm;
+  comboGifItemIds?: string[];
   posterTheme?: StickerPosterTheme;
   defaultStyleConfig?: StickerStyleConfig;
   modelLabel?: string;
@@ -263,6 +309,7 @@ interface StickerSlotSpec {
   eyePitchDeg?: number;
   cameraAngle?: StickerCameraAngleId;
   gestureProp?: string;
+  duoInteraction?: string;
   expressionPreset: string;
   expressionIntensity: number;
   decal?: StickerDecalId;
@@ -270,7 +317,7 @@ interface StickerSlotSpec {
 
 export const STICKER_SCRIPTS: Record<
   BuiltinGnmStickerScriptId,
-  { title: string; subtitle: string; slots: StickerSlotSpec[] }
+  { title: string; subtitle: string; isDuo?: boolean; slots: StickerSlotSpec[] }
 > = {
   office: {
     title: '打工人精神状态',
@@ -1490,6 +1537,411 @@ export const STICKER_SCRIPTS: Record<
       },
     ],
   },
+  'duo-couple': {
+    title: '💕 情侣贴贴',
+    subtitle: '撒娇摸头比心哄人·双人甜蜜互动专用',
+    isDuo: true,
+    slots: [
+      {
+        caption: '贴贴求抱',
+        moodLabel: '撒娇贴贴',
+        exprDesc: 'sweet affectionate leaning-in cuddly pucker smile',
+        yawDeg: 18,
+        pitchDeg: 4,
+        rollDeg: 10,
+        eyeYawDeg: -12,
+        eyePitchDeg: -4,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'both characters leaning cheek-to-cheek with warm cozy embrace gesture',
+        duoInteraction: 'Person A on the left happily leans their head gently against Person B shoulder while Person B on the right smiles warmly hugging back',
+        expressionPreset: 'PUCKER',
+        expressionIntensity: 1.0,
+        decal: 'heart',
+      },
+      {
+        caption: '摸头杀',
+        moodLabel: '宠溺摸头',
+        exprDesc: 'blissful shy happy smile enjoying affectionate head pat',
+        yawDeg: 14,
+        pitchDeg: 16,
+        rollDeg: -8,
+        eyeYawDeg: -10,
+        eyePitchDeg: -14,
+        cameraAngle: 'top-down-puppy',
+        gestureProp: 'Person B gently patting the top of Person A head affectionately',
+        duoInteraction: 'Person B on the right reaches over with a fond tender grin to pat the head of Person A on the left who beams shyly with rosy cheeks',
+        expressionPreset: 'HAPPY',
+        expressionIntensity: 1.0,
+        decal: 'blush',
+      },
+      {
+        caption: '比心锁死',
+        moodLabel: '合体比心',
+        exprDesc: 'radiant playful wink beaming joyfully together',
+        yawDeg: -16,
+        pitchDeg: -2,
+        rollDeg: 6,
+        eyeYawDeg: 8,
+        eyePitchDeg: -2,
+        cameraAngle: 'wide-05x',
+        gestureProp: 'Person A and Person B joining one hand each together in the center to form a big heart',
+        duoInteraction: 'Person A on the left and Person B on the right lean close toward the lens joining their hands together to form one adorable shared heart',
+        expressionPreset: 'WINK_LEFT',
+        expressionIntensity: 1.05,
+        decal: 'star-eyes',
+      },
+      {
+        caption: '买杯奶茶呗',
+        moodLabel: '馋嘴撒娇',
+        exprDesc: 'cute pleading hopeful eyes peeking eagerly sideways',
+        yawDeg: 30,
+        pitchDeg: 6,
+        rollDeg: -6,
+        eyeYawDeg: -20,
+        eyePitchDeg: -4,
+        cameraAngle: 'prop-vibe',
+        gestureProp: 'Person A tugging sleeve cutely while pointing at a cute cup of boba milk tea',
+        duoInteraction: 'Person A on the left gives adorable pleading puppy eyes toward Person B on the right who holds a cup of milk tea with an amused helpless grin',
+        expressionPreset: 'CORNERS_DOWN',
+        expressionIntensity: 0.95,
+        decal: 'sparkle',
+      },
+      {
+        caption: '哄我！',
+        moodLabel: '鼓腮傲娇',
+        exprDesc: 'cute puffed cheeks sulky pouting looking sideways',
+        yawDeg: -24,
+        pitchDeg: 4,
+        rollDeg: -14,
+        eyeYawDeg: 18,
+        eyePitchDeg: -4,
+        cameraAngle: 'tilt-layflat',
+        gestureProp: 'Person A crossing arms sulkily while Person B pokes their cheek apologetically',
+        duoInteraction: 'Person A on the left puffs cheeks in cute mock sulk turning slightly away while Person B on the right leans over poking their cheek playfully trying to coax a smile',
+        expressionPreset: 'BLOW',
+        expressionIntensity: 1.05,
+        decal: 'anger',
+      },
+      {
+        caption: '我错了宝贝',
+        moodLabel: '滑跪认错',
+        exprDesc: 'sincere apologetic cute puppy eyes begging forgiveness',
+        yawDeg: 16,
+        pitchDeg: 14,
+        rollDeg: 8,
+        eyeYawDeg: -12,
+        eyePitchDeg: -12,
+        cameraAngle: 'peek-corner',
+        gestureProp: 'Person A clasping both hands together begging earnestly beside unamused Person B',
+        duoInteraction: 'Person A on the left clasps both palms together begging cutely for forgiveness while Person B on the right folds arms pretending to stay stern with a hidden smirk',
+        expressionPreset: 'CORNERS_DOWN',
+        expressionIntensity: 1.0,
+        decal: 'tears',
+      },
+      {
+        caption: '一起干杯',
+        moodLabel: '甜蜜干杯',
+        exprDesc: 'ecstatic bright wide open celebratory smile',
+        yawDeg: -14,
+        pitchDeg: -6,
+        rollDeg: 5,
+        eyeYawDeg: 6,
+        eyePitchDeg: -2,
+        cameraAngle: 'prop-vibe',
+        gestureProp: 'both characters clinking two festive sparkling drink cups together cheerfully',
+        duoInteraction: 'Person A on the left and Person B on the right cheerfully clink their iced drinks together in the middle celebrating with huge joyful smiles',
+        expressionPreset: 'SMILE_WIDE',
+        expressionIntensity: 1.1,
+        decal: 'sparkle',
+      },
+      {
+        caption: '晚安好梦',
+        moodLabel: '睡前贴贴',
+        exprDesc: 'cozy tender soft bedtime smile with warm eyes',
+        yawDeg: 10,
+        pitchDeg: 4,
+        rollDeg: 12,
+        eyeYawDeg: -6,
+        eyePitchDeg: -2,
+        cameraAngle: 'classic-bust',
+        gestureProp: 'both characters resting hands together near cheeks in cozy sleepy goodnight wave',
+        duoInteraction: 'Person A on the left and Person B on the right lean their heads gently together waving a cozy sleepy goodnight with sweet relaxed smiles',
+        expressionPreset: 'WINK_RIGHT',
+        expressionIntensity: 0.95,
+        decal: 'blush',
+      },
+    ],
+  },
+  'duo-bestie': {
+    title: '👯 闺蜜兄弟',
+    subtitle: '一起吃瓜干饭甩锅·塑料情谊拉满',
+    isDuo: true,
+    slots: [
+      {
+        caption: '快看这个瓜',
+        moodLabel: '凑头吃瓜',
+        exprDesc: 'excited wide-eyed gossipy shock whispering eagerly',
+        yawDeg: 24,
+        pitchDeg: 4,
+        rollDeg: -6,
+        eyeYawDeg: -20,
+        eyePitchDeg: -2,
+        cameraAngle: 'peek-corner',
+        gestureProp: 'holding a slice of red watermelon and pointing excitedly at an unseen phone screen',
+        duoInteraction: 'Person A on the left leans conspiratorially toward Person B on the right sharing juicy gossip while both widen their eyes in hilarious fascination',
+        expressionPreset: 'SURPRISE',
+        expressionIntensity: 1.05,
+        decal: 'question',
+      },
+      {
+        caption: '干饭搭子',
+        moodLabel: '快乐干饭',
+        exprDesc: 'radiant wide open foodie grin bursting with excitement',
+        yawDeg: -16,
+        pitchDeg: -6,
+        rollDeg: 6,
+        eyeYawDeg: 8,
+        eyePitchDeg: -2,
+        cameraAngle: 'prop-vibe',
+        gestureProp: 'both holding chopsticks and delicious milk tea cups cheering enthusiastically',
+        duoInteraction: 'Person A on the left and Person B on the right happily hold up snacks and drinks side-by-side ready to feast like unstoppable foodie partners',
+        expressionPreset: 'SMILE_WIDE',
+        expressionIntensity: 1.1,
+        decal: 'fire',
+      },
+      {
+        caption: '互相甩锅',
+        moodLabel: '指认现场',
+        exprDesc: 'cheeky mischievous side glance pointing blame playfully',
+        yawDeg: 26,
+        pitchDeg: -4,
+        rollDeg: -8,
+        eyeYawDeg: -22,
+        eyePitchDeg: 4,
+        cameraAngle: 'wide-05x',
+        gestureProp: 'both characters dramatically pointing index fingers at each other in comedic blame',
+        duoInteraction: 'Person A on the left and Person B on the right hilariously point right at each other like the classic blame-pointing meme with cheeky shocked expressions',
+        expressionPreset: 'SQUINT',
+        expressionIntensity: 1.0,
+        decal: 'lightning',
+      },
+      {
+        caption: '绝交三秒',
+        moodLabel: '塑料姐妹',
+        exprDesc: 'dramatic unimpressed wrinkled-nose pout turning slightly away',
+        yawDeg: -28,
+        pitchDeg: -10,
+        rollDeg: 6,
+        eyeYawDeg: 20,
+        eyePitchDeg: 10,
+        cameraAngle: 'low-angle-boss',
+        gestureProp: 'crossing arms dramatically back-to-back in mock three-second breakup',
+        duoInteraction: 'Person A on the left and Person B on the right stand shoulder-to-shoulder turning slightly away with dramatic mock-huffy pouts while sneaking glances back',
+        expressionPreset: 'DISGUST',
+        expressionIntensity: 1.0,
+        decal: 'anger',
+      },
+      {
+        caption: '带带我呀',
+        moodLabel: '抱大腿求带',
+        exprDesc: 'adorable desperate pleading puppy eyes looking up',
+        yawDeg: 16,
+        pitchDeg: 18,
+        rollDeg: -8,
+        eyeYawDeg: -10,
+        eyePitchDeg: -16,
+        cameraAngle: 'top-down-puppy',
+        gestureProp: 'Person A tugging Person B sleeve pleadingly while Person B gives a cool confident thumbs up',
+        duoInteraction: 'Person A on the left begs cutely clinging to Person B sleeve while Person B on the right poses like a cool dependable pro ready to carry the team',
+        expressionPreset: 'CORNERS_DOWN',
+        expressionIntensity: 1.0,
+        decal: 'tears',
+      },
+      {
+        caption: '冲鸭姐妹',
+        moodLabel: '并肩狂冲',
+        exprDesc: 'fired-up energetic playful wink cheering at full blast',
+        yawDeg: -14,
+        pitchDeg: -6,
+        rollDeg: 8,
+        eyeYawDeg: 6,
+        eyePitchDeg: -4,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'both pumping fists high in the air in unstoppable hype pose',
+        duoInteraction: 'Person A on the left and Person B on the right pump their fists together side-by-side radiating high-energy squad hype',
+        expressionPreset: 'WINK_LEFT',
+        expressionIntensity: 1.05,
+        decal: 'crown',
+      },
+      {
+        caption: '别卷了求你',
+        moodLabel: '拉住别卷',
+        exprDesc: 'hilarious panicked tight-lipped exhaustion tilting head',
+        yawDeg: 18,
+        pitchDeg: 6,
+        rollDeg: 18,
+        eyeYawDeg: -14,
+        eyePitchDeg: -6,
+        cameraAngle: 'tilt-layflat',
+        gestureProp: 'Person A dramatically holding back Person B shoulder begging them to stop overworking',
+        duoInteraction: 'Person A on the left dramatically tugs back Person B on the right pleading with comedic exhaustion not to overachieve anymore',
+        expressionPreset: 'LIPS_ROLL_IN',
+        expressionIntensity: 1.0,
+        decal: 'dizzy',
+      },
+      {
+        caption: '真香警告',
+        moodLabel: '双双真香',
+        exprDesc: 'playful unapologetic cheeky tongue-peek grin',
+        yawDeg: -18,
+        pitchDeg: 2,
+        rollDeg: 8,
+        eyeYawDeg: 10,
+        eyePitchDeg: -2,
+        cameraAngle: 'classic-bust',
+        gestureProp: 'both flashing matching cheerful peace signs near cheeks',
+        duoInteraction: 'Person A on the left and Person B on the right lean cheek-to-cheek flashing matching mischievous victory signs admitting total delight',
+        expressionPreset: 'TONGUE_CENTER',
+        expressionIntensity: 1.0,
+        decal: 'star-eyes',
+      },
+    ],
+  },
+  'duo-office': {
+    title: '💼 职场搭子',
+    subtitle: '摸鱼背锅拼奶茶·工位战友高频救场',
+    isDuo: true,
+    slots: [
+      {
+        caption: '一起摸鱼',
+        moodLabel: '工位摸鱼',
+        exprDesc: 'sly playful sneaky squinting smile peeking sideways',
+        yawDeg: 32,
+        pitchDeg: 4,
+        rollDeg: -8,
+        eyeYawDeg: -22,
+        eyePitchDeg: -2,
+        cameraAngle: 'peek-corner',
+        gestureProp: 'both holding iced coffee cups furtively signaling a secret break',
+        duoInteraction: 'Person A on the left and Person B on the right huddle close peeking cautiously sideways with sneaky grins like coworkers sneaking off for a break',
+        expressionPreset: 'SQUINT',
+        expressionIntensity: 1.0,
+        decal: 'sweat',
+      },
+      {
+        caption: '这锅你背',
+        moodLabel: '丝滑甩锅',
+        exprDesc: 'cheeky mischievous smirk pushing responsibility playfully',
+        yawDeg: 22,
+        pitchDeg: -6,
+        rollDeg: 6,
+        eyeYawDeg: -18,
+        eyePitchDeg: 4,
+        cameraAngle: 'wide-05x',
+        gestureProp: 'Person A smoothly pointing both hands toward startled Person B',
+        duoInteraction: 'Person A on the left smoothly gestures both open hands toward Person B on the right passing the blame while Person B reacts with comical wide-eyed disbelief',
+        expressionPreset: 'WINK_RIGHT',
+        expressionIntensity: 1.05,
+        decal: 'lightning',
+      },
+      {
+        caption: '替我顶住',
+        moodLabel: '托付重任',
+        exprDesc: 'dramatic pleading puppy eyes patting comrade shoulder',
+        yawDeg: -14,
+        pitchDeg: 16,
+        rollDeg: -8,
+        eyeYawDeg: 10,
+        eyePitchDeg: -14,
+        cameraAngle: 'top-down-puppy',
+        gestureProp: 'Person A clasping hands pleadingly while patting Person B shoulder earnestly',
+        duoInteraction: 'Person A on the left earnestly clasps hands begging Person B on the right to hold the fort while Person B salutes bravely with sweatdrop determination',
+        expressionPreset: 'CORNERS_DOWN',
+        expressionIntensity: 1.0,
+        decal: 'sweat',
+      },
+      {
+        caption: '下班快跑',
+        moodLabel: '准点狂奔',
+        exprDesc: 'ecstatic wide open-mouth joyful sprint celebration smile',
+        yawDeg: -18,
+        pitchDeg: -8,
+        rollDeg: 6,
+        eyeYawDeg: 8,
+        eyePitchDeg: -4,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'both grabbing tote bags and waving wildly ready to bolt out the door',
+        duoInteraction: 'Person A on the left and Person B on the right burst with pure freedom joy pulling each other forward to sprint off work right on time',
+        expressionPreset: 'SMILE_WIDE',
+        expressionIntensity: 1.1,
+        decal: 'fire',
+      },
+      {
+        caption: '拼单奶茶',
+        moodLabel: '续命拼单',
+        exprDesc: 'bright energized hopeful inviting smile',
+        yawDeg: 16,
+        pitchDeg: -2,
+        rollDeg: -6,
+        eyeYawDeg: -8,
+        eyePitchDeg: 0,
+        cameraAngle: 'prop-vibe',
+        gestureProp: 'both holding up tall iced milk tea and Americano coffee cups in cheerful toast',
+        duoInteraction: 'Person A on the left and Person B on the right enthusiastically raise matching iced coffee and boba milk tea cups together for afternoon office survival',
+        expressionPreset: 'HAPPY',
+        expressionIntensity: 1.0,
+        decal: 'sparkle',
+      },
+      {
+        caption: '老板来了',
+        moodLabel: '紧急警报',
+        exprDesc: 'panicked wide-eyed comical startled freeze',
+        yawDeg: -12,
+        pitchDeg: 2,
+        rollDeg: -7,
+        eyeYawDeg: 14,
+        eyePitchDeg: 2,
+        cameraAngle: 'wide-05x',
+        gestureProp: 'Person A nudging Person B urgently with hushed finger-to-lips alert gesture',
+        duoInteraction: 'Person A on the left urgently nudges Person B on the right with wide panicked eyes while both freeze upright pretending to look super busy',
+        expressionPreset: 'SURPRISE',
+        expressionIntensity: 1.1,
+        decal: 'lightning',
+      },
+      {
+        caption: '谁爱干谁干',
+        moodLabel: '集体摆烂',
+        exprDesc: 'hilarious deadpan exhausted bored pout leaning lazily',
+        yawDeg: 20,
+        pitchDeg: -14,
+        rollDeg: 18,
+        eyeYawDeg: -16,
+        eyePitchDeg: 12,
+        cameraAngle: 'low-angle-boss',
+        gestureProp: 'both shrugging carefree with palms up in unified office rebellion',
+        duoInteraction: 'Person A on the left and Person B on the right lean back coolly shrugging in unison with deadpan unbothered boss attitude',
+        expressionPreset: 'SNARL',
+        expressionIntensity: 0.95,
+        decal: 'crown',
+      },
+      {
+        caption: '搭子加油',
+        moodLabel: '碰拳打气',
+        exprDesc: 'warm encouraging cheerful smile bumping fists together',
+        yawDeg: -12,
+        pitchDeg: 0,
+        rollDeg: 5,
+        eyeYawDeg: 6,
+        eyePitchDeg: 0,
+        cameraAngle: 'classic-bust',
+        gestureProp: 'Person A and Person B bumping fists firmly together in the center',
+        duoInteraction: 'Person A on the left and Person B on the right share an encouraging fist bump in the middle cheering each other on like unbeatable desk comrades',
+        expressionPreset: 'HAPPY',
+        expressionIntensity: 1.0,
+        decal: 'clover',
+      },
+    ],
+  },
 };
 
 export const MIRROR_PRESETS: Record<
@@ -1601,6 +2053,8 @@ const STYLE_TITLE_MAP: Record<GnmStickerStyleId, string> = {
   'chibi-3d': '3D 潮玩盲盒 Q 版',
   'crayon-doodle': '手绘蜡笔涂鸦',
   'retro-pixel': '复古像素游戏',
+  'plush-felt': '毛毡公仔',
+  'ink-meme': '沙雕简笔',
 };
 
 const MIRROR_CATEGORY_LABELS: Record<GnmMirrorCategory, string> = {
@@ -1760,6 +2214,85 @@ async function resolveSubjectForProduct(
   };
 }
 
+async function resolvePartnerForSticker(
+  params: {
+    partnerPersonaId?: string;
+    partnerImageDataUrl?: string;
+    partnerLabel?: string;
+  },
+  deps: GnmLabDeps
+): Promise<{
+  personaId?: string;
+  label: string;
+  sourceImageUrl: string;
+  sourceImageDataUriOrUrl: string;
+} | null> {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  if (params.partnerImageDataUrl && params.partnerImageDataUrl.trim()) {
+    const clean = params.partnerImageDataUrl.trim();
+    const match = clean.match(/^data:image\/([a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (!match) {
+      throw new Error('搭子/CP 图片格式无效，请上传 PNG/JPG 照片');
+    }
+    const rawBuf = Buffer.from(match[2]!, 'base64');
+    const ext = match[1]?.includes('png') ? 'png' : 'jpg';
+    const filename = `partner-${crypto.randomUUID().slice(0, 8)}.${ext}`;
+    const savedUrl = saveLabFile(labDir, 'stickers', filename, rawBuf);
+    return {
+      label: (params.partnerLabel || '').trim() || '我的搭子',
+      sourceImageUrl: savedUrl,
+      sourceImageDataUriOrUrl: clean,
+    };
+  }
+
+  if (params.partnerPersonaId && params.partnerPersonaId.trim()) {
+    const pid = params.partnerPersonaId.trim();
+    const store = (deps.loadStoreFn ?? loadStore)();
+    const persona = store.personas.find((p) => p.id === pid);
+    if (!persona) {
+      throw new Error(`未找到搭子数字人 (${pid})`);
+    }
+    const imgUrl = findPersonaFaceLockImageUrl(persona) || persona.coverImageUrl;
+    if (!imgUrl) {
+      throw new Error(`搭子数字人「${persona.name}」尚无可用形象图`);
+    }
+    return {
+      personaId: persona.id,
+      label: (params.partnerLabel || '').trim() || persona.name,
+      sourceImageUrl: imgUrl,
+      sourceImageDataUriOrUrl: imgUrl,
+    };
+  }
+
+  return null;
+}
+
+async function resolveExistingPackPartnerRef(
+  pack: GnmStickerPackRecord,
+  labDir: string,
+  loadBuf: typeof loadImageUrlAsBuffer
+): Promise<string | null> {
+  if (!pack.isDuo || !pack.partnerSourceImageUrl) return null;
+  if (pack.partnerSourceImageUrl.startsWith('/gnm-lab-media/')) {
+    const buf = await resolveAnyMediaToBuffer(labDir, pack.partnerSourceImageUrl, loadBuf);
+    if (buf && buf.length > 0) {
+      return bufToDataUri(buf);
+    }
+  }
+  return pack.partnerSourceImageUrl;
+}
+
+function buildDuoInteractionNote(
+  explicit?: string,
+  caption?: string,
+  gestureProp?: string
+): string {
+  if (explicit && explicit.trim()) return explicit.trim();
+  const gestureHint = gestureProp && gestureProp.trim() ? ` while ${gestureProp.trim()}` : '';
+  const capHint = caption && caption.trim() ? ` matching the lively mood of "${caption.trim()}"` : '';
+  return `Person A on the left and Person B on the right pose closely together with warm playful chemistry${gestureHint}${capHint}`;
+}
+
 // ---------- Sharp 图像合成：托尼沟通卡（贴纸与海报合成已迁至 stickerComposer.ts） ----------
 
 async function renderTonyCommunicationCardPng(params: {
@@ -1831,10 +2364,18 @@ export function getGnmProductsOverview(deps: GnmLabDeps = {}): {
   stickerPacks: GnmStickerPackRecord[];
   mirrorSessions: GnmMirrorSessionRecord[];
   catalogs: {
-    stickerScripts: Array<{ id: BuiltinGnmStickerScriptId; title: string; subtitle: string; captions: string[] }>;
+    stickerScripts: Array<{
+      id: BuiltinGnmStickerScriptId;
+      title: string;
+      subtitle: string;
+      isDuo: boolean;
+      captions: string[];
+    }>;
+    stickerStyles: typeof STICKER_STYLES;
     stickerCameraAngles: StickerCameraAnglePublic[];
     stickerExpressions: StickerExpressionPresetPublic[];
     stickerGifMotions: typeof STICKER_GIF_MOTIONS;
+    stickerCaptionRewriteThemes: typeof STICKER_CAPTION_REWRITE_THEMES;
     mirrorPresets: typeof MIRROR_PRESETS;
   };
 } {
@@ -1849,11 +2390,14 @@ export function getGnmProductsOverview(deps: GnmLabDeps = {}): {
         id,
         title: STICKER_SCRIPTS[id].title,
         subtitle: STICKER_SCRIPTS[id].subtitle,
+        isDuo: Boolean(STICKER_SCRIPTS[id].isDuo),
         captions: STICKER_SCRIPTS[id].slots.map((s) => s.caption),
       })),
+      stickerStyles: STICKER_STYLES,
       stickerCameraAngles: listPublicCameraAngles(),
       stickerExpressions: listPublicExpressionPresets(),
       stickerGifMotions: STICKER_GIF_MOTIONS,
+      stickerCaptionRewriteThemes: STICKER_CAPTION_REWRITE_THEMES,
       mirrorPresets: MIRROR_PRESETS,
     },
   };
@@ -2027,6 +2571,9 @@ export interface RunGnmStickerPackParams {
   personaId?: string;
   selfieDataUrl?: string;
   subjectName?: string;
+  partnerPersonaId?: string;
+  partnerImageDataUrl?: string;
+  partnerLabel?: string;
   scriptId: GnmStickerScriptId;
   styleId: GnmStickerStyleId;
   angleMode?: StickerAngleMode;
@@ -2053,6 +2600,7 @@ export interface AppendGnmStickerSlotInput {
   eyePitchDeg?: number;
   cameraAngle?: StickerCameraAngleId;
   gestureProp?: string;
+  duoInteraction?: string;
   decal?: StickerDecalId;
 }
 
@@ -2072,7 +2620,9 @@ function normalizeStickerStyleId(input?: unknown): GnmStickerStyleId {
     input === 'film-anime' ||
     input === 'chibi-3d' ||
     input === 'crayon-doodle' ||
-    input === 'retro-pixel'
+    input === 'retro-pixel' ||
+    input === 'plush-felt' ||
+    input === 'ink-meme'
   ) {
     return input;
   }
@@ -2080,13 +2630,27 @@ function normalizeStickerStyleId(input?: unknown): GnmStickerStyleId {
 }
 
 function resolveStickerTemplateName(
-  styleId: GnmStickerStyleId
-):
-  | 'gnm-sticker-film-anime'
-  | 'gnm-sticker-chibi-3d'
-  | 'gnm-sticker-crayon-doodle'
-  | 'gnm-sticker-retro-pixel'
-  | 'gnm-sticker-realistic' {
+  styleId: GnmStickerStyleId,
+  isDuo = false
+): GnmLabTemplateName {
+  if (isDuo) {
+    switch (styleId) {
+      case 'film-anime':
+        return 'gnm-sticker-duo-film-anime';
+      case 'chibi-3d':
+        return 'gnm-sticker-duo-chibi-3d';
+      case 'crayon-doodle':
+        return 'gnm-sticker-duo-crayon-doodle';
+      case 'retro-pixel':
+        return 'gnm-sticker-duo-retro-pixel';
+      case 'plush-felt':
+        return 'gnm-sticker-duo-plush-felt';
+      case 'ink-meme':
+        return 'gnm-sticker-duo-ink-meme';
+      default:
+        return 'gnm-sticker-duo-realistic';
+    }
+  }
   switch (styleId) {
     case 'film-anime':
       return 'gnm-sticker-film-anime';
@@ -2096,6 +2660,10 @@ function resolveStickerTemplateName(
       return 'gnm-sticker-crayon-doodle';
     case 'retro-pixel':
       return 'gnm-sticker-retro-pixel';
+    case 'plush-felt':
+      return 'gnm-sticker-plush-felt';
+    case 'ink-meme':
+      return 'gnm-sticker-ink-meme';
     default:
       return 'gnm-sticker-realistic';
   }
@@ -2168,6 +2736,7 @@ function hydrateRawSlotWithPreset(
     eyePitchDeg: clean.eyePitchDeg ?? 0,
     cameraAngle: clean.cameraAngle,
     gestureProp: clean.gestureProp,
+    duoInteraction: clean.duoInteraction,
     expressionPreset: clean.expressionPreset,
     expressionIntensity: clean.expressionIntensity ?? 1.0,
     decal: clean.decal,
@@ -2269,6 +2838,11 @@ export async function runGnmStickerPack(
   });
 
   const subject = await resolveSubjectForProduct(params, deps);
+  const partner = await resolvePartnerForSticker(params, deps);
+  const isDuo = Boolean(partner);
+  const displaySubjectLabel = partner
+    ? `${subject.subjectLabel} × ${partner.label}`
+    : subject.subjectLabel;
   const packId = `stk-${crypto.randomUUID().slice(0, 8)}`;
 
   // 1. 先批量快速渲染全部 3D 表情模具（含眼球视线控制）
@@ -2347,7 +2921,7 @@ export async function runGnmStickerPack(
   }
 
   // 2. 并发 2 路生成表情包原图 + 合成带白边与网感花字的透明底 PNG 贴纸
-  const templateName = resolveStickerTemplateName(styleId);
+  const templateName = resolveStickerTemplateName(styleId, isDuo);
 
   const items: GnmStickerItem[] = [];
   const stickerBufs: Buffer[] = [];
@@ -2369,6 +2943,9 @@ export async function runGnmStickerPack(
           { cameraAngle: m.effectiveCameraAngle, gestureProp: m.slot.gestureProp },
           angleMode
         );
+        const duoNote = isDuo
+          ? buildDuoInteractionNote(m.slot.duoInteraction, m.caption, m.slot.gestureProp)
+          : '';
         const prompt = renderGnmLabPromptFromDisk({
           templateName,
           slots: {
@@ -2378,14 +2955,19 @@ export async function runGnmStickerPack(
             EXPRESSION_DESC: m.slot.exprDesc,
             CAMERA_ANGLE_NOTE: cameraNote,
             GESTURE_PROP_NOTE: gestureNote,
+            ...(isDuo ? { DUO_INTERACTION_NOTE: duoNote } : {}),
             CAPTION_TEXT: m.caption,
           },
           overlayDir,
         });
+        const referenceUrls =
+          isDuo && partner
+            ? [subject.sourceImageDataUriOrUrl, partner.sourceImageDataUriOrUrl, m.clayDataUri]
+            : [subject.sourceImageDataUriOrUrl, m.clayDataUri, m.depthDataUri];
         const genRes = await genImage({
           prompt,
           aspectRatio: '1:1',
-          referenceUrls: [subject.sourceImageDataUriOrUrl, m.clayDataUri, m.depthDataUri],
+          referenceUrls,
           requireAllReferences: true,
           inputFidelity: 'high',
           preferInputFidelitySupport: true,
@@ -2418,6 +3000,7 @@ export async function runGnmStickerPack(
             cameraAngle: m.effectiveCameraAngle,
             cameraAngleLabel: angleSpec.label,
             gestureProp: angleMode === 'classic-headshot' ? undefined : m.slot.gestureProp,
+            ...(isDuo && duoNote ? { duoInteraction: duoNote } : {}),
             exprDesc: m.slot.exprDesc,
             styleConfig: m.itemStyleConfig,
             updatedAt: new Date().toISOString(),
@@ -2448,7 +3031,7 @@ export async function runGnmStickerPack(
     stickerBufs.length > 0
       ? await renderStickerPosterPng(
           stickerBufs,
-          `${subject.subjectLabel} · ${scriptTitle}`,
+          `${displaySubjectLabel} · ${scriptTitle}`,
           `${STYLE_TITLE_MAP[styleId]} · 共 ${items.length} 枚 3D 精准微表情贴纸`,
           posterTheme
         )
@@ -2460,9 +3043,17 @@ export async function runGnmStickerPack(
 
   const record: GnmStickerPackRecord = {
     id: packId,
-    subjectLabel: subject.subjectLabel,
+    subjectLabel: displaySubjectLabel,
     personaId: subject.personaId,
     sourceImageUrl: subject.sourceImageUrl,
+    ...(isDuo && partner
+      ? {
+          isDuo: true,
+          partnerLabel: partner.label,
+          partnerPersonaId: partner.personaId,
+          partnerSourceImageUrl: partner.sourceImageUrl,
+        }
+      : {}),
     scriptId: effectiveScriptId,
     scriptTitle,
     styleId,
@@ -2705,6 +3296,7 @@ export async function regenerateGnmStickerItem(
     eyePitchDeg?: number;
     cameraAngle?: StickerCameraAngleId;
     gestureProp?: string;
+    duoInteraction?: string;
     styleConfig?: Partial<StickerStyleConfig>;
   },
   deps: GnmLabDeps = {}
@@ -2827,8 +3419,18 @@ export async function regenerateGnmStickerItem(
     angleMode
   );
 
+  const partnerRefUrl = await resolveExistingPackPartnerRef(initialPack, labDir, loadBuf);
+  const isDuoPack = Boolean(initialPack.isDuo && partnerRefUrl);
+  const duoNote = isDuoPack
+    ? buildDuoInteractionNote(
+        params.duoInteraction ?? existingItem.duoInteraction ?? fallbackSlot?.duoInteraction,
+        caption,
+        gestureProp
+      )
+    : '';
+
   const prompt = renderGnmLabPromptFromDisk({
-    templateName: resolveStickerTemplateName(initialPack.styleId),
+    templateName: resolveStickerTemplateName(initialPack.styleId, isDuoPack),
     slots: {
       YAW_DEG: String(yawDeg),
       PITCH_DEG: String(pitchDeg),
@@ -2836,15 +3438,21 @@ export async function regenerateGnmStickerItem(
       EXPRESSION_DESC: exprDesc,
       CAMERA_ANGLE_NOTE: cameraNote,
       GESTURE_PROP_NOTE: gestureNote,
+      ...(isDuoPack ? { DUO_INTERACTION_NOTE: duoNote } : {}),
       CAPTION_TEXT: caption,
     },
     overlayDir,
   });
 
+  const referenceUrls =
+    isDuoPack && partnerRefUrl
+      ? [sourceRefUrl, partnerRefUrl, bufToDataUri(clayBuf)]
+      : [sourceRefUrl, bufToDataUri(clayBuf), bufToDataUri(depthBuf)];
+
   const genRes = await genImage({
     prompt,
     aspectRatio: '1:1',
-    referenceUrls: [sourceRefUrl, bufToDataUri(clayBuf), bufToDataUri(depthBuf)],
+    referenceUrls,
     requireAllReferences: true,
     inputFidelity: 'high',
     preferInputFidelitySupport: true,
@@ -2901,6 +3509,9 @@ export async function regenerateGnmStickerItem(
   target.cameraAngle = effectiveAngle;
   target.cameraAngleLabel = getCameraAngleSpec(effectiveAngle).label;
   target.gestureProp = angleMode === 'classic-headshot' ? undefined : gestureProp;
+  if (isDuoPack && duoNote) {
+    target.duoInteraction = duoNote;
+  }
   target.exprDesc = exprDesc;
   target.styleConfig = mergedStyle;
   target.updatedAt = new Date().toISOString();
@@ -2951,7 +3562,9 @@ export async function appendGnmStickerItems(
 
   const angleMode = normalizeStickerAngleMode(initialPack.angleMode);
   const baseStyleConfig = normalizeStickerStyleConfig(initialPack.defaultStyleConfig);
-  const templateName = resolveStickerTemplateName(initialPack.styleId);
+  const partnerRefUrl = await resolveExistingPackPartnerRef(initialPack, labDir, loadBuf);
+  const isDuoPack = Boolean(initialPack.isDuo && partnerRefUrl);
+  const templateName = resolveStickerTemplateName(initialPack.styleId, isDuoPack);
   const rev = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 4)}`;
 
   const resolvedSlots = params.slots.map((raw, idx) =>
@@ -3026,6 +3639,9 @@ export async function appendGnmStickerItems(
           { cameraAngle: m.effectiveCameraAngle, gestureProp: m.slot.gestureProp },
           angleMode
         );
+        const duoNote = isDuoPack
+          ? buildDuoInteractionNote(m.slot.duoInteraction, m.slot.caption, m.slot.gestureProp)
+          : '';
         const prompt = renderGnmLabPromptFromDisk({
           templateName,
           slots: {
@@ -3035,14 +3651,19 @@ export async function appendGnmStickerItems(
             EXPRESSION_DESC: m.slot.exprDesc,
             CAMERA_ANGLE_NOTE: cameraNote,
             GESTURE_PROP_NOTE: gestureNote,
+            ...(isDuoPack ? { DUO_INTERACTION_NOTE: duoNote } : {}),
             CAPTION_TEXT: m.slot.caption,
           },
           overlayDir,
         });
+        const referenceUrls =
+          isDuoPack && partnerRefUrl
+            ? [sourceRefUrl, partnerRefUrl, m.clayDataUri]
+            : [sourceRefUrl, m.clayDataUri, m.depthDataUri];
         const genRes = await genImage({
           prompt,
           aspectRatio: '1:1',
-          referenceUrls: [sourceRefUrl, m.clayDataUri, m.depthDataUri],
+          referenceUrls,
           requireAllReferences: true,
           inputFidelity: 'high',
           preferInputFidelitySupport: true,
@@ -3079,6 +3700,7 @@ export async function appendGnmStickerItems(
           cameraAngle: m.effectiveCameraAngle,
           cameraAngleLabel: angleSpec.label,
           gestureProp: angleMode === 'classic-headshot' ? undefined : m.slot.gestureProp,
+          ...(isDuoPack && duoNote ? { duoInteraction: duoNote } : {}),
           exprDesc: m.slot.exprDesc,
           styleConfig: m.itemStyleConfig,
           updatedAt: new Date().toISOString(),
@@ -3461,6 +4083,286 @@ export async function generateGnmStickerPackGif(
   saveProductsState(labDir, state);
 
   return { pack, packGifUrl };
+}
+
+/** 0 GPU 批量为整套表情包逐枚合成 240x240 动图 GIF（支持指定统一动效或 auto 按情绪智能匹配） */
+export async function batchGenerateGnmStickerGifs(
+  params: {
+    packId: string;
+    motion?: StickerGifMotion | 'auto';
+    overwriteExisting?: boolean;
+  },
+  deps: GnmLabDeps = {}
+): Promise<{ pack: GnmStickerPackRecord; generatedCount: number; timingSec: number }> {
+  const t0 = Date.now();
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const loadBuf = deps.loadImageBufferFn ?? loadImageUrlAsBuffer;
+  const state = loadProductsState(labDir);
+  const pack = state.stickerPacks.find((p) => p.id === params.packId);
+  if (!pack) {
+    throw new Error(`未找到表情包套装 (${params.packId})`);
+  }
+
+  const overwriteExisting = params.overwriteExisting ?? true;
+  const isAuto = !params.motion || params.motion === 'auto';
+  const fixedMotion = isAuto ? null : normalizeStickerGifMotion(params.motion);
+  const rev = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 4)}`;
+  const now = new Date().toISOString();
+
+  let generatedCount = 0;
+  for (let i = 0; i < pack.items.length; i += 2) {
+    const batch = pack.items.slice(i, i + 2);
+    await Promise.all(
+      batch.map(async (item, offset) => {
+        if (!overwriteExisting && item.gifUrl) {
+          return;
+        }
+        const stickerBuf = await resolveAnyMediaToBuffer(labDir, item.stickerUrl, loadBuf);
+        if (!stickerBuf || stickerBuf.length === 0) {
+          return;
+        }
+        const targetMotion =
+          fixedMotion || suggestGifMotionForMood(item.expressionPreset, item.caption);
+        const gifBuf = await renderAnimatedStickerGif(stickerBuf, targetMotion, 240);
+        const idx = i + offset + 1;
+        const gifUrl = saveLabFile(
+          labDir,
+          'stickers',
+          `${pack.id}-${idx}-${targetMotion}-${rev}.gif`,
+          gifBuf
+        );
+        item.gifUrl = gifUrl;
+        item.gifMotion = targetMotion;
+        item.updatedAt = now;
+        generatedCount += 1;
+      })
+    );
+  }
+
+  saveProductsState(labDir, state);
+  return {
+    pack,
+    generatedCount,
+    timingSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
+  };
+}
+
+/** 0 GPU 多表情鬼畜合体 GIF（自选 2..6 枚贴纸按节奏连环切换） */
+export async function generateGnmStickerComboGif(
+  params: {
+    packId: string;
+    itemIds: string[];
+    rhythm?: StickerComboGifRhythm;
+  },
+  deps: GnmLabDeps = {}
+): Promise<{
+  pack: GnmStickerPackRecord;
+  comboGifUrl: string;
+  rhythm: StickerComboGifRhythm;
+  itemIds: string[];
+  sizeBytes: number;
+  timingSec: number;
+}> {
+  const t0 = Date.now();
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const loadBuf = deps.loadImageBufferFn ?? loadImageUrlAsBuffer;
+  const state = loadProductsState(labDir);
+  const pack = state.stickerPacks.find((p) => p.id === params.packId);
+  if (!pack) {
+    throw new Error(`未找到表情包套装 (${params.packId})`);
+  }
+
+  const rawIds = Array.isArray(params.itemIds) ? params.itemIds : [];
+  const seen = new Set<string>();
+  const resolvedItems: GnmStickerItem[] = [];
+  for (const id of rawIds) {
+    const cleanId = typeof id === 'string' ? id.trim() : '';
+    if (!cleanId || seen.has(cleanId)) continue;
+    const hit = pack.items.find((it) => it.id === cleanId);
+    if (hit) {
+      seen.add(cleanId);
+      resolvedItems.push(hit);
+    }
+  }
+
+  if (resolvedItems.length < 2 || resolvedItems.length > 6) {
+    throw new Error('多表情鬼畜合体 GIF 需选择 2~6 枚贴纸');
+  }
+
+  const bufs: Buffer[] = [];
+  const resolvedItemIds: string[] = [];
+  for (const item of resolvedItems) {
+    const buf = await resolveAnyMediaToBuffer(labDir, item.stickerUrl, loadBuf);
+    if (buf && buf.length > 0) {
+      bufs.push(buf);
+      resolvedItemIds.push(item.id);
+    }
+  }
+
+  if (bufs.length < 2) {
+    throw new Error('所选贴纸图片读取不足 2 枚，无法合成多表情合体 GIF');
+  }
+
+  const rhythm = normalizeStickerComboGifRhythm(params.rhythm);
+  const gifBuf = await renderComboExpressionGif(bufs, rhythm, 240);
+  const rev = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 4)}`;
+  const comboGifUrl = saveLabFile(
+    labDir,
+    'stickers',
+    `${pack.id}-combo-${rhythm}-${rev}.gif`,
+    gifBuf
+  );
+
+  pack.comboGifUrl = comboGifUrl;
+  pack.comboGifRhythm = rhythm;
+  pack.comboGifItemIds = resolvedItemIds;
+  saveProductsState(labDir, state);
+
+  return {
+    pack,
+    comboGifUrl,
+    rhythm,
+    itemIds: resolvedItemIds,
+    sizeBytes: gifBuf.length,
+    timingSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
+  };
+}
+
+/** 0 GPU 一键全套换梗（按方言/主题批量重写全部贴纸配文并重绘透明贴纸与海报） */
+export async function rewriteGnmStickerPackCaptions(
+  params: {
+    packId: string;
+    themeId: StickerCaptionRewriteThemeId;
+    customTone?: string;
+  },
+  deps: GnmLabDeps & { llmCallFn?: (prompt: string) => Promise<string> } = {}
+): Promise<{
+  pack: GnmStickerPackRecord;
+  themeLabel: string;
+  source: 'llm' | 'fallback';
+  timingSec: number;
+}> {
+  const t0 = Date.now();
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const overlayDir = deps.overlayDir || OVERLAYS_DIR;
+  const loadBuf = deps.loadImageBufferFn ?? loadImageUrlAsBuffer;
+  const settings: ProviderSettings = (deps.getSettingsFn ?? getEffectiveSettings)();
+
+  const state = loadProductsState(labDir);
+  const pack = state.stickerPacks.find((p) => p.id === params.packId);
+  if (!pack) {
+    throw new Error(`未找到表情包套装 (${params.packId})`);
+  }
+
+  const rewriteRes = await rewritePackStickerCaptions(
+    {
+      themeId: params.themeId,
+      customTone: params.customTone,
+      items: pack.items.map((it) => ({
+        id: it.id,
+        caption: it.caption,
+        moodLabel: it.moodLabel,
+        expressionPreset: it.expressionPreset,
+      })),
+      personaId: pack.personaId,
+      settings,
+      overlayDir,
+    },
+    deps
+  );
+
+  const byId = new Map(rewriteRes.items.map((entry) => [entry.id, entry.caption]));
+  const rev = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 4)}`;
+  const now = new Date().toISOString();
+
+  await Promise.all(
+    pack.items.map(async (it, i) => {
+      const nextCaption = byId.get(it.id);
+      if (nextCaption) {
+        it.caption = nextCaption.slice(0, 14);
+      }
+      const styleCfg = normalizeStickerStyleConfig(it.styleConfig || pack.defaultStyleConfig);
+      const rawBuf = await resolveAnyMediaToBuffer(labDir, it.rawImageUrl, loadBuf);
+      if (rawBuf && rawBuf.length > 0) {
+        const stickerPng = await renderStickerCardPng(rawBuf, it.caption, styleCfg);
+        if (stickerPng.length > 0) {
+          it.stickerUrl = saveLabFile(
+            labDir,
+            'stickers',
+            `${pack.id}-${i + 1}-sticker-${rev}.png`,
+            stickerPng
+          );
+          it.gifUrl = undefined;
+        }
+      }
+      it.updatedAt = now;
+    })
+  );
+
+  pack.packGifUrl = undefined;
+  pack.comboGifUrl = undefined;
+  pack.posterUrl = await rebuildStickerPackPoster(labDir, pack, loadBuf, rev);
+  saveProductsState(labDir, state);
+
+  return {
+    pack,
+    themeLabel: rewriteRes.themeLabel,
+    source: rewriteRes.source,
+    timingSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
+  };
+}
+
+/** 0 GPU 拖拽/调整套包内贴纸顺序并刷新海报 */
+export async function reorderGnmStickerItems(
+  params: {
+    packId: string;
+    itemIds: string[];
+  },
+  deps: GnmLabDeps = {}
+): Promise<{ pack: GnmStickerPackRecord }> {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const loadBuf = deps.loadImageBufferFn ?? loadImageUrlAsBuffer;
+  const state = loadProductsState(labDir);
+  const pack = state.stickerPacks.find((p) => p.id === params.packId);
+  if (!pack) {
+    throw new Error(`未找到表情包套装 (${params.packId})`);
+  }
+  if (!Array.isArray(params.itemIds) || params.itemIds.length === 0) {
+    throw new Error('缺少新的贴纸排序列表 (itemIds)');
+  }
+
+  const byId = new Map(pack.items.map((it) => [it.id, it]));
+  const ordered: GnmStickerItem[] = [];
+  const placed = new Set<string>();
+
+  for (const rawId of params.itemIds) {
+    const cleanId = typeof rawId === 'string' ? rawId.trim() : '';
+    if (!cleanId || placed.has(cleanId)) continue;
+    const hit = byId.get(cleanId);
+    if (hit) {
+      ordered.push(hit);
+      placed.add(cleanId);
+    }
+  }
+
+  if (ordered.length === 0) {
+    throw new Error('itemIds 中未匹配到该套包内的有效贴纸');
+  }
+
+  // Safely append any omitted items in original relative order so no sticker is ever lost
+  for (const it of pack.items) {
+    if (!placed.has(it.id)) {
+      ordered.push(it);
+    }
+  }
+
+  pack.items = ordered;
+  pack.packGifUrl = undefined;
+  const rev = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 4)}`;
+  pack.posterUrl = await rebuildStickerPackPoster(labDir, pack, loadBuf, rev);
+  saveProductsState(labDir, state);
+
+  return { pack };
 }
 
 /** 切换单枚贴纸收藏状态 */

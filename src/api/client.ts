@@ -20,6 +20,8 @@ import type {
   GnmWorkerHealth,
   StickerAngleMode,
   StickerCameraAngleId,
+  StickerCaptionRewriteThemeId,
+  StickerComboGifRhythm,
   StickerCustomSlotDraft,
   StickerDecalId,
   StickerGifMotion,
@@ -1700,6 +1702,9 @@ export const api = {
     personaId?: string;
     selfieDataUrl?: string;
     subjectName?: string;
+    partnerPersonaId?: string;
+    partnerImageDataUrl?: string;
+    partnerLabel?: string;
     scriptId: GnmStickerScriptId;
     styleId: GnmStickerStyleId;
     count?: 4 | 8 | 12 | number;
@@ -1719,6 +1724,9 @@ export const api = {
     personaId?: string;
     selfieDataUrl?: string;
     subjectName?: string;
+    partnerPersonaId?: string;
+    partnerImageDataUrl?: string;
+    partnerLabel?: string;
     scriptId: GnmStickerScriptId;
     styleId: GnmStickerStyleId;
     count?: 4 | 8 | 12 | number;
@@ -1766,6 +1774,58 @@ export const api = {
       {
         method: 'POST',
         body: JSON.stringify(payload || {}),
+      }
+    ),
+
+  batchGenerateGnmStickerGifs: (
+    packId: string,
+    body?: { motion?: StickerGifMotion | 'auto'; overwriteExisting?: boolean }
+  ) =>
+    requestJson<{
+      pack: GnmStickerPackRecord;
+      generatedCount: number;
+      timingSec: number;
+    }>(`/api/labs/gnm/products/stickers/${encodeURIComponent(packId)}/batch-gif`, {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    }),
+
+  generateGnmStickerComboGif: (
+    packId: string,
+    body: { itemIds: string[]; rhythm?: StickerComboGifRhythm }
+  ) =>
+    requestJson<{
+      pack: GnmStickerPackRecord;
+      comboGifUrl: string;
+      rhythm: StickerComboGifRhythm;
+      itemIds: string[];
+      sizeBytes: number;
+      timingSec: number;
+    }>(`/api/labs/gnm/products/stickers/${encodeURIComponent(packId)}/combo-gif`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  rewriteGnmStickerPackCaptions: (
+    packId: string,
+    body: { themeId: StickerCaptionRewriteThemeId; customTone?: string }
+  ) =>
+    requestJson<{
+      pack: GnmStickerPackRecord;
+      themeLabel: string;
+      source: 'llm' | 'fallback';
+      timingSec: number;
+    }>(`/api/labs/gnm/products/stickers/${encodeURIComponent(packId)}/rewrite-captions`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  reorderGnmStickerItems: (packId: string, itemIds: string[]) =>
+    requestJson<{ pack: GnmStickerPackRecord }>(
+      `/api/labs/gnm/products/stickers/${encodeURIComponent(packId)}/reorder`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ itemIds }),
       }
     ),
 

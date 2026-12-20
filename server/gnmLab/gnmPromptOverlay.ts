@@ -13,8 +13,18 @@ export type GnmLabTemplateName =
   | 'gnm-sticker-chibi-3d'
   | 'gnm-sticker-crayon-doodle'
   | 'gnm-sticker-retro-pixel'
+  | 'gnm-sticker-plush-felt'
+  | 'gnm-sticker-ink-meme'
+  | 'gnm-sticker-duo-realistic'
+  | 'gnm-sticker-duo-film-anime'
+  | 'gnm-sticker-duo-chibi-3d'
+  | 'gnm-sticker-duo-crayon-doodle'
+  | 'gnm-sticker-duo-retro-pixel'
+  | 'gnm-sticker-duo-plush-felt'
+  | 'gnm-sticker-duo-ink-meme'
   | 'gnm-sticker-script-planner'
   | 'gnm-sticker-caption-remix'
+  | 'gnm-sticker-pack-caption-rewrite'
   | 'gnm-mirror-3view';
 
 function extractMarkedTemplate(markdown: string, name: string): string {

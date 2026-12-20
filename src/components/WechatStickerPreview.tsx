@@ -128,8 +128,12 @@ export const WechatStickerPreview: React.FC<WechatStickerPreviewProps> = ({
   const [darkMode, setDarkMode] = useState(false);
 
   const hasAnyGif = useMemo(
-    () => pack.items.some((item) => Boolean(item.gifUrl)),
-    [pack.items]
+    () => Boolean(pack.comboGifUrl) || pack.items.some((item) => Boolean(item.gifUrl)),
+    [pack.comboGifUrl, pack.items]
+  );
+  const comboGifSrc = useMemo(
+    () => (pack.comboGifUrl ? withStickerCacheBust(pack.comboGifUrl, cacheVersion) : ''),
+    [pack.comboGifUrl, cacheVersion]
   );
   const [sendMode, setSendMode] = useState<'gif' | 'static'>(() =>
     hasAnyGif ? 'gif' : 'static'
@@ -223,6 +227,49 @@ export const WechatStickerPreview: React.FC<WechatStickerPreviewProps> = ({
       roomSnapshot.replyTemplates[idx % roomSnapshot.replyTemplates.length] ||
       roomSnapshot.replyTemplates[0]!;
     const replyText = template(item.caption || item.moodLabel || '这张图');
+
+    const timerId = window.setTimeout(() => {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `reply-${Date.now()}-${idx}`,
+          sender: 'friend',
+          friend,
+          text: replyText,
+        },
+      ]);
+      replyTimersRef.current = replyTimersRef.current.filter((id) => id !== timerId);
+    }, 650);
+
+    replyTimersRef.current.push(timerId);
+  };
+
+  const handleSendComboGif = () => {
+    if (!comboGifSrc) return;
+    const msgId = `me-combo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const sentMessage: ChatMessage = {
+      id: msgId,
+      sender: 'me',
+      sticker: {
+        itemId: 'combo-gif',
+        caption: '变脸鬼畜合体',
+        previewUrl: comboGifSrc,
+        staticPngUrl: comboGifSrc,
+        isGif: true,
+      },
+    };
+    setMessages((prev) => [...prev, sentMessage]);
+
+    const roomSnapshot = currentRoom;
+    const idx = replyCounterRef.current++;
+    const friend =
+      roomSnapshot.friends[idx % roomSnapshot.friends.length] || roomSnapshot.friends[0]!;
+    const comboReplies = [
+      '哈哈哈哈这个变脸鬼畜动图太魔性了！已偷图😂',
+      '救命！！怎么还会连环变脸的，求发原图！！',
+      '笑死我了，这张变脸动图直接把群聊氛围拉满🔥',
+    ];
+    const replyText = comboReplies[idx % comboReplies.length]!;
 
     const timerId = window.setTimeout(() => {
       setMessages((prev) => [
@@ -416,6 +463,21 @@ export const WechatStickerPreview: React.FC<WechatStickerPreviewProps> = ({
           </div>
 
           <div className="gnm-wechat-tray-grid">
+            {comboGifSrc && (
+              <button
+                type="button"
+                className="gnm-wechat-tray-item combo"
+                onClick={handleSendComboGif}
+                data-testid="wechat-tray-combo-gif"
+                title="点击发送「鬼畜变脸合体动图」到群聊"
+              >
+                <div className="gnm-wechat-tray-thumb">
+                  <img src={comboGifSrc} alt="变脸鬼畜合体动图" />
+                  <span className="gnm-wechat-tray-combo-badge">🎬 变脸动图</span>
+                </div>
+                <span className="gnm-wechat-tray-caption">变脸合体</span>
+              </button>
+            )}
             {pack.items.map((item) => {
               const version = item.updatedAt || cacheVersion;
               const useGifThumb = sendMode === 'gif' && Boolean(item.gifUrl);

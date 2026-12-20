@@ -20,8 +20,10 @@ import {
 } from '../gnmLab/gnmLabService.js';
 import {
   appendGnmStickerItems,
+  batchGenerateGnmStickerGifs,
   deleteGnmStickerItem,
   deleteGnmStickerPack,
+  generateGnmStickerComboGif,
   generateGnmStickerItemGif,
   generateGnmStickerPackGif,
   getGnmProductsOverview,
@@ -31,8 +33,11 @@ import {
   planCustomStickerScript,
   regenerateGnmStickerItem,
   renderAnimatedStickerGif,
+  renderComboExpressionGif,
   renderStickerCardPng,
   renderStickerPosterPng,
+  reorderGnmStickerItems,
+  rewriteGnmStickerPackCaptions,
   runGnmMirrorSession,
   runGnmPoseStealShoot,
   runGnmStickerPack,
@@ -40,15 +45,19 @@ import {
   saveStickerPackToPhotoShoot,
   startGnmStickerPackJob,
   stealMemeToSticker,
+  STICKER_CAPTION_REWRITE_THEMES,
   STICKER_GIF_MOTIONS,
   STICKER_SCRIPTS,
+  STICKER_STYLES,
   suggestDecalForMood,
+  suggestGifMotionForMood,
   suggestStickerCaptions,
   toggleGnmStickerItemFavorite,
   updateGnmStickerItem,
   updateGnmStickerPoster,
   type BuiltinGnmStickerScriptId,
   type StickerCaptionStyle,
+  type StickerComboGifRhythm,
   type StickerCutoutShape,
   type StickerDecalId,
   type StickerGifMotion,
@@ -702,14 +711,25 @@ test('GNM 实验产品 A / B / C 门禁 5：爆款偷神态 + 表情包贴纸海
       true
     );
 
-    // 概览查询正常（7 款内置剧本 + 6 款 GIF 动效）
+    // 概览查询正常（10 款内置剧本：7 单人 + 3 双人 + 7 画风 + 10 款 GIF 动效）
     const prodOv = getGnmProductsOverview(deps);
     assert.equal(prodOv.poseSteals.length, 1);
     assert.equal(prodOv.stickerPacks.length, 1);
     assert.equal(prodOv.mirrorSessions.length, 1);
-    assert.equal(prodOv.catalogs.stickerScripts.length, 7);
+    assert.equal(prodOv.catalogs.stickerScripts.length, 10);
     const scriptIds = new Set(prodOv.catalogs.stickerScripts.map((s) => s.id));
-    for (const id of ['office', 'romance', 'blogger', 'festival', 'gossip', 'unhinged', 'livestream']) {
+    for (const id of [
+      'office',
+      'romance',
+      'blogger',
+      'festival',
+      'gossip',
+      'unhinged',
+      'livestream',
+      'duo-couple',
+      'duo-bestie',
+      'duo-office',
+    ]) {
       assert.equal(scriptIds.has(id as never), true, `内置剧本目录应包含 ${id}`);
     }
   } finally {
@@ -1173,8 +1193,19 @@ test('GNM 表情包工厂 Iter2 门禁：AI剧本策划师 + 2款新画风Overla
     decal: 'sparkle',
   });
 
-  assert.equal(STICKER_GIF_MOTIONS.length, 6);
-  const allMotions: StickerGifMotion[] = ['bounce', 'wiggle', 'shake', 'pulse', 'pop-in', 'party'];
+  assert.equal(STICKER_GIF_MOTIONS.length, 10);
+  const allMotions: StickerGifMotion[] = [
+    'bounce',
+    'wiggle',
+    'shake',
+    'pulse',
+    'pop-in',
+    'party',
+    'zoom-drama',
+    'headbang',
+    'float-spin',
+    'glitch-vibe',
+  ];
   for (const motion of allMotions) {
     const gifBuf = await renderAnimatedStickerGif(dieCutSticker, motion, 240);
     const meta = await sharp(gifBuf, { animated: true }).metadata();
@@ -1556,16 +1587,29 @@ test('GNM 表情包工厂 Iter4 门禁：8大戏精视角 + 32款表情图鉴 + 
   assert.equal(usedExprs.size, 21, '32 款表情图鉴应完整覆盖 GNM 全部 21 种真实 3D 表情枚举');
   assert.equal(usedAngles.size, 8, '32 款表情图鉴应完整覆盖 8 大戏精视角');
 
-  // 2. 校验 7 大内置剧本均已扩展至 12 枚，且前 4 枚即包含 4 种不同戏精视角
+  // 2. 校验 7 大单人内置剧本（各 12 枚）+ 3 大双人内置剧本（各 8 枚），且前 4 枚均包含 4 种不同戏精视角
   const builtinIds = Object.keys(STICKER_SCRIPTS) as BuiltinGnmStickerScriptId[];
-  assert.equal(builtinIds.length, 7);
-  for (const scriptId of builtinIds) {
+  assert.equal(builtinIds.length, 10);
+  const soloIds = builtinIds.filter((id) => !STICKER_SCRIPTS[id].isDuo);
+  const duoIds = builtinIds.filter((id) => Boolean(STICKER_SCRIPTS[id].isDuo));
+  assert.equal(soloIds.length, 7);
+  assert.equal(duoIds.length, 3);
+  for (const scriptId of soloIds) {
     const script = STICKER_SCRIPTS[scriptId];
-    assert.equal(script.slots.length, 12, `内置剧本 ${scriptId} 必须包含 12 枚槽位`);
+    assert.equal(script.slots.length, 12, `单人内置剧本 ${scriptId} 必须包含 12 枚槽位`);
     const first4Angles = new Set(script.slots.slice(0, 4).map((s) => s.cameraAngle));
     assert.equal(first4Angles.size, 4, `内置剧本 ${scriptId} 前 4 枚必须展示 4 种不同镜头视角`);
     const allAngles = new Set(script.slots.map((s) => s.cameraAngle));
     assert.ok(allAngles.size >= 6, `内置剧本 ${scriptId} 12 枚应涵盖至少 6 种视角`);
+  }
+  for (const scriptId of duoIds) {
+    const script = STICKER_SCRIPTS[scriptId];
+    assert.equal(script.slots.length, 8, `双人内置剧本 ${scriptId} 必须包含 8 枚槽位`);
+    const first4Angles = new Set(script.slots.slice(0, 4).map((s) => s.cameraAngle));
+    assert.equal(first4Angles.size, 4, `双人剧本 ${scriptId} 前 4 枚必须展示 4 种不同镜头视角`);
+    for (const slot of script.slots) {
+      assert.ok(slot.duoInteraction && slot.duoInteraction.length > 12, `双人剧本 ${scriptId} 槽位必须带 duoInteraction`);
+    }
   }
 
   // 3. 校验 12 枚与 16 枚炫耀海报（含小红书 3:4 竖版封面）稳定高清渲染
@@ -2111,6 +2155,388 @@ test('GNM 表情包工厂 Iter5 门禁：爆款图偷神态转贴纸（新建&�
           deps
         ),
       /当前套包已满 16 枚/
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('GNM 表情包工厂 Iter6 门禁：2款新画风 + 双人CP合体 + 6新矢量贴纸&2新花字 + 批量/鬼畜合体GIF + 全套换梗与排序', async () => {
+  // 1. 校验 2 款新单人画风 & 全部 7 款双人 Duo 模板从磁盘动态渲染（Skill-First 零硬编码）
+  assert.equal(STICKER_STYLES.length, 7);
+  assert.ok(STICKER_STYLES.some((s) => s.id === 'plush-felt' && s.title === '毛毡公仔'));
+  assert.ok(STICKER_STYLES.some((s) => s.id === 'ink-meme' && s.title === '沙雕简笔'));
+
+  const feltPrompt = renderGnmLabPromptFromDisk({
+    templateName: 'gnm-sticker-plush-felt',
+    slots: {
+      YAW_DEG: '-12',
+      PITCH_DEG: '4',
+      ROLL_DEG: '6',
+      EXPRESSION_DESC: 'cozy happy plush smile',
+      CAMERA_ANGLE_NOTE: 'Medium close-up',
+      GESTURE_PROP_NOTE: 'holding a tiny felt heart',
+      CAPTION_TEXT: '毛毡贴贴',
+    },
+  });
+  assert.match(feltPrompt, /wool-felt|needle-felted/i);
+  assert.match(feltPrompt, /#FFFFFF/);
+  assert.equal(feltPrompt.includes('{{'), false);
+
+  const inkPrompt = renderGnmLabPromptFromDisk({
+    templateName: 'gnm-sticker-ink-meme',
+    slots: {
+      YAW_DEG: '16',
+      PITCH_DEG: '-4',
+      ROLL_DEG: '-6',
+      EXPRESSION_DESC: 'hilarious deadpan ink glare',
+      CAMERA_ANGLE_NOTE: 'Wide 0.5x close-up',
+      GESTURE_PROP_NOTE: 'pointing dramatically',
+      CAPTION_TEXT: '离大谱',
+    },
+  });
+  assert.match(inkPrompt, /black-ink|caricature/i);
+  assert.match(inkPrompt, /#FFFFFF/);
+  assert.equal(inkPrompt.includes('{{'), false);
+
+  const duoTemplates = [
+    'gnm-sticker-duo-realistic',
+    'gnm-sticker-duo-film-anime',
+    'gnm-sticker-duo-chibi-3d',
+    'gnm-sticker-duo-crayon-doodle',
+    'gnm-sticker-duo-retro-pixel',
+    'gnm-sticker-duo-plush-felt',
+    'gnm-sticker-duo-ink-meme',
+  ] as const;
+
+  for (const tpl of duoTemplates) {
+    const rendered = renderGnmLabPromptFromDisk({
+      templateName: tpl,
+      slots: {
+        YAW_DEG: '18',
+        PITCH_DEG: '4',
+        ROLL_DEG: '6',
+        EXPRESSION_DESC: 'sweet affectionate duo smile',
+        CAMERA_ANGLE_NOTE: 'Close-up duo framing',
+        GESTURE_PROP_NOTE: 'forming a shared heart together',
+        DUO_INTERACTION_NOTE: 'Person A leans happily onto Person B shoulder',
+        CAPTION_TEXT: '贴贴求抱',
+      },
+    });
+    assert.match(rendered, /<Picture 1>/, `${tpl} 必须包含 <Picture 1>`);
+    assert.match(rendered, /<Picture 2>/, `${tpl} 必须包含 <Picture 2>`);
+    assert.match(rendered, /<Picture 3>/, `${tpl} 必须包含 <Picture 3>`);
+    assert.match(rendered, /#FFFFFF/, `${tpl} 必须锁定纯白棚拍底`);
+    assert.match(rendered, /Person A leans happily onto Person B shoulder/);
+    assert.equal(rendered.includes('{{'), false, `${tpl} 不应残留未替换占位符`);
+  }
+
+  // 2. 校验 6 款新纯矢量贴纸 + 2 款新花字（wechat-classic / neon-glow）稳定输出 512x512 RGBA PNG
+  const syntheticPortraitSvg = Buffer.from(
+    `<svg width="256" height="256" xmlns="http://www.w3.org/2000/svg">
+      <rect width="256" height="256" fill="#FFFFFF"/>
+      <ellipse cx="128" cy="112" rx="54" ry="64" fill="#F2C6A0"/>
+      <ellipse cx="128" cy="204" rx="70" ry="38" fill="#5A7D9A"/>
+    </svg>`
+  );
+  const portraitBuf = await sharp(syntheticPortraitSvg).png().toBuffer();
+
+  const newDecals: StickerDecalId[] = ['tears', 'lightning', 'crown', 'blush', 'dizzy', 'star-eyes'];
+  for (const decal of newDecals) {
+    const png = await renderStickerCardPng(portraitBuf, '新贴纸测试', {
+      cutoutShape: 'die-cut',
+      captionStyle: 'wechat-classic',
+      decal,
+    });
+    const meta = await sharp(png).metadata();
+    assert.equal(meta.width, 512);
+    assert.equal(meta.height, 512);
+    assert.equal(meta.channels, 4);
+  }
+
+  const newCaptionStyles: StickerCaptionStyle[] = ['wechat-classic', 'neon-glow'];
+  for (const captionStyle of newCaptionStyles) {
+    const png = await renderStickerCardPng(portraitBuf, '微信斗图核武器', {
+      cutoutShape: 'die-cut',
+      captionStyle,
+      decal: 'lightning',
+      textPosition: captionStyle === 'neon-glow' ? 'top' : 'bottom',
+    });
+    const meta = await sharp(png).metadata();
+    assert.equal(meta.width, 512);
+    assert.equal(meta.height, 512);
+    assert.equal(meta.channels, 4);
+  }
+
+  assert.equal(suggestDecalForMood('CORNERS_DOWN', '破防爆哭'), 'tears');
+  assert.equal(suggestDecalForMood('SURPRISE', 'CPU裂开'), 'lightning');
+  assert.equal(suggestDecalForMood('SMILE_WIDE', '姐就是女王'), 'crown');
+  assert.equal(suggestDecalForMood('HAPPY', '害羞脸红'), 'blush');
+  assert.equal(suggestDecalForMood('SUCK', '灵魂出窍晕了'), 'dizzy');
+  assert.equal(suggestDecalForMood('SMILE_WIDE', '真香爱了'), 'star-eyes');
+
+  // 3. 校验智能动效推荐 + 多表情鬼畜合体 GIF（3 种节奏）输出真多帧动图且体积 < 500KB
+  assert.equal(suggestGifMotionForMood('SURPRISE', '真的假的'), 'zoom-drama');
+  assert.equal(suggestGifMotionForMood('PLATYSMA', 'CPU烧干'), 'glitch-vibe');
+  assert.equal(suggestGifMotionForMood('SUCK', '灵魂出窍'), 'float-spin');
+  assert.equal(suggestGifMotionForMood('HAPPY', '收到必须冲'), 'headbang');
+
+  const cardA = await renderStickerCardPng(portraitBuf, '贴贴求抱', {
+    cutoutShape: 'die-cut',
+    captionStyle: 'wechat-classic',
+    decal: 'heart',
+  });
+  const cardB = await renderStickerCardPng(portraitBuf, '互相甩锅', {
+    cutoutShape: 'die-cut',
+    captionStyle: 'neon-glow',
+    decal: 'lightning',
+  });
+  const cardC = await renderStickerCardPng(portraitBuf, '下班快跑', {
+    cutoutShape: 'die-cut',
+    captionStyle: 'meme-pop',
+    decal: 'fire',
+  });
+
+  const rhythms: StickerComboGifRhythm[] = ['rapid-ghost', 'contrast-flip', 'dramatic-combo'];
+  for (const rhythm of rhythms) {
+    const comboBuf = await renderComboExpressionGif([cardA, cardB, cardC], rhythm, 240);
+    const meta = await sharp(comboBuf, { animated: true }).metadata();
+    assert.equal(meta.format, 'gif', `rhythm=${rhythm} 应输出 GIF`);
+    assert.equal(meta.width, 240);
+    assert.equal(meta.pageHeight, 240);
+    assert.ok((meta.pages ?? 0) >= 6, `rhythm=${rhythm} 应包含 >=6 帧，实际=${meta.pages}`);
+    assert.ok(comboBuf.length < 500_000, `rhythm=${rhythm} 体积应 <500KB，实际=${comboBuf.length}`);
+  }
+
+  // 4. 端到端链路：双人 Duo 套装生成 + 重拍/追加继续保持双人3图引用 + 批量GIF + 鬼畜合体GIF + 全套换梗 + 排序
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-gnm-stk-iter6-'));
+  const labDir = path.join(tmpDir, 'gnm-lab');
+  const tunnelFile = path.join(tmpDir, 'current_gnm_tunnel_url.txt');
+  saveGnmWorkerBaseUrl('http://mock-gnm.local:8190', tunnelFile);
+
+  const mockStore = makeMockStore();
+  const capturedGenCalls: Array<{ prompt: string; referenceUrls: string[] }> = [];
+  let genSeq = 0;
+
+  const mockFetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith('/gnm/fit-identity')) {
+      return new Response(
+        JSON.stringify({
+          quality: 'fast',
+          identity: Array.from({ length: 253 }, () => 0.07),
+          expression: Array.from({ length: 383 }, () => 0),
+          rotations: [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]],
+          translation: [0, 0, 0.65],
+          poseDeg: { yaw: 0, pitch: 0, roll: 0 },
+          vertexCount: 17821,
+          overlayPngBase64: TINY_PNG_B64,
+          landmarksPngBase64: TINY_PNG_B64,
+          canonicalClayPngBase64: TINY_PNG_B64,
+          canonicalDepthPngBase64: TINY_PNG_B64,
+          objText: 'v 0 0 0\nf 1 1 1\n',
+          openxr: { top: [], weights68: Array(68).fill(0) },
+          timingSec: 1.0,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.endsWith('/gnm/render-prior')) {
+      return new Response(
+        JSON.stringify({
+          clayPngBase64: TINY_PNG_B64,
+          depthPngBase64: TINY_PNG_B64,
+          normalPngBase64: TINY_PNG_B64,
+          effectiveIdentity: Array.from({ length: 253 }, () => 0.07),
+          openxr: { top: [], weights68: Array(68).fill(0) },
+          timingSec: 0.2,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected mock URL: ${url}`);
+  }) as typeof fetch;
+
+  const deps: GnmLabDeps = {
+    labDir,
+    tunnelFile,
+    fetchFn: mockFetch,
+    loadStoreFn: () => mockStore,
+    mutateStoreFn: (mutator) => mutator(mockStore),
+    getSettingsFn: () => ({} as ProviderSettings),
+    loadImageBufferFn: async () => portraitBuf,
+    generateImageFn: async (params) => {
+      genSeq += 1;
+      capturedGenCalls.push({
+        prompt: params.prompt,
+        referenceUrls: params.referenceUrls || [],
+      });
+      return {
+        imageUrl: `/media/iter6-${genSeq}.png`,
+        modelLabel: 'mock-iter6',
+        aspectRatio: params.aspectRatio,
+      };
+    },
+  };
+
+  try {
+    // 4a. 双人 CP 套装（数字人 p-xt + 搭子数字人 p-sy，毛毡公仔新画风）
+    const duoPack = await runGnmStickerPack(
+      {
+        personaId: 'p-xt',
+        partnerPersonaId: 'p-sy',
+        scriptId: 'duo-couple',
+        styleId: 'plush-felt',
+        count: 4,
+      },
+      deps
+    );
+    assert.equal(duoPack.isDuo, true);
+    assert.equal(duoPack.partnerPersonaId, 'p-sy');
+    assert.equal(duoPack.partnerLabel, '沈砚秋');
+    assert.equal(duoPack.subjectLabel, '小甜甜 × 沈砚秋');
+    assert.equal(duoPack.partnerSourceImageUrl, '/media/p-sy-master.png');
+    assert.equal(duoPack.styleId, 'plush-felt');
+    assert.equal(duoPack.styleTitle, '毛毡公仔');
+    assert.equal(duoPack.items.length, 4);
+    assert.equal(capturedGenCalls.length, 4);
+    assert.equal(capturedGenCalls[0]!.referenceUrls.length, 3, '双人模式必须传 [PersonA, PersonB, ClayA] 三图');
+    assert.equal(capturedGenCalls[0]!.referenceUrls[0], '/media/p-xt-master.png');
+    assert.equal(capturedGenCalls[0]!.referenceUrls[1], '/media/p-sy-master.png');
+    assert.match(capturedGenCalls[0]!.referenceUrls[2]!, /^data:image\//);
+    assert.match(capturedGenCalls[0]!.prompt, /wool-felt|needle-felted/i);
+    assert.match(capturedGenCalls[0]!.prompt, /<Picture 2>/);
+    assert.match(capturedGenCalls[0]!.prompt, /Person A on the left/);
+
+    // 4b. 双人套包内单枚重拍与追加新表情均自动延续双人模板 + 3 图引用
+    const regenDuo = await regenerateGnmStickerItem(
+      {
+        packId: duoPack.id,
+        itemId: duoPack.items[0]!.id,
+        caption: '超甜摸头杀',
+      },
+      deps
+    );
+    assert.equal(regenDuo.item.caption, '超甜摸头杀');
+    const regenCall = capturedGenCalls[capturedGenCalls.length - 1]!;
+    assert.equal(regenCall.referenceUrls.length, 3);
+    assert.equal(regenCall.referenceUrls[1], '/media/p-sy-master.png');
+    assert.match(regenCall.prompt, /<Picture 2>/);
+
+    const appendDuo = await appendGnmStickerItems(
+      {
+        packId: duoPack.id,
+        slots: [{ presetId: 'happy-finger-heart', caption: '双人比心心' }],
+      },
+      deps
+    );
+    assert.equal(appendDuo.pack.items.length, 5);
+    const appendCall = capturedGenCalls[capturedGenCalls.length - 1]!;
+    assert.equal(appendCall.referenceUrls.length, 3);
+    assert.equal(appendCall.referenceUrls[1], '/media/p-sy-master.png');
+    assert.match(appendCall.prompt, /<Picture 2>/);
+
+    // 4c. 0-GPU 批量合成全套动图 GIF（auto 智能匹配 + overwriteExisting: false）
+    const genCountBeforeZeroGpu = genSeq;
+    const batchAuto = await batchGenerateGnmStickerGifs(
+      { packId: duoPack.id, motion: 'auto' },
+      deps
+    );
+    assert.equal(genSeq, genCountBeforeZeroGpu, '批量动图 GIF 必须 0 次生图调用');
+    assert.equal(batchAuto.generatedCount, 5);
+    assert.equal(
+      batchAuto.pack.items.every((it) => Boolean(it.gifUrl && it.gifMotion)),
+      true,
+      '每枚贴纸应全部写入 gifUrl 与 gifMotion'
+    );
+    const firstGifPath = path.join(labDir, batchAuto.pack.items[0]!.gifUrl!.replace('/gnm-lab-media/', ''));
+    assert.equal(fs.existsSync(firstGifPath), true);
+
+    const batchSkip = await batchGenerateGnmStickerGifs(
+      { packId: duoPack.id, motion: 'zoom-drama', overwriteExisting: false },
+      deps
+    );
+    assert.equal(batchSkip.generatedCount, 0, 'overwriteExisting=false 时已有动图应跳过');
+
+    // 4d. 0-GPU 多表情鬼畜合体 GIF（自选 3 枚 + 非法数量拦截）
+    const selectedIds = [
+      batchAuto.pack.items[0]!.id,
+      batchAuto.pack.items[2]!.id,
+      batchAuto.pack.items[4]!.id,
+    ];
+    const comboRes = await generateGnmStickerComboGif(
+      { packId: duoPack.id, itemIds: selectedIds, rhythm: 'contrast-flip' },
+      deps
+    );
+    assert.equal(genSeq, genCountBeforeZeroGpu, '多表情合体 GIF 必须 0 次生图调用');
+    assert.equal(comboRes.rhythm, 'contrast-flip');
+    assert.deepEqual(comboRes.itemIds, selectedIds);
+    assert.ok(comboRes.sizeBytes > 100 && comboRes.sizeBytes < 500_000);
+    assert.equal(comboRes.pack.comboGifUrl, comboRes.comboGifUrl);
+    assert.equal(
+      fs.existsSync(path.join(labDir, comboRes.comboGifUrl.replace('/gnm-lab-media/', ''))),
+      true
+    );
+
+    await assert.rejects(
+      () =>
+        generateGnmStickerComboGif(
+          { packId: duoPack.id, itemIds: [batchAuto.pack.items[0]!.id], rhythm: 'rapid-ghost' },
+          deps
+        ),
+      /需选择 2~6 枚贴纸/
+    );
+
+    // 4e. 0-GPU 一键全套换梗（粤语港风 fallback 模式 + PNG 与海报同步重绘）
+    const oldCaptions = comboRes.pack.items.map((it) => it.caption);
+    const oldStickerUrls = comboRes.pack.items.map((it) => it.stickerUrl);
+    const oldPosterBeforeRewrite = comboRes.pack.posterUrl;
+    const rewritten = await rewriteGnmStickerPackCaptions(
+      { packId: duoPack.id, themeId: 'cantonese' },
+      deps
+    );
+    assert.equal(genSeq, genCountBeforeZeroGpu, '全套换梗必须 0 次生图调用');
+    assert.equal(rewritten.source, 'fallback');
+    assert.equal(rewritten.themeLabel, '粤语港风');
+    assert.equal(rewritten.pack.items.length, 5);
+    assert.notDeepEqual(
+      rewritten.pack.items.map((it) => it.caption),
+      oldCaptions,
+      '换梗后配文应更新为新主题词'
+    );
+    assert.notEqual(rewritten.pack.items[0]!.stickerUrl, oldStickerUrls[0], '贴纸 PNG 应同步重绘');
+    assert.notEqual(rewritten.pack.posterUrl, oldPosterBeforeRewrite, '炫耀海报应同步刷新');
+    assert.equal(
+      fs.existsSync(path.join(labDir, rewritten.pack.items[0]!.stickerUrl.replace('/gnm-lab-media/', ''))),
+      true
+    );
+
+    // 4f. 0-GPU 拖拽排序（仅传前 3 枚 ID，剩余 2 枚应安全追加在末尾不丢失）
+    const origIds = rewritten.pack.items.map((it) => it.id);
+    const reordered = await reorderGnmStickerItems(
+      {
+        packId: duoPack.id,
+        itemIds: [origIds[2]!, origIds[0]!, origIds[4]!],
+      },
+      deps
+    );
+    assert.equal(genSeq, genCountBeforeZeroGpu, '排序刷新海报必须 0 次生图调用');
+    assert.deepEqual(
+      reordered.pack.items.map((it) => it.id),
+      [origIds[2], origIds[0], origIds[4], origIds[1], origIds[3]],
+      '未列入的贴纸应按原相对顺序安全保留在末尾'
+    );
+
+    // 4g. 概览暴露完整 Iter6 目录（isDuo、7 画风、10 动效、6 换梗主题）
+    const ov = getGnmProductsOverview(deps);
+    assert.equal(ov.catalogs.stickerStyles.length, 7);
+    assert.equal(ov.catalogs.stickerGifMotions.length, 10);
+    assert.equal(ov.catalogs.stickerCaptionRewriteThemes.length, 6);
+    assert.equal(STICKER_CAPTION_REWRITE_THEMES.length, 6);
+    assert.equal(
+      ov.catalogs.stickerScripts.filter((s) => s.isDuo).length,
+      3,
+      '概览目录应标记 3 款双人剧本 isDuo=true'
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

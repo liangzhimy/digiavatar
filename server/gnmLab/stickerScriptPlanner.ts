@@ -58,6 +58,12 @@ const ALLOWED_DECALS: readonly StickerDecalId[] = [
   'question',
   'music',
   'clover',
+  'tears',
+  'lightning',
+  'crown',
+  'blush',
+  'dizzy',
+  'star-eyes',
 ];
 
 const ALLOWED_DECAL_SET = new Set<string>(ALLOWED_DECALS);
@@ -75,6 +81,7 @@ export interface StickerCustomSlotDraft {
   eyePitchDeg?: number;
   cameraAngle?: StickerCameraAngleId;
   gestureProp?: string;
+  duoInteraction?: string;
   expressionIntensity?: number;
   decal?: StickerDecalId;
 }
@@ -195,6 +202,8 @@ export function sanitizeStickerSlotDraft(
 
   const gestureRaw = typeof raw.gestureProp === 'string' ? raw.gestureProp.trim() : '';
   const gestureProp = (gestureRaw || base.gestureProp || '').slice(0, 120);
+  const duoRaw = typeof raw.duoInteraction === 'string' ? raw.duoInteraction.trim() : '';
+  const duoInteraction = (duoRaw || base.duoInteraction || '').slice(0, 160);
   const cameraAngle = normalizeCameraAngleId(raw.cameraAngle, defaultCameraAngle);
 
   return {
@@ -212,6 +221,7 @@ export function sanitizeStickerSlotDraft(
     eyePitchDeg: clampNumber(raw.eyePitchDeg, -22, 22, base.eyePitchDeg ?? 0),
     cameraAngle,
     ...(gestureProp ? { gestureProp } : {}),
+    ...(duoInteraction ? { duoInteraction } : {}),
     expressionIntensity: clampNumber(
       raw.expressionIntensity,
       0.6,
@@ -1295,4 +1305,309 @@ export async function suggestStickerCaptions(
   }
 
   return { captions: out, source: 'llm' };
+}
+
+// ============================================================================
+// 0-GPU Batch Pack Caption Theme Rewrite ("一键全套换梗")
+// ============================================================================
+
+export type StickerCaptionRewriteThemeId =
+  | 'cantonese'
+  | 'sichuan'
+  | 'unhinged-00s'
+  | 'office-snark'
+  | 'sweet-coquette'
+  | 'custom';
+
+export interface StickerCaptionRewriteThemeMeta {
+  id: StickerCaptionRewriteThemeId;
+  label: string;
+  badge: string;
+  desc: string;
+  toneGuide: string;
+}
+
+export const STICKER_CAPTION_REWRITE_THEMES: StickerCaptionRewriteThemeMeta[] = [
+  {
+    id: 'cantonese',
+    label: '粤语港风',
+    badge: '港味梗',
+    desc: '唔该晒/搞掂/真系笑死/顶唔顺，地道大湾区群聊味',
+    toneGuide: '使用地道粤语口语和港风群聊词（如：唔该晒、搞掂啦、真系笑死、顶唔顺、咪搞我、食瓜先、好正呀、收工啦），短促上头不生硬。',
+  },
+  {
+    id: 'sichuan',
+    label: '川渝辣梗',
+    badge: '巴适得板',
+    desc: '要得/莫挨老子/巴适/安逸惨咯，川渝幽默自带语音',
+    toneGuide: '使用地道川渝方言梗（如：要得没问题、巴适得板、莫挨老子、安逸惨咯、锤子哦、瓜娃子、整起整起、乖得很），鲜活爽辣。',
+  },
+  {
+    id: 'unhinged-00s',
+    label: '00后发疯',
+    badge: '抽象文学',
+    desc: '尊嘟假嘟/CPU烧干/已读乱回/汗流浃背，纯血网感抽象',
+    toneGuide: '使用小红书/抖音/B站最火 00 后抽象与发疯文学（如：尊嘟假嘟、CPU干烧了、汗流浃背了、已读乱回、谁懂啊家人、硬控三秒、精神很美丽、已老实），反差爆棚。',
+  },
+  {
+    id: 'office-snark',
+    label: '职场阴阳',
+    badge: '体面反击',
+    desc: '好的收到/微笑面对/这锅我不背/下班免谈，高级打工人嘴替',
+    toneGuide: '使用职场高级体面阴阳与反内卷语录（如：收到好的呢、微笑中带杀气、这锅我不背、明天再对齐、班味超标了、下班免谈哈、体面人先溜、情绪很稳定），礼貌又犀利。',
+  },
+  {
+    id: 'sweet-coquette',
+    label: '软萌撒娇',
+    badge: '甜妹暴击',
+    desc: '贴贴抱抱/委屈巴巴/哄哄人家嘛/比心心，甜蜜融化专用',
+    toneGuide: '使用软萌甜宠撒娇语气（如：贴贴抱抱嘛、委屈巴巴哦、快哄哄人家、比个小心心、最喜欢你啦、乖乖听话哟、偷偷想你呀、晚安好梦呢），可爱治愈。',
+  },
+  {
+    id: 'custom',
+    label: '自定义口吻',
+    badge: '自由定制',
+    desc: '输入任意人设、方言或圈层黑话，整套一键改词',
+    toneGuide: '严格按照用户给出的自定义口吻、方言或人设风格重写整套贴纸配文，保持 2~8 字短促有梗。',
+  },
+];
+
+const VALID_REWRITE_THEME_IDS = new Set<StickerCaptionRewriteThemeId>(
+  STICKER_CAPTION_REWRITE_THEMES.map((t) => t.id)
+);
+
+export function normalizeStickerCaptionRewriteThemeId(
+  input?: unknown
+): StickerCaptionRewriteThemeId {
+  if (typeof input === 'string' && VALID_REWRITE_THEME_IDS.has(input as StickerCaptionRewriteThemeId)) {
+    return input as StickerCaptionRewriteThemeId;
+  }
+  return 'unhinged-00s';
+}
+
+const REWRITE_THEME_FALLBACK_POOLS: Record<
+  Exclude<StickerCaptionRewriteThemeId, 'custom'>,
+  {
+    happy: string[];
+    sad: string[];
+    shock: string[];
+    angry: string[];
+    sneaky: string[];
+    sweet: string[];
+    general: string[];
+  }
+> = {
+  cantonese: {
+    happy: ['搞掂晒啦！', '好正呀喂', '笑死我咩', '收工大吉', '劲抽到爆'],
+    sad: ['顶唔顺啦', '放过我啦喂', '好委屈呀', '救命啊大佬', '真系麻麻地'],
+    shock: ['咪玩啦喂！', '真系假架？', '吓死宝宝', '有冇搞错啊', '痴线架咩'],
+    angry: ['咪搞我啊', '收声啦喂', '嬲死我啦', '你咪郁啊', '真系激死'],
+    sneaky: ['食瓜第一线', '偷偷望下你', '暗中睇实你', '懂嘅都懂啦', '细声讲我知'],
+    sweet: ['唔该晒靓仔', '锡返一啖', '贴贴好唔好', '挂住你啦', '乖乖听话啦'],
+    general: ['冇问题啦', '收到唔该', '饮杯奶茶先', '得闲饮茶', '行先一步', '今日好掂', '慢慢来啦', '算罢啦喂'],
+  },
+  sichuan: {
+    happy: ['巴适得板！', '安逸惨咯', '笑拉豁咯', '雄起雄起', '要得太安逸'],
+    sad: ['遭不住咯', '莫整我嘛', '好委屈哦', '求放过嘛', '心头苦得很'],
+    shock: ['啥子情况？', '真的假的哦', '吓我一跳', '瓜娃子些', '搞啥子名堂'],
+    angry: ['莫挨老子', '锤子哦你', '气鼓鼓咯', '你娃等起', '少来这套哦'],
+    sneaky: ['暗中瞅一眼', '快摆哈龙门阵', '瓜保熟不', '你小子不老实', '看哈热闹'],
+    sweet: ['乖得很嘛', '贴贴嘛宝', '哄哈人家嘛', '给你比心心', '最乖就是你'],
+    general: ['要得没问题', '搞快点嘛', '整杯奶茶', '下班冲鸭', '问题不大嘛', '先溜一步', '莫慌莫慌', '稳起稳起'],
+  },
+  'unhinged-00s': {
+    happy: ['笑发财了家人们', '直接封神！', '精神很美丽', '好耶原地起飞', '硬控我三秒'],
+    sad: ['已老实求放过', '汗流浃背了', '已读不回中', '脆皮打工人', '碎成二维码'],
+    shock: ['尊嘟假嘟？', 'CPU干烧了', '瞳孔地震！', '还有这种操作', '真给我整不会'],
+    angry: ['气到质壁分离', '优雅翻白眼', '已读乱回警告', '别太荒谬哥', '微笑带杀气'],
+    sneaky: ['让我康康是谁', '细说别吊胃口', '吃瓜雷达启动', '暗中记小本', '懂的都懂哈'],
+    sweet: ['贴贴续命啦', '被你拿捏住了', '心动暴击！', '快哄我三秒', '宝宝委屈说'],
+    general: ['主打一个松弛', '情绪非常稳定', '体面人先溜', '我真的会谢', '绝绝子冲鸭', '这波我先赢', '灵魂已离线', '随它去吧'],
+  },
+  'office-snark': {
+    happy: ['下班狂喜！', '一次过审啦', '早C续命成功', '这波稳拿捏', '效率拉满哦'],
+    sad: ['班味超标了', '求别改需求', '已老实干活', '电量仅剩1%', '先深呼吸下'],
+    shock: ['又加需求？', '今晚要上线？', '这锅也给我', '真的假的啊', '容我消化下'],
+    angry: ['这锅我不背', '微笑警告中', '下班免谈哈', '礼貌性拒绝', '我劝你善良'],
+    sneaky: ['带薪摸鱼中', '老板来了没', '暗中观察群', '明天再对齐', '先已读不回'],
+    sweet: ['收到好的呢', '辛苦宝子啦', '拼杯奶茶呀', '搭子真靠谱', '谢谢老板！'],
+    general: ['情绪非常稳定', '体面人不发疯', '按流程走哈', '我本地能跑', '先拉个会？', '准点下班跑', '问题不大哦', '懂的都懂呢'],
+  },
+  'sweet-coquette': {
+    happy: ['开心到转圈~', '最喜欢你啦', '甜度超标啦', '好耶抱抱你', '今天超开心'],
+    sad: ['委屈巴巴嘛', '快哄哄人家', '要贴贴才好', '人家还是宝宝', '球球别凶我'],
+    shock: ['哇塞好惊喜', '真的吗好耶', '眼睛亮晶晶', '太可爱了吧', '惊到小手手'],
+    angry: ['哼！不理你', '罚你买奶茶', '气成小河豚', '快认错啦哼', '不许看别人'],
+    sneaky: ['偷偷看一眼', '在干嘛呀宝', '悄悄想你啦', '被我抓到咯', '小眼神锁定'],
+    sweet: ['贴贴求抱抱', '比个小心心', '摸摸头乖乖', '晚安好梦呢', '给你发射爱心'],
+    general: ['乖乖听话哟', '一起喝奶茶', '想你一整天', '全宇宙最甜', '小跑来见你', '给你小心心', '永远贴贴呀', '萌混过关~'],
+  },
+};
+
+function pickFallbackBucketKey(moodLabel?: string, expressionPreset?: string, caption?: string): keyof typeof REWRITE_THEME_FALLBACK_POOLS['cantonese'] {
+  const sig = `${expressionPreset || ''} ${moodLabel || ''} ${caption || ''}`;
+  if (/SMILE_WIDE|HAPPY|大笑|狂喜|开心|微笑|发财|干杯|加油|元气/i.test(sig)) return 'happy';
+  if (/CORNERS_DOWN|SUCK|LIPS_ROLL_IN|委屈|求饶|放过|累|哭|老实|躺平/i.test(sig)) return 'sad';
+  if (/SURPRISE|STRETCH_FACE|震惊|惊呆|真的假|卧槽|离谱/i.test(sig)) return 'shock';
+  if (/SNARL|DISGUST|PLATYSMA|COMPRESS_FACE|生气|怒|警告|避雷|甩锅|绝交|气死|白眼/i.test(sig)) return 'angry';
+  if (/SQUINT|MOUTH_LEFT|MOUTH_RIGHT|偷看|斜眼|观察|吃瓜|摸鱼|老板/i.test(sig)) return 'sneaky';
+  if (/PUCKER|WINK|BLOW|贴贴|抱抱|比心|撒娇|哄|摸头|晚安|奶茶/i.test(sig)) return 'sweet';
+  return 'general';
+}
+
+interface RawPackRewriteShape {
+  items?: unknown;
+}
+
+export async function rewritePackStickerCaptions(
+  params: {
+    themeId: StickerCaptionRewriteThemeId;
+    customTone?: string;
+    items: Array<{
+      id: string;
+      caption: string;
+      moodLabel?: string;
+      expressionPreset?: string;
+    }>;
+    personaContext?: string;
+    personaId?: string;
+    settings?: ProviderSettings;
+    overlayDir?: string;
+  },
+  deps: GnmLabDeps & { llmCallFn?: (prompt: string) => Promise<string> } = {}
+): Promise<{
+  items: Array<{ id: string; caption: string }>;
+  themeId: StickerCaptionRewriteThemeId;
+  themeLabel: string;
+  source: 'llm' | 'fallback';
+}> {
+  const themeId = normalizeStickerCaptionRewriteThemeId(params.themeId);
+  const themeMeta =
+    STICKER_CAPTION_REWRITE_THEMES.find((t) => t.id === themeId) ||
+    STICKER_CAPTION_REWRITE_THEMES[2]!;
+  const customTone = (params.customTone || '').trim().slice(0, 80);
+  const themeLabel =
+    themeId === 'custom' && customTone
+      ? `自定义·${customTone.slice(0, 12)}`
+      : themeMeta.label;
+  const overlayDir = params.overlayDir || deps.overlayDir || OVERLAYS_DIR;
+  const personaContext =
+    (params.personaContext || '').trim() || resolvePersonaContext(params.personaId, deps);
+
+  // Build deterministic mood-aware fallback rewrite so it ALWAYS succeeds offline/in tests
+  const poolKey: Exclude<StickerCaptionRewriteThemeId, 'custom'> =
+    themeId === 'custom' ? 'unhinged-00s' : themeId;
+  const themePool = REWRITE_THEME_FALLBACK_POOLS[poolKey];
+  const usedFallback = new Set<string>();
+  const customPrefix =
+    themeId === 'custom' && customTone
+      ? customTone.replace(/[，。！？、,.!?\s]/g, '').slice(0, 2)
+      : '';
+
+  const fallbackItems = params.items.map((item) => {
+    const bucket = pickFallbackBucketKey(item.moodLabel, item.expressionPreset, item.caption);
+    const candidates = [...themePool[bucket], ...themePool.general, ...GENERAL_CAPTION_REMIX_POOL];
+    const origNorm = item.caption.trim().toLowerCase();
+    let chosen = '';
+    for (const c of candidates) {
+      const clean = cleanCaptionCandidate(c);
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (key === origNorm || usedFallback.has(key)) continue;
+      chosen = clean;
+      usedFallback.add(key);
+      break;
+    }
+    if (!chosen) {
+      chosen = cleanCaptionCandidate(
+        customPrefix ? `${customPrefix}·${item.caption}` : `${item.caption}!`
+      );
+    }
+    return { id: item.id, caption: chosen };
+  });
+
+  // Dynamically load rewrite template from disk overlay (Skill-First)
+  const prompt = renderGnmLabPromptFromDisk({
+    templateName: 'gnm-sticker-pack-caption-rewrite',
+    slots: {
+      THEME_LABEL: themeLabel,
+      THEME_GUIDE: themeMeta.toneGuide,
+      CUSTOM_TONE: customTone || '（无额外要求，按目标主题发挥即可）',
+      PERSONA_CONTEXT: personaContext,
+      ITEM_COUNT: String(params.items.length),
+      ITEMS_JSON: JSON.stringify(
+        params.items.map((it) => ({
+          id: it.id,
+          caption: it.caption,
+          moodLabel: it.moodLabel || '',
+          expressionPreset: it.expressionPreset || '',
+        })),
+        null,
+        2
+      ),
+    },
+    overlayDir,
+  });
+
+  let rawText = '';
+  try {
+    if (deps.llmCallFn) {
+      rawText = await deps.llmCallFn(prompt);
+    } else {
+      const settings: ProviderSettings =
+        params.settings ?? (deps.getSettingsFn ?? getEffectiveSettings)();
+      const channel = resolveActiveLlmChannel(settings);
+      if (!channel) {
+        return { items: fallbackItems, themeId, themeLabel, source: 'fallback' };
+      }
+      const { client } = createOpenAiSdkClient(settings);
+      try {
+        const resp = await client.chat.completions.create({
+          model: channel.modelName,
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.9,
+          max_tokens: 1200,
+          response_format: { type: 'json_object' },
+        });
+        rawText = resp.choices?.[0]?.message?.content || '';
+      } catch {
+        const resp = await client.chat.completions.create({
+          model: channel.modelName,
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.9,
+          max_tokens: 1200,
+        });
+        rawText = resp.choices?.[0]?.message?.content || '';
+      }
+    }
+  } catch {
+    return { items: fallbackItems, themeId, themeLabel, source: 'fallback' };
+  }
+
+  const parsed = tryParseJsonFromLlm<RawPackRewriteShape>(rawText);
+  if (!parsed || !Array.isArray(parsed.items) || parsed.items.length === 0) {
+    return { items: fallbackItems, themeId, themeLabel, source: 'fallback' };
+  }
+
+  const byId = new Map<string, string>();
+  for (const entry of parsed.items) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as { id?: unknown; caption?: unknown };
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const cap = cleanCaptionCandidate(rec.caption);
+    if (id && cap) {
+      byId.set(id, cap);
+    }
+  }
+
+  if (byId.size === 0) {
+    return { items: fallbackItems, themeId, themeLabel, source: 'fallback' };
+  }
+
+  const merged = params.items.map((orig, idx) => ({
+    id: orig.id,
+    caption: byId.get(orig.id) || fallbackItems[idx]!.caption,
+  }));
+
+  return { items: merged, themeId, themeLabel, source: 'llm' };
 }

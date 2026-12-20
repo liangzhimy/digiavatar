@@ -195,6 +195,9 @@ export type GnmStickerScriptId =
   | 'gossip'
   | 'unhinged'
   | 'livestream'
+  | 'duo-couple'
+  | 'duo-bestie'
+  | 'duo-office'
   | 'custom'
   | 'mix-pick';
 
@@ -253,8 +256,34 @@ export type GnmStickerStyleId =
   | 'film-anime'
   | 'chibi-3d'
   | 'crayon-doodle'
-  | 'retro-pixel';
-export type StickerGifMotion = 'bounce' | 'wiggle' | 'shake' | 'pulse' | 'pop-in' | 'party';
+  | 'retro-pixel'
+  | 'plush-felt'
+  | 'ink-meme';
+export type StickerGifMotion =
+  | 'bounce'
+  | 'wiggle'
+  | 'shake'
+  | 'pulse'
+  | 'pop-in'
+  | 'party'
+  | 'zoom-drama'
+  | 'headbang'
+  | 'float-spin'
+  | 'glitch-vibe';
+export type StickerComboGifRhythm = 'rapid-ghost' | 'contrast-flip' | 'dramatic-combo';
+export type StickerCaptionRewriteThemeId =
+  | 'cantonese'
+  | 'sichuan'
+  | 'unhinged-00s'
+  | 'office-snark'
+  | 'sweet-coquette'
+  | 'custom';
+export interface StickerCaptionRewriteThemeMeta {
+  id: StickerCaptionRewriteThemeId;
+  label: string;
+  badge: string;
+  desc: string;
+}
 export type GnmMirrorCategory = 'hairstyle' | 'makeup' | 'accessory';
 
 export type StickerCutoutShape = 'die-cut' | 'rounded-card' | 'polaroid';
@@ -264,6 +293,8 @@ export type StickerCaptionStyle =
   | 'ink-pill'
   | 'cinema-sub'
   | 'stamp-bold'
+  | 'wechat-classic'
+  | 'neon-glow'
   | 'clean-none';
 export type StickerDecalId =
   | 'none'
@@ -274,7 +305,13 @@ export type StickerDecalId =
   | 'fire'
   | 'question'
   | 'music'
-  | 'clover';
+  | 'clover'
+  | 'tears'
+  | 'lightning'
+  | 'crown'
+  | 'blush'
+  | 'dizzy'
+  | 'star-eyes';
 export type StickerTextPosition = 'bottom' | 'top';
 export type StickerTextSize = 'normal' | 'large';
 export type StickerPosterTheme = 'cream-journal' | 'wechat-pop' | 'dark-neon' | 'xhs-cover';
@@ -369,6 +406,13 @@ export interface GnmStickerPackRecord {
   posterTheme?: StickerPosterTheme;
   defaultStyleConfig?: StickerStyleConfig;
   packGifUrl?: string;
+  isDuo?: boolean;
+  partnerLabel?: string;
+  partnerPersonaId?: string;
+  partnerSourceImageUrl?: string;
+  comboGifUrl?: string;
+  comboGifRhythm?: StickerComboGifRhythm;
+  comboGifItemIds?: string[];
   savedShootId?: string;
   modelLabel?: string;
   timingSec: number;
@@ -427,9 +471,11 @@ export interface GnmProductsOverviewResponse {
       title: string;
       subtitle: string;
       captions: string[];
+      isDuo?: boolean;
     }>;
     stickerCameraAngles?: StickerCameraAnglePublic[];
     stickerExpressions?: StickerExpressionPresetPublic[];
+    stickerCaptionRewriteThemes?: StickerCaptionRewriteThemeMeta[];
     mirrorPresets: Record<
       GnmMirrorCategory,
       Array<{ id: string; label: string; tag: string; instruction: string }>

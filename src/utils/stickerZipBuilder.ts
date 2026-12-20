@@ -126,10 +126,12 @@ export async function resizeImageUrlToWechatPng(
 
 function buildWechatImportGuideText(pack: GnmStickerPackRecord): string {
   const gifItems = pack.items.filter((it) => Boolean(it.gifUrl));
+  const hasComboGif = Boolean(pack.comboGifUrl);
+  const totalGifCount = gifItems.length + (hasComboGif ? 1 : 0);
   const lines = [
     `【${pack.subjectLabel} · ${pack.scriptTitle}】表情包套装使用说明`,
     `画风：${pack.styleTitle} | 数量：${pack.items.length} 枚${
-      gifItems.length > 0 ? ` | 已合成动图：${gifItems.length} 枚` : ''
+      totalGifCount > 0 ? ` | 已合成动图：${totalGifCount} 枚` : ''
     }`,
     '',
     '========================================',
@@ -153,10 +155,12 @@ function buildWechatImportGuideText(pack: GnmStickerPackRecord): string {
     '   高分辨率透明底贴纸，适合小红书 P 图贴纸、短视频剪辑贴片、',
     '   Telegram / Discord 表情包或周边印制。',
     '',
-    ...(gifItems.length > 0
+    ...(totalGifCount > 0
       ? [
           '5. 动图表情_GIF/',
-          '   已合成的 240×240 微信规格动态 GIF 表情包，发进微信聊天框即可动起来！',
+          `   已合成的 240×240 微信规格动态 GIF 表情包${
+            hasComboGif ? '（含「变脸鬼畜合体动图.gif」）' : ''
+          }，发进微信聊天框即可动起来！`,
           '',
         ]
       : []),
@@ -258,6 +262,18 @@ export async function buildStickerPackZip(pack: GnmStickerPackRecord): Promise<B
       } catch {
         // Individual GIF fetch failure should not block ZIP export
       }
+    }
+  }
+
+  if (pack.comboGifUrl) {
+    try {
+      const comboGifBlob = await fetchImageBlob(pack.comboGifUrl);
+      entries.push({
+        name: '动图表情_GIF/变脸鬼畜合体动图.gif',
+        data: new Uint8Array(await comboGifBlob.arrayBuffer()),
+      });
+    } catch {
+      // Combo GIF fetch failure should not block ZIP export
     }
   }
 
@@ -707,6 +723,13 @@ function buildWechatOpenPlatformChecklistText(
           '   - 提示：如需投稿动态专辑，可在工作台点击单枚贴纸的「🎬」一键 0 算力合成 GIF 后再导出。',
           '',
         ]),
+    ...(pack.comboGifUrl
+      ? [
+          '6. 动图表情_GIF/变脸鬼畜合体动图.gif',
+          '   - 规格：240×240 px 多表情合体鬼畜变脸动图，可直接作为微信自定义动图发群斗图。',
+          '',
+        ]
+      : []),
     '----------------------------------------------------------',
     '二、投稿上架 5 步快速操作指南',
     '----------------------------------------------------------',
@@ -798,6 +821,18 @@ export async function buildWechatOpenPlatformZip(
       } catch {
         // Individual GIF fetch failure should not block submission pack export
       }
+    }
+  }
+
+  if (pack.comboGifUrl) {
+    try {
+      const comboGifBlob = await fetchImageBlob(pack.comboGifUrl);
+      entries.push({
+        name: '动图表情_GIF/变脸鬼畜合体动图.gif',
+        data: new Uint8Array(await comboGifBlob.arrayBuffer()),
+      });
+    } catch {
+      // Combo GIF fetch failure should not block submission pack export
     }
   }
 

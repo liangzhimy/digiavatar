@@ -17,14 +17,18 @@ import {
 } from './gnmLabService.js';
 import {
   appendGnmStickerItems,
+  batchGenerateGnmStickerGifs,
   deleteGnmStickerItem,
   deleteGnmStickerPack,
+  generateGnmStickerComboGif,
   generateGnmStickerItemGif,
   generateGnmStickerPackGif,
   getGnmProductsOverview,
   getGnmStickerPackJob,
   planCustomStickerScript,
   regenerateGnmStickerItem,
+  reorderGnmStickerItems,
+  rewriteGnmStickerPackCaptions,
   runGnmMirrorSession,
   runGnmPoseStealShoot,
   runGnmStickerPack,
@@ -37,6 +41,9 @@ import {
   updateGnmStickerItem,
   updateGnmStickerPoster,
   type StickerCameraAngleId,
+  type StickerCaptionRewriteThemeId,
+  type StickerComboGifRhythm,
+  type StickerGifMotion,
 } from './gnmProductsService.js';
 
 export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void {
@@ -426,6 +433,14 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
           selfieDataUrl:
             typeof req.body?.selfieDataUrl === 'string' ? req.body.selfieDataUrl : undefined,
           subjectName: typeof req.body?.subjectName === 'string' ? req.body.subjectName : undefined,
+          partnerPersonaId:
+            typeof req.body?.partnerPersonaId === 'string' ? req.body.partnerPersonaId : undefined,
+          partnerImageDataUrl:
+            typeof req.body?.partnerImageDataUrl === 'string'
+              ? req.body.partnerImageDataUrl
+              : undefined,
+          partnerLabel:
+            typeof req.body?.partnerLabel === 'string' ? req.body.partnerLabel : undefined,
           scriptId: req.body?.scriptId || 'office',
           styleId: req.body?.styleId || 'realistic',
           angleMode:
@@ -462,6 +477,14 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
           selfieDataUrl:
             typeof req.body?.selfieDataUrl === 'string' ? req.body.selfieDataUrl : undefined,
           subjectName: typeof req.body?.subjectName === 'string' ? req.body.subjectName : undefined,
+          partnerPersonaId:
+            typeof req.body?.partnerPersonaId === 'string' ? req.body.partnerPersonaId : undefined,
+          partnerImageDataUrl:
+            typeof req.body?.partnerImageDataUrl === 'string'
+              ? req.body.partnerImageDataUrl
+              : undefined,
+          partnerLabel:
+            typeof req.body?.partnerLabel === 'string' ? req.body.partnerLabel : undefined,
           scriptId: req.body?.scriptId || 'office',
           styleId: req.body?.styleId || 'realistic',
           angleMode:
@@ -589,6 +612,8 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
               : undefined,
           gestureProp:
             typeof req.body?.gestureProp === 'string' ? req.body.gestureProp : undefined,
+          duoInteraction:
+            typeof req.body?.duoInteraction === 'string' ? req.body.duoInteraction : undefined,
           styleConfig:
             req.body?.styleConfig && typeof req.body.styleConfig === 'object'
               ? req.body.styleConfig
@@ -629,7 +654,10 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
         {
           packId,
           itemId,
-          motion: typeof req.body?.motion === 'string' ? req.body.motion : undefined,
+          motion:
+            typeof req.body?.motion === 'string'
+              ? (req.body.motion as StickerGifMotion)
+              : undefined,
         },
         deps
       );
@@ -656,6 +684,105 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
     } catch (err) {
       const msg = err instanceof Error ? err.message : '合成合集动图 GIF 失败';
       const status = msg.includes('未找到') ? 404 : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.post('/api/labs/gnm/products/stickers/:packId/batch-gif', async (req, res) => {
+    try {
+      const packId = String(req.params.packId || '').trim();
+      const rawMotion = typeof req.body?.motion === 'string' ? req.body.motion.trim() : undefined;
+      const result = await batchGenerateGnmStickerGifs(
+        {
+          packId,
+          motion: rawMotion as StickerGifMotion | 'auto' | undefined,
+          overwriteExisting:
+            typeof req.body?.overwriteExisting === 'boolean'
+              ? req.body.overwriteExisting
+              : undefined,
+        },
+        deps
+      );
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '批量合成全套动图 GIF 失败';
+      const status = msg.includes('未找到') ? 404 : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.post('/api/labs/gnm/products/stickers/:packId/combo-gif', async (req, res) => {
+    try {
+      const packId = String(req.params.packId || '').trim();
+      const itemIds = Array.isArray(req.body?.itemIds) ? req.body.itemIds : [];
+      const rhythm =
+        typeof req.body?.rhythm === 'string'
+          ? (req.body.rhythm as StickerComboGifRhythm)
+          : undefined;
+      const result = await generateGnmStickerComboGif(
+        {
+          packId,
+          itemIds,
+          rhythm,
+        },
+        deps
+      );
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '合成多表情鬼畜合体 GIF 失败';
+      const status = msg.includes('未找到')
+        ? 404
+        : msg.includes('需选择') || msg.includes('不足 2 枚')
+          ? 400
+          : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.post('/api/labs/gnm/products/stickers/:packId/rewrite-captions', async (req, res) => {
+    try {
+      const packId = String(req.params.packId || '').trim();
+      const themeId =
+        typeof req.body?.themeId === 'string'
+          ? (req.body.themeId as StickerCaptionRewriteThemeId)
+          : 'unhinged-00s';
+      const customTone =
+        typeof req.body?.customTone === 'string' ? req.body.customTone : undefined;
+      const result = await rewriteGnmStickerPackCaptions(
+        {
+          packId,
+          themeId,
+          customTone,
+        },
+        deps
+      );
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '一键全套换梗改词失败';
+      const status = msg.includes('未找到') ? 404 : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.patch('/api/labs/gnm/products/stickers/:packId/reorder', async (req, res) => {
+    try {
+      const packId = String(req.params.packId || '').trim();
+      const itemIds = Array.isArray(req.body?.itemIds) ? req.body.itemIds : [];
+      const result = await reorderGnmStickerItems(
+        {
+          packId,
+          itemIds,
+        },
+        deps
+      );
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '调整贴纸排序失败';
+      const status = msg.includes('未找到')
+        ? 404
+        : msg.includes('缺少') || msg.includes('未匹配')
+          ? 400
+          : 500;
       res.status(status).json({ error: msg });
     }
   });
