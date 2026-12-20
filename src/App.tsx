@@ -37,6 +37,7 @@ import { AssetHubView } from './components/AssetHubView.js';
 import { GnmLabView } from './components/GnmLabView.js';
 import { GnmStickerFactoryView } from './components/GnmStickerFactoryView.js';
 import { GnmMirrorView } from './components/GnmMirrorView.js';
+import { GnmOpenLabView } from './components/GnmOpenLabView.js';
 import { StickerOfflineAssetsModal } from './components/StickerOfflineAssetsModal.js';
 import type { GnmOfflineEngineStatus, GnmWorkerHealth } from './types/gnmLab.js';
 import { PersonaSwitcher } from './components/PersonaSwitcher.js';
@@ -1429,6 +1430,21 @@ const StudioWorkspace: React.FC = () => {
               </button>
               <button
                 type="button"
+                className={`nav-item compact ${workspaceMode === 'gnm-open-lab' ? 'active' : ''}`}
+                onClick={() => handleNavigateWorkspace('gnm-open-lab')}
+                data-testid="sidebar-gnm-open-lab-btn"
+                title="开源 3D 实验室：实时 Three.js 互动 · 摄像头驱偶 · 开口对口型 · GLB & ControlNet 四件套导出"
+              >
+                <span className="nav-item-left">
+                  <span className="nav-icon-well">
+                    <IconSparkles size={14} />
+                  </span>
+                  <span>开源 3D 实验室</span>
+                </span>
+                <span className="sidebar-beta-pill">New</span>
+              </button>
+              <button
+                type="button"
                 className={`nav-item compact sidebar-offline-3d-btn ${offline3dModalOpen ? 'active' : ''}`}
                 onClick={handleOpenGlobalOffline3dModal}
                 data-testid="sidebar-offline-3d-btn"
@@ -1667,6 +1683,15 @@ const StudioWorkspace: React.FC = () => {
             onNotify={notify}
             offlineEngineSyncTick={offlineEngineSyncTick}
             onOfflineAssetsUpdated={() => void refreshGnmOfflineEngine(false)}
+          />
+        ) : workspaceMode === 'gnm-open-lab' ? (
+          <GnmOpenLabView
+            persona={activePersona}
+            personas={personas}
+            onSelectPersona={handleSelectPersona}
+            onOpenOffline3dModal={handleOpenGlobalOffline3dModal}
+            onNotify={notify}
+            offlineEngineSyncTick={offlineEngineSyncTick}
           />
         ) : (
         <>

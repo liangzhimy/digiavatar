@@ -1,0 +1,647 @@
+/* ============================================================================
+   开源 3D 实验室（Open 3D Lab）样式 · 自适应 Atelier Light / Darkroom
+   ============================================================================ */
+
+.open-lab-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-main-panel);
+  color: var(--ink-primary);
+}
+
+.open-lab-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 24px 12px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-glass);
+  backdrop-filter: blur(12px);
+  flex-wrap: wrap;
+}
+
+.open-lab-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.open-lab-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.open-lab-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.open-lab-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+}
+
+.open-lab-status-pill.ready {
+  border-color: rgba(15, 118, 110, 0.28);
+  background: rgba(15, 118, 110, 0.08);
+  color: #0f766e;
+}
+
+[data-theme='darkroom'] .open-lab-status-pill.ready {
+  border-color: rgba(45, 212, 191, 0.32);
+  background: rgba(45, 212, 191, 0.14);
+  color: #2dd4bf;
+}
+
+.open-lab-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.open-lab-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  flex-wrap: wrap;
+}
+
+.open-lab-tab {
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 6px 13px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.open-lab-tab:hover {
+  color: var(--ink-primary);
+}
+
+.open-lab-tab.active {
+  background: var(--ink-primary);
+  color: var(--bg-surface);
+  font-weight: 600;
+}
+
+.open-lab-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(340px, 1.15fr) minmax(340px, 0.85fr);
+  gap: 20px;
+  padding: 20px 24px;
+  overflow: auto;
+}
+
+@media (max-width: 980px) {
+  .open-lab-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+.open-lab-empty-card {
+  grid-column: 1 / -1;
+  max-width: 520px;
+  margin: 60px auto;
+  padding: 28px;
+  border-radius: 18px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  text-align: center;
+}
+
+.open-lab-empty-card h3 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+
+.open-lab-empty-card p {
+  margin: 0 0 18px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-secondary);
+}
+
+.open-lab-stage-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 460px;
+}
+
+.open-lab-stage-card {
+  position: relative;
+  flex: 1;
+  min-height: 460px;
+  border-radius: 18px;
+  overflow: hidden;
+  background: #202227;
+  border: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+}
+
+.open-lab-viewport-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 420px;
+  width: 100%;
+}
+
+.open-lab-canvas-host {
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+.open-lab-canvas-host:active {
+  cursor: grabbing;
+}
+
+.open-lab-viewport-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: rgba(24, 26, 31, 0.78);
+  color: #f4f4f6;
+  font-size: 13px;
+  padding: 20px;
+  text-align: center;
+}
+
+.open-lab-viewport-overlay.is-error {
+  color: #fca5a5;
+}
+
+.open-lab-spinner {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  border-top-color: #fff;
+  animation: open-lab-spin 0.8s linear infinite;
+}
+
+@keyframes open-lab-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.open-lab-stage-hud {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  z-index: 4;
+}
+
+.open-lab-hud-chip,
+.open-lab-hud-reset {
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: rgba(18, 20, 24, 0.68);
+  color: #f3f4f6;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(8px);
+}
+
+.open-lab-hud-reset {
+  cursor: pointer;
+}
+
+.open-lab-hud-reset:hover {
+  background: rgba(34, 38, 46, 0.88);
+}
+
+.open-lab-webcam-pip {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 148px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  background: #000;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  z-index: 5;
+}
+
+.open-lab-webcam-pip video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+}
+
+.open-lab-webcam-pip video.is-mirrored {
+  transform: scaleX(-1);
+}
+
+.open-lab-pip-tag {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  background: rgba(15, 118, 110, 0.85);
+  color: #fff;
+}
+
+.open-lab-talk-meter {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 38px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: rgba(18, 20, 24, 0.78);
+  color: #f4f4f5;
+  font-size: 12px;
+  backdrop-filter: blur(8px);
+  z-index: 5;
+}
+
+.open-lab-talk-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #34d399;
+  flex-shrink: 0;
+}
+
+.open-lab-talk-bar {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+
+.open-lab-talk-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #34d399, #f59e0b);
+  transition: width 0.08s linear;
+}
+
+.open-lab-stage-hint {
+  padding: 8px 14px;
+  font-size: 11.5px;
+  color: rgba(244, 244, 246, 0.68);
+  background: rgba(16, 18, 22, 0.92);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  text-align: center;
+}
+
+.open-lab-control-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+}
+
+.open-lab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  border-radius: 18px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.open-lab-panel-head h3 {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.open-lab-panel-head p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+
+.open-lab-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.open-lab-chip-row.compact {
+  gap: 6px;
+}
+
+.open-lab-chip {
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-main-panel);
+  color: var(--ink-primary);
+  padding: 7px 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.open-lab-chip.small {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.open-lab-chip:hover {
+  border-color: var(--amber);
+}
+
+.open-lab-chip.active {
+  background: var(--ink-primary);
+  color: var(--bg-surface);
+  border-color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.open-lab-primary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.open-lab-primary-btn {
+  flex: 1;
+  min-width: 170px;
+  padding: 11px 18px;
+  border-radius: 12px;
+  border: none;
+  background: var(--ink-primary);
+  color: var(--bg-surface);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s ease, transform 0.12s ease;
+}
+
+.open-lab-primary-btn:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.open-lab-primary-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.open-lab-secondary-btn {
+  padding: 11px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-main-panel);
+  color: var(--ink-primary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.open-lab-secondary-btn:hover:not(:disabled) {
+  border-color: var(--ink-secondary);
+}
+
+.open-lab-secondary-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.open-lab-textarea,
+.open-lab-input,
+.open-lab-select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-main-panel);
+  color: var(--ink-primary);
+  font-size: 13px;
+  font-family: inherit;
+  resize: vertical;
+}
+
+.open-lab-inline-alert {
+  padding: 10px 12px;
+  border-radius: 11px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  background: rgba(220, 38, 38, 0.08);
+  border: 1px solid rgba(220, 38, 38, 0.22);
+  color: #b91c1c;
+}
+
+[data-theme='darkroom'] .open-lab-inline-alert {
+  color: #fca5a5;
+}
+
+/* 默认折叠的高级设置 */
+.open-lab-advanced {
+  border-top: 1px solid var(--border-hairline);
+  padding-top: 12px;
+}
+
+.open-lab-advanced-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+.open-lab-advanced-toggle:hover {
+  color: var(--ink-primary);
+}
+
+.open-lab-advanced-body {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.open-lab-adv-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.open-lab-adv-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.open-lab-adv-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.open-lab-sliders-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.open-lab-slider-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.open-lab-slider-head {
+  display: flex;
+  justify-content: space-between;
+  color: var(--ink-secondary);
+}
+
+.open-lab-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-primary);
+}
+
+.open-lab-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--amber);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  padding: 0;
+}
+
+.open-lab-link-btn:hover {
+  text-decoration: underline;
+}
+
+/* 结果卡片 */
+.open-lab-result-card {
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.open-lab-result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.open-lab-4pack-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.open-lab-4pack-grid figure {
+  margin: 0;
+  border-radius: 11px;
+  overflow: hidden;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-main-panel);
+}
+
+.open-lab-4pack-grid img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 5;
+  object-fit: cover;
+}
+
+.open-lab-4pack-grid figcaption {
+  padding: 5px 8px;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  text-align: center;
+}
+
+.open-lab-shoot-compare {
+  display: grid;
+  grid-template-columns: 1.5fr 0.75fr;
+  gap: 10px;
+}
+
+.open-lab-shoot-main {
+  width: 100%;
+  border-radius: 12px;
+  object-fit: cover;
+  aspect-ratio: 3 / 4;
+  border: 1px solid var(--border-hairline);
+}
+
+.open-lab-shoot-priors {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.open-lab-shoot-priors img {
+  width: 100%;
+  border-radius: 9px;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border: 1px solid var(--border-hairline);
+}

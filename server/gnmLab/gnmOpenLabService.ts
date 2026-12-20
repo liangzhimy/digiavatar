@@ -1,0 +1,483 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { GNM_LAB_DIR, OVERLAYS_DIR } from '../paths.js';
+import { getEffectiveSettings, loadStore } from '../store.js';
+import { generateImageWithProvider } from '../providers/imageProvider.js';
+import type { AspectRatio, ProviderSettings } from '../types.js';
+import {
+  buildGnmGlbBinary,
+  isRenderableGnmMesh,
+  loadOfflineExpressionRig,
+  parseObjFile,
+  renderOfflineGnmMultiPass,
+  type GnmMultiPassBBox,
+  type GnmMultiPassKeypoints,
+  type OfflineExpressionRig,
+} from './gnmOfflineRenderer.js';
+import { findPersonaLocalObjPath } from './gnmOfflineMoldHub.js';
+import { renderGnmLabPromptFromDisk } from './gnmPromptOverlay.js';
+import { findPersonaFaceLockImageUrl, type GnmLabDeps } from './gnmLabService.js';
+
+export type OpenLabMeshSource = 'persona-obj' | 'offline-neutral' | 'unavailable';
+
+export interface OpenLabExpressionMeta {
+  key: string;
+  label: string;
+  desc: string;
+}
+
+export const OPEN_LAB_EXPRESSION_CATALOG: Record<string, { label: string; desc: string }> = {
+  HAPPY: { label: '开心微笑', desc: 'natural warm happy smile with soft smiling eyes' },
+  SMILE_WIDE: { label: '露齿灿笑', desc: 'bright wide open-tooth cheerful smile' },
+  SURPRISE: { label: '惊喜张嘴', desc: 'surprised wide eyes with mouth gently open' },
+  WINK_LEFT: { label: '左眼眨眼', desc: 'playful left-eye wink with lively charm' },
+  WINK_RIGHT: { label: '右眼眨眼', desc: 'playful right-eye wink with lively charm' },
+  PUCKER: { label: '俏皮嘟嘴', desc: 'cute playful pursed lips pucker' },
+  FUNNELER: { label: '轻呼圆唇', desc: 'curious rounded O-shape lips expression' },
+  TONGUE_CENTER: { label: '吐舌卖萌', desc: 'cheeky playful sticking tongue out slightly' },
+  SQUINT: { label: '眯眼笑意', desc: 'playful squinting eyes amused expression' },
+  DISGUST: { label: '嫌弃皱眉', desc: 'subtle scrunched-nose playfully unimpressed expression' },
+  SNARL: { label: '酷拽挑唇', desc: 'cool edgy raised-lip smirk attitude' },
+  CORNERS_DOWN: { label: '委屈瘪嘴', desc: 'pouting downturned corners soft aggrieved look' },
+  LIPS_ROLL_IN: { label: '抿唇克制', desc: 'composed lightly tucked-in lips thoughtful expression' },
+  MOUTH_LEFT: { label: '歪嘴向左', desc: 'quirky mouth shifted slightly left thinking look' },
+  MOUTH_RIGHT: { label: '歪嘴向右', desc: 'quirky mouth shifted slightly right thinking look' },
+  BLOW: { label: '鼓腮吹气', desc: 'cute puffed cheeks blowing air expression' },
+  SUCK: { label: '吸腮搞怪', desc: 'playful sucked-in cheeks funny expression' },
+  STRETCH_FACE: { label: '舒展张颌', desc: 'open jaw expressive singing or speaking look' },
+  COMPRESS_FACE: { label: '紧绷皱脸', desc: 'scrunched focused expressive face' },
+  PLATYSMA: { label: '紧张咬牙', desc: 'tense dramatic clenched expression' },
+};
+
+export interface OpenLabRigMeta {
+  ready: boolean;
+  rigReady: boolean;
+  meshSource: OpenLabMeshSource;
+  personaId?: string;
+  personaName?: string;
+  portraitUrl?: string;
+  vertexCount: number;
+  faceCount: number;
+  expressions: OpenLabExpressionMeta[];
+  glbUrl: string;
+}
+
+export interface OpenLabGlbResult {
+  buffer: Buffer;
+  filename: string;
+  vertexCount: number;
+  faceCount: number;
+  targetNames: string[];
+  meshSource: OpenLabMeshSource;
+}
+
+export interface OpenLabControlNetPackResult {
+  id: string;
+  createdAt: string;
+  meshSource: OpenLabMeshSource;
+  personaId?: string;
+  width: number;
+  height: number;
+  yawDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+  expressionWeights: Record<string, number>;
+  clayUrl: string;
+  depthUrl: string;
+  normalUrl: string;
+  maskUrl: string;
+  poseJsonUrl: string;
+  bbox: GnmMultiPassBBox;
+  keypoints: GnmMultiPassKeypoints;
+  timingMs: number;
+}
+
+export interface OpenLabShootResult {
+  id: string;
+  createdAt: string;
+  personaId: string;
+  personaName: string;
+  imageUrl: string;
+  modelLabel?: string;
+  clayUrl: string;
+  depthUrl: string;
+  normalUrl: string;
+  maskUrl: string;
+  yawDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+  expressionSummary: string;
+  timingMs: number;
+}
+
+interface ResolvedOpenLabMesh {
+  baseVertices: Float32Array;
+  faces: Uint32Array;
+  deltas: Map<string, Float32Array>;
+  meshSource: OpenLabMeshSource;
+  cacheKey: string;
+  vertexCount: number;
+  faceCount: number;
+}
+
+const MAX_GLB_CACHE = 8;
+const glbCache = new Map<string, OpenLabGlbResult>();
+
+function resolveOpenLabMesh(labDir: string, personaId?: string): ResolvedOpenLabMesh | null {
+  const rig: OfflineExpressionRig | null = loadOfflineExpressionRig(labDir);
+  const personaObjPath = findPersonaLocalObjPath(labDir, personaId);
+
+  if (personaObjPath) {
+    try {
+      const objMesh = parseObjFile(personaObjPath);
+      if (isRenderableGnmMesh(objMesh)) {
+        const objStat = fs.statSync(personaObjPath);
+        const rigMatches = Boolean(rig && rig.manifest.vertexCount === objMesh.vertexCount);
+        const rigSig = rigMatches && rig ? `${rig.manifest.builtAt}:${rig.deltas.size}` : 'no-rig';
+        return {
+          baseVertices: objMesh.vertices,
+          faces: rigMatches && rig ? rig.faces : objMesh.faces,
+          deltas: rigMatches && rig ? rig.deltas : new Map(),
+          meshSource: 'persona-obj',
+          cacheKey: `persona:${personaObjPath}:${objStat.mtimeMs}:${rigSig}`,
+          vertexCount: objMesh.vertexCount,
+          faceCount: rigMatches && rig ? rig.manifest.faceCount : objMesh.faceCount,
+        };
+      }
+    } catch {
+      // Fall through to offline neutral rig
+    }
+  }
+
+  if (rig && rig.manifest.vertexCount >= 100 && rig.manifest.faceCount >= 100) {
+    return {
+      baseVertices: rig.neutralVertices,
+      faces: rig.faces,
+      deltas: rig.deltas,
+      meshSource: 'offline-neutral',
+      cacheKey: `neutral:${rig.dir}:${rig.manifest.builtAt}:${rig.deltas.size}`,
+      vertexCount: rig.manifest.vertexCount,
+      faceCount: rig.manifest.faceCount,
+    };
+  }
+
+  return null;
+}
+
+function clampDeg(val: unknown, fallback: number, min: number, max: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n * 10) / 10));
+}
+
+function sanitizeExpressionWeights(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = k.trim().toUpperCase();
+    const num = Number(v);
+    if (!key || !Number.isFinite(num) || Math.abs(num) < 0.005) continue;
+    out[key] = Math.round(Math.max(-0.5, Math.min(1.5, num)) * 1000) / 1000;
+  }
+  return out;
+}
+
+function describeExpressionWeights(weights: Record<string, number>): {
+  enDesc: string;
+  zhSummary: string;
+} {
+  const ranked = Object.entries(weights)
+    .filter(([, v]) => v > 0.08)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3);
+
+  if (ranked.length === 0) {
+    return {
+      enDesc: 'calm natural neutral portrait expression with relaxed gaze',
+      zhSummary: '自然平静',
+    };
+  }
+
+  const enParts: string[] = [];
+  const zhParts: string[] = [];
+  for (const [key, val] of ranked) {
+    const meta = OPEN_LAB_EXPRESSION_CATALOG[key];
+    const pct = Math.round(val * 100);
+    if (meta) {
+      enParts.push(`${meta.desc} (${pct}%)`);
+      zhParts.push(`${meta.label} ${pct}%`);
+    } else {
+      enParts.push(`${key.toLowerCase().replace(/_/g, ' ')} (${pct}%)`);
+      zhParts.push(`${key} ${pct}%`);
+    }
+  }
+  return {
+    enDesc: enParts.join(', '),
+    zhSummary: zhParts.join(' · '),
+  };
+}
+
+export function getOpenLabRigMeta(
+  personaId?: string,
+  deps: GnmLabDeps = {}
+): OpenLabRigMeta {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const store = (deps.loadStoreFn ?? loadStore)();
+  const pid = (personaId || '').trim();
+  const persona = pid ? store.personas.find((p) => p.id === pid) : undefined;
+  const resolved = resolveOpenLabMesh(labDir, persona?.id);
+
+  const expressions: OpenLabExpressionMeta[] = resolved
+    ? Array.from(resolved.deltas.keys())
+        .sort()
+        .map((key) => ({
+          key,
+          label: OPEN_LAB_EXPRESSION_CATALOG[key]?.label || key,
+          desc: OPEN_LAB_EXPRESSION_CATALOG[key]?.desc || key.toLowerCase().replace(/_/g, ' '),
+        }))
+    : [];
+
+  const query = persona?.id ? `?personaId=${encodeURIComponent(persona.id)}` : '';
+  return {
+    ready: Boolean(resolved),
+    rigReady: Boolean(resolved && resolved.deltas.size > 0),
+    meshSource: resolved ? resolved.meshSource : 'unavailable',
+    personaId: persona?.id,
+    personaName: persona?.name,
+    portraitUrl: persona ? findPersonaFaceLockImageUrl(persona) || persona.coverImageUrl : undefined,
+    vertexCount: resolved?.vertexCount ?? 0,
+    faceCount: resolved?.faceCount ?? 0,
+    expressions,
+    glbUrl: `/api/labs/gnm/open-lab/rig.glb${query}`,
+  };
+}
+
+export function buildOpenLabGlb(
+  personaId?: string,
+  deps: GnmLabDeps = {}
+): OpenLabGlbResult {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const store = (deps.loadStoreFn ?? loadStore)();
+  const pid = (personaId || '').trim();
+  const persona = pid ? store.personas.find((p) => p.id === pid) : undefined;
+  const resolved = resolveOpenLabMesh(labDir, persona?.id);
+  if (!resolved) {
+    throw new Error('本地离线 3D 骨架尚未就绪，请先在左侧点击「3D 离线引擎」完成初始化');
+  }
+
+  const cached = glbCache.get(resolved.cacheKey);
+  if (cached) {
+    glbCache.delete(resolved.cacheKey);
+    glbCache.set(resolved.cacheKey, cached);
+    return cached;
+  }
+
+  const safeName = (persona?.name || 'gnm-head')
+    .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40) || 'gnm-head';
+
+  const built = buildGnmGlbBinary({
+    name: persona?.id ? `GnmHead_${persona.id}` : 'GnmHead_Neutral',
+    baseVertices: resolved.baseVertices,
+    faces: resolved.faces,
+    deltas: resolved.deltas,
+  });
+
+  const result: OpenLabGlbResult = {
+    buffer: built.buffer,
+    filename: `${safeName}-gnm-rig.glb`,
+    vertexCount: built.vertexCount,
+    faceCount: built.faceCount,
+    targetNames: built.targetNames,
+    meshSource: resolved.meshSource,
+  };
+
+  if (glbCache.size >= MAX_GLB_CACHE) {
+    const oldest = glbCache.keys().next().value;
+    if (oldest) glbCache.delete(oldest);
+  }
+  glbCache.set(resolved.cacheKey, result);
+  return result;
+}
+
+export async function exportOpenLabControlNetPack(
+  params: {
+    personaId?: string;
+    yawDeg?: number;
+    pitchDeg?: number;
+    rollDeg?: number;
+    expressionWeights?: Record<string, number>;
+    width?: number;
+    height?: number;
+  },
+  deps: GnmLabDeps = {}
+): Promise<OpenLabControlNetPackResult> {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const resolved = resolveOpenLabMesh(labDir, params.personaId);
+  if (!resolved) {
+    throw new Error('本地离线 3D 骨架尚未就绪，无法渲染 ControlNet 控制图四件套');
+  }
+
+  const yawDeg = clampDeg(params.yawDeg, 0, -75, 75);
+  const pitchDeg = clampDeg(params.pitchDeg, 0, -45, 45);
+  const rollDeg = clampDeg(params.rollDeg, 0, -40, 40);
+  const width = Math.max(256, Math.min(1024, Math.round(Number(params.width) || 512)));
+  const height = Math.max(256, Math.min(1024, Math.round(Number(params.height) || 640)));
+  const expressionWeights = sanitizeExpressionWeights(params.expressionWeights);
+
+  const rendered = await renderOfflineGnmMultiPass({
+    baseVertices: resolved.baseVertices,
+    faces: resolved.faces,
+    deltas: resolved.deltas,
+    expressionWeights,
+    yawDeg,
+    pitchDeg,
+    rollDeg,
+    width,
+    height,
+  });
+
+  const id = `cn-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+  const relDir = path.join('open-lab-exports', id);
+  const absDir = path.join(labDir, relDir);
+  fs.mkdirSync(absDir, { recursive: true });
+
+  const createdAt = new Date().toISOString();
+  const poseMeta = {
+    id,
+    createdAt,
+    generator: 'AvatorPlat GNM Open 3D Lab',
+    meshSource: resolved.meshSource,
+    personaId: params.personaId || null,
+    resolution: { width, height },
+    poseDeg: { yaw: yawDeg, pitch: pitchDeg, roll: rollDeg },
+    expressionWeights,
+    bbox: rendered.bbox,
+    keypointsNormalized: rendered.keypoints,
+    vertexCount: rendered.vertexCount,
+    faceCount: rendered.faceCount,
+  };
+
+  fs.writeFileSync(path.join(absDir, 'clay.png'), rendered.clayPng);
+  fs.writeFileSync(path.join(absDir, 'depth.png'), rendered.depthPng);
+  fs.writeFileSync(path.join(absDir, 'normal.png'), rendered.normalPng);
+  fs.writeFileSync(path.join(absDir, 'mask.png'), rendered.maskPng);
+  fs.writeFileSync(path.join(absDir, 'pose.json'), JSON.stringify(poseMeta, null, 2), 'utf8');
+
+  const urlPrefix = `/gnm-lab-media/open-lab-exports/${id}`;
+  return {
+    id,
+    createdAt,
+    meshSource: resolved.meshSource,
+    personaId: params.personaId,
+    width,
+    height,
+    yawDeg,
+    pitchDeg,
+    rollDeg,
+    expressionWeights,
+    clayUrl: `${urlPrefix}/clay.png`,
+    depthUrl: `${urlPrefix}/depth.png`,
+    normalUrl: `${urlPrefix}/normal.png`,
+    maskUrl: `${urlPrefix}/mask.png`,
+    poseJsonUrl: `${urlPrefix}/pose.json`,
+    bbox: rendered.bbox,
+    keypoints: rendered.keypoints,
+    timingMs: rendered.timingMs,
+  };
+}
+
+export async function shootFromOpenLabPose(
+  params: {
+    personaId: string;
+    yawDeg?: number;
+    pitchDeg?: number;
+    rollDeg?: number;
+    expressionWeights?: Record<string, number>;
+    sceneNote?: string;
+    aspectRatio?: AspectRatio;
+  },
+  deps: GnmLabDeps = {}
+): Promise<OpenLabShootResult> {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const overlayDir = deps.overlayDir || OVERLAYS_DIR;
+  const store = (deps.loadStoreFn ?? loadStore)();
+  const persona = store.personas.find((p) => p.id === params.personaId);
+  if (!persona) {
+    throw new Error('请先选择一位人设角色');
+  }
+  const faceLockUrl = findPersonaFaceLockImageUrl(persona) || persona.coverImageUrl;
+  if (!faceLockUrl) {
+    throw new Error('当前人设尚未完成锁脸定妆，请先在「定妆锚点」生成锁脸照');
+  }
+
+  const t0 = performance.now();
+  const pack = await exportOpenLabControlNetPack(
+    {
+      personaId: persona.id,
+      yawDeg: params.yawDeg,
+      pitchDeg: params.pitchDeg,
+      rollDeg: params.rollDeg,
+      expressionWeights: params.expressionWeights,
+      width: 512,
+      height: 640,
+    },
+    deps
+  );
+
+  const absDir = path.join(labDir, 'open-lab-exports', pack.id);
+  const clayDataUri = `data:image/png;base64,${fs.readFileSync(path.join(absDir, 'clay.png')).toString('base64')}`;
+  const depthDataUri = `data:image/png;base64,${fs.readFileSync(path.join(absDir, 'depth.png')).toString('base64')}`;
+
+  const { enDesc, zhSummary } = describeExpressionWeights(pack.expressionWeights);
+  const sceneNote =
+    (params.sceneNote || '').trim() ||
+    'natural studio window daylight portrait, crisp editorial lens depth of field, authentic skin texture';
+  const aspectRatio: AspectRatio = params.aspectRatio || '3:4';
+
+  const prompt = renderGnmLabPromptFromDisk({
+    templateName: 'gnm-prior-shoot-guided',
+    slots: {
+      YAW_DEG: String(pack.yawDeg),
+      PITCH_DEG: String(pack.pitchDeg),
+      ROLL_DEG: String(pack.rollDeg),
+      EXPRESSION_DESC: enDesc,
+      SCENE_NOTE: sceneNote,
+    },
+    overlayDir,
+  });
+
+  const settings: ProviderSettings = (deps.getSettingsFn ?? getEffectiveSettings)();
+  const genImage = deps.generateImageFn ?? generateImageWithProvider;
+
+  const genRes = await genImage({
+    prompt,
+    aspectRatio,
+    referenceUrls: [faceLockUrl, clayDataUri, depthDataUri],
+    requireAllReferences: true,
+    inputFidelity: 'high',
+    preferInputFidelitySupport: true,
+    settings,
+  });
+
+  const timingMs = Math.round((performance.now() - t0) * 10) / 10;
+  return {
+    id: pack.id,
+    createdAt: new Date().toISOString(),
+    personaId: persona.id,
+    personaName: persona.name,
+    imageUrl: genRes.imageUrl,
+    modelLabel: genRes.modelLabel,
+    clayUrl: pack.clayUrl,
+    depthUrl: pack.depthUrl,
+    normalUrl: pack.normalUrl,
+    maskUrl: pack.maskUrl,
+    yawDeg: pack.yawDeg,
+    pitchDeg: pack.pitchDeg,
+    rollDeg: pack.rollDeg,
+    expressionSummary: zhSummary,
+    timingMs,
+  };
+}

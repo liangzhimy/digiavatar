@@ -8,6 +8,9 @@ import type {
   GnmOfflineBakeStatusResponse,
   GnmOfflineRenderPreviewResponse,
   GnmPoseAnalysisRecord,
+  OpenLabControlNetPackResult,
+  OpenLabRigMeta,
+  OpenLabShootResult,
   GnmPoseDeg,
   GnmPoseStealRecord,
   GnmPriorRenderRecord,
@@ -2203,6 +2206,48 @@ export const api = {
     expressionIntensity?: number;
   }) =>
     requestJson<GnmOfflineRenderPreviewResponse>('/api/labs/gnm/offline/render-preview', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // ===== 开源 3D 实验室（Open 3D Lab）=====
+  getGnmOpenLabMeta: (personaId?: string) =>
+    requestJson<OpenLabRigMeta>(
+      `/api/labs/gnm/open-lab/meta${personaId ? `?personaId=${encodeURIComponent(personaId)}` : ''}`
+    ),
+
+  getGnmOpenLabGlbUrl: (personaId?: string, download = false) => {
+    const qs = new URLSearchParams();
+    if (personaId) qs.set('personaId', personaId);
+    if (download) qs.set('download', '1');
+    const s = qs.toString();
+    return `/api/labs/gnm/open-lab/rig.glb${s ? `?${s}` : ''}`;
+  },
+
+  exportGnmOpenLabControlNetPack: (body: {
+    personaId?: string;
+    yawDeg: number;
+    pitchDeg: number;
+    rollDeg: number;
+    expressionWeights: Record<string, number>;
+    width?: number;
+    height?: number;
+  }) =>
+    requestJson<{ pack: OpenLabControlNetPackResult }>('/api/labs/gnm/open-lab/controlnet-pack', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  shootGnmOpenLabPose: (body: {
+    personaId: string;
+    yawDeg: number;
+    pitchDeg: number;
+    rollDeg: number;
+    expressionWeights: Record<string, number>;
+    sceneNote?: string;
+    aspectRatio?: AspectRatio;
+  }) =>
+    requestJson<{ result: OpenLabShootResult }>('/api/labs/gnm/open-lab/shoot', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

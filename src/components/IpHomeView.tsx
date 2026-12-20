@@ -27,7 +27,8 @@ export type IpWorkspaceMode =
   | 'asset-hub'
   | 'gnm-lab'
   | 'gnm-stickers'
-  | 'gnm-mirror';
+  | 'gnm-mirror'
+  | 'gnm-open-lab';
 
 export interface IpWorkshopEntry {
   mode: IpWorkspaceMode;
