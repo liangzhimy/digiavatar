@@ -50,6 +50,8 @@ import {
   adjustPhotoShootCandidateExpression,
   normalizePhotoBatchCount,
   normalizePhotoExpressionTweakPreset,
+  PhotoShootInputError,
+  PhotoShootTimeoutError,
   previewPhotoIdeaShots,
   recoverOrphanGeneratingPhotoShoots,
   refinePhotoShootCandidateRealism,
@@ -77,6 +79,9 @@ import {
   searchRealPhotoFeed,
 } from './ip/realPhotoFeedService.js';
 import {
+  COLAB_REFINER_OFFLINE_MESSAGE,
+  ColabRefinerUnavailableError,
+  isColabConnectionError,
   normalizePhotoRealismRefinerStrength,
   probeComfyPhotoRefinerStatus,
 } from './providers/comfyPhotoRefiner.js';
@@ -732,6 +737,17 @@ app.post('/api/photo-feed/similar-by-image', async (req, res) => {
     res.status(400).json({ error: '缺少 imageUrl 参数' });
     return;
   }
+  const fallbackUrl =
+    typeof body.fallbackUrl === 'string' ? body.fallbackUrl.trim() || undefined : undefined;
+  const fallbackImageUrl =
+    typeof body.fallbackImageUrl === 'string'
+      ? body.fallbackImageUrl.trim() || undefined
+      : undefined;
+  const fallbackUrls = Array.isArray(body.fallbackUrls)
+    ? body.fallbackUrls
+        .map((u: unknown) => (typeof u === 'string' ? u.trim() : ''))
+        .filter(Boolean)
+    : undefined;
   const personaId = typeof body.personaId === 'string' ? body.personaId.trim() : '';
   const rawLimit = typeof body.limit === 'number' ? body.limit : Number(body.limit);
   const persona = personaId
@@ -740,8 +756,9 @@ app.post('/api/photo-feed/similar-by-image', async (req, res) => {
   try {
     const result = await findSimilarRealPhotosByImage({
       imageUrl,
-      fallbackImageUrl:
-        typeof body.fallbackImageUrl === 'string' ? body.fallbackImageUrl.trim() : undefined,
+      fallbackImageUrl,
+      fallbackUrl,
+      fallbackUrls,
       persona,
       limit: Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 24,
     });
@@ -815,6 +832,10 @@ app.post('/api/photo-references', async (req, res) => {
     const reference = await savePhotoReference({
       title: typeof body.title === 'string' ? body.title : undefined,
       imageUrl: String(body.imageUrl || '').trim(),
+      fallbackUrl: typeof body.fallbackUrl === 'string' ? body.fallbackUrl.trim() || undefined : undefined,
+      fallbackUrls: Array.isArray(body.fallbackUrls)
+        ? body.fallbackUrls.filter((u: unknown): u is string => typeof u === 'string' && Boolean(u.trim()))
+        : undefined,
       sourceType:
         typeof body.sourceType === 'string'
           ? (body.sourceType as PhotoReferenceSourceType)
@@ -838,8 +859,12 @@ app.post('/api/photo-references/import-url', async (req, res) => {
   try {
     const out = await importReferenceImageFromUrl({
       url: String(body.url || '').trim(),
+      fallbackUrl:
+        typeof body.fallbackUrl === 'string' ? body.fallbackUrl.trim() || undefined : undefined,
       fallbackUrls: Array.isArray(body.fallbackUrls)
-        ? body.fallbackUrls.map((u: unknown) => String(u || '').trim()).filter(Boolean)
+        ? body.fallbackUrls
+            .map((u: unknown) => (typeof u === 'string' ? u.trim() : ''))
+            .filter(Boolean)
         : undefined,
       title: typeof body.title === 'string' ? body.title : undefined,
       saveToCollection: body.saveToCollection === true,
@@ -864,6 +889,10 @@ app.post('/api/photo-references/analyze-dna', async (req, res) => {
   try {
     const out = await analyzeReferenceImageDna({
       imageUrl: String(body.imageUrl || '').trim(),
+      fallbackUrl: typeof body.fallbackUrl === 'string' ? body.fallbackUrl.trim() || undefined : undefined,
+      fallbackUrls: Array.isArray(body.fallbackUrls)
+        ? body.fallbackUrls.filter((u: unknown): u is string => typeof u === 'string' && Boolean(u.trim()))
+        : undefined,
       settings: getEffectiveSettings(),
     });
     res.json(out);
@@ -948,6 +977,15 @@ app.post('/api/photo-shoots/preview-idea', async (req, res) => {
       realismSkillId: typeof body.realismSkillId === 'string' ? body.realismSkillId : undefined,
       styleReferenceImageUrl:
         typeof body.styleReferenceImageUrl === 'string' ? body.styleReferenceImageUrl : undefined,
+      styleReferenceFallbackUrl:
+        typeof body.styleReferenceFallbackUrl === 'string'
+          ? body.styleReferenceFallbackUrl
+          : undefined,
+      styleReferenceFallbackUrls: Array.isArray(body.styleReferenceFallbackUrls)
+        ? body.styleReferenceFallbackUrls.filter(
+            (u: unknown): u is string => typeof u === 'string' && Boolean(u.trim())
+          )
+        : undefined,
       extraStyleReferenceUrls: Array.isArray(body.extraStyleReferenceUrls)
         ? body.extraStyleReferenceUrls
             .filter((u: unknown): u is string => typeof u === 'string' && Boolean(u.trim()))
@@ -965,7 +1003,21 @@ app.post('/api/photo-shoots/preview-idea', async (req, res) => {
     });
     res.json({ preview });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : '拆解多镜头拍摄思路失败' });
+    const msg = err instanceof Error ? err.message : '拆解多镜头拍摄思路失败';
+    if (
+      err instanceof PhotoShootInputError ||
+      /所选个人 IP 不存在|请输入一句拍摄想法|参考图读取失败|无效的图片链接|安全拦截|非安全协议/.test(
+        msg
+      )
+    ) {
+      res.status(400).json({ error: msg });
+      return;
+    }
+    if (err instanceof PhotoShootTimeoutError) {
+      res.status(504).json({ error: msg });
+      return;
+    }
+    res.status(500).json({ error: msg });
   }
 });
 
@@ -1103,12 +1155,15 @@ app.post('/api/photo-shoots', async (req, res) => {
   const user = getRequestUser(req);
   const body = req.body || {};
   const plannedShots = Array.isArray(body.plannedShots) ? body.plannedShots : undefined;
+  const candidStoryMode = body.candidStoryMode === true;
   const batchCount =
     body.batchCount !== undefined
       ? normalizePhotoBatchCount(body.batchCount, 4)
-      : plannedShots && plannedShots.length > 0
-        ? normalizePhotoBatchCount(plannedShots.length, 4)
-        : 4;
+      : candidStoryMode
+        ? 4
+        : plannedShots && plannedShots.length > 0
+          ? normalizePhotoBatchCount(plannedShots.length, 4)
+          : 4;
 
   const charge = billingService.consumeCredit(user.id, batchCount, `场景写真拍摄（${batchCount} 张）`);
   if (!charge.ok) {
@@ -1137,6 +1192,15 @@ app.post('/api/photo-shoots', async (req, res) => {
       productName: typeof body.productName === 'string' ? body.productName : undefined,
       styleReferenceImageUrl:
         typeof body.styleReferenceImageUrl === 'string' ? body.styleReferenceImageUrl : undefined,
+      styleReferenceFallbackUrl:
+        typeof body.styleReferenceFallbackUrl === 'string'
+          ? body.styleReferenceFallbackUrl
+          : undefined,
+      styleReferenceFallbackUrls: Array.isArray(body.styleReferenceFallbackUrls)
+        ? body.styleReferenceFallbackUrls.filter(
+            (u: unknown): u is string => typeof u === 'string' && Boolean(u.trim())
+          )
+        : undefined,
       extraStyleReferenceUrls: Array.isArray(body.extraStyleReferenceUrls)
         ? body.extraStyleReferenceUrls
             .filter((u: unknown): u is string => typeof u === 'string' && Boolean(u.trim()))
@@ -1331,8 +1395,19 @@ app.post('/api/photo-shoots/:id/candidates/:candId/refine-realism', async (req, 
       },
     });
   } catch (err) {
+    if (err instanceof ColabRefinerUnavailableError || isColabConnectionError(err)) {
+      res.status(503).json({
+        error: COLAB_REFINER_OFFLINE_MESSAGE,
+      });
+      return;
+    }
+    const msg = err instanceof Error ? err.message : 'Colab FLUX 实拍精修失败';
+    if (/不存在/.test(msg)) {
+      res.status(404).json({ error: msg });
+      return;
+    }
     res.status(500).json({
-      error: err instanceof Error ? err.message : 'Colab FLUX 实拍精修失败',
+      error: msg,
     });
   }
 });

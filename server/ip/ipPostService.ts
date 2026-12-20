@@ -216,7 +216,7 @@ export async function createIpPostFromPhotoShoot(
     if (picked.length === 0) {
       throw new Error('所选候选图列表为空');
     }
-    readyPhotos = picked.slice(0, 8);
+    readyPhotos = picked.slice(0, 9);
   }
   if (readyPhotos.length === 0) {
     throw new Error('该组写真还没有已生成的图片，请等待出图完成后再带去图文工坊');

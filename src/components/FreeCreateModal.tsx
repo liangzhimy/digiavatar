@@ -20,6 +20,7 @@ const CATEGORY_TABS: Array<{ id: 'all' | PhotoSceneCategory; label: string }> = 
   { id: 'outdoor', label: '户外' },
 ];
 
+const MAX_BATCH_CAMPAIGNS = 6;
 const SHOT_COUNT_OPTIONS = [2, 4, 6] as const;
 
 const DIRECTION_HINTS = [
@@ -187,6 +188,7 @@ export const FreeCreateModal: React.FC<FreeCreateModalProps> = ({
     categoryFilter === 'all' ? scenes : scenes.filter((s) => s.category === categoryFilter);
   const getCampaignShots = (camp: PhotoCampaignIdea) => editedCampaignShots[camp.id] || camp.shots;
   const selectedBatchTotal = selectedCampaignIds.length * batchShotsPerCampaign;
+  const reachedCampaignLimit = selectedCampaignIds.length >= MAX_BATCH_CAMPAIGNS;
 
   return (
     <div
@@ -520,7 +522,9 @@ export const FreeCreateModal: React.FC<FreeCreateModalProps> = ({
                 <div className="ps-campaign-list">
                   <div className="ps-campaign-list-bar">
                     <span className="ip-muted-note">
-                      共 {campaigns.length} 套企划（勾选可批量拍）
+                      共 {campaigns.length} 套企划（单次最多勾选 {MAX_BATCH_CAMPAIGNS} 套
+                      {reachedCampaignLimit ? ` · 已满 ${MAX_BATCH_CAMPAIGNS}/${MAX_BATCH_CAMPAIGNS} 套` : ''}
+                      ）
                     </span>
                     <button
                       type="button"
@@ -539,6 +543,7 @@ export const FreeCreateModal: React.FC<FreeCreateModalProps> = ({
 
                   {campaigns.map((camp) => {
                     const checked = selectedCampaignIds.includes(camp.id);
+                    const disabledByLimit = !checked && reachedCampaignLimit;
                     const expanded = expandedCampaignId === camp.id;
                     const shots = getCampaignShots(camp);
                     const linkedShoot = camp.generatedShootId
@@ -554,7 +559,9 @@ export const FreeCreateModal: React.FC<FreeCreateModalProps> = ({
                           <button
                             type="button"
                             className={`ps-check-box ${checked ? 'checked' : ''}`}
-                            aria-label="勾选加入批量拍摄"
+                            aria-label={disabledByLimit ? '单次最多勾选 6 套' : '勾选加入批量拍摄'}
+                            title={disabledByLimit ? '单次最多勾选 6 套' : checked ? '取消勾选' : '勾选加入批量拍摄'}
+                            disabled={disabledByLimit}
                             onClick={() => onToggleSelectCampaign(camp.id)}
                           >
                             {checked && <IconCheck size={10} />}
@@ -741,18 +748,26 @@ export const FreeCreateModal: React.FC<FreeCreateModalProps> = ({
           {tab === 'idea' ? (
             <>
               <div className="ps-v3-create-count-row">
-                <span className="ip-muted-note">多镜差异化张数</span>
+                <span className="ip-muted-note">
+                  {candidStoryMode ? '多镜差异化张数（微剧情固定 4 镜）' : '多镜差异化张数'}
+                </span>
                 <div className="ps-batch-pills">
-                  {SHOT_COUNT_OPTIONS.map((n) => (
-                    <button
-                      key={n}
-                      type="button"
-                      className={`ps-ratio-pill ${ideaShotCount === n ? 'active' : ''}`}
-                      onClick={() => onIdeaShotCountChange(n)}
-                    >
-                      {n} 张
-                    </button>
-                  ))}
+                  {SHOT_COUNT_OPTIONS.map((n) => {
+                    const disabledByCandid = candidStoryMode && n !== 4;
+                    const isActive = candidStoryMode ? n === 4 : ideaShotCount === n;
+                    return (
+                      <button
+                        key={n}
+                        type="button"
+                        className={`ps-ratio-pill ${isActive ? 'active' : ''}`}
+                        disabled={disabledByCandid}
+                        title={disabledByCandid ? '微剧情固定 4 镜' : undefined}
+                        onClick={() => onIdeaShotCountChange(n)}
+                      >
+                        {n} 张
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
               <div className="ps-v3-create-footer-btns">

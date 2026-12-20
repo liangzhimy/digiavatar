@@ -14,6 +14,11 @@ import type {
 import { normalizeBaseUrl } from './llmProvider.js';
 import { ensureYoliokuImageCached } from '../yolioku/yoliokuService.js';
 import { applyRealCaptureDegrade } from '../services/photoDegrade.js';
+import {
+  fetchSafeExternalImageBuffer,
+  isProxyFeedImagePath,
+  unwrapProxyImageUrl,
+} from './externalImageFetch.js';
 
 export interface GeneratedImageResult {
   imageUrl: string;
@@ -541,17 +546,20 @@ export async function loadImageUrlAsBuffer(imageUrl: string): Promise<Buffer | n
     }
   }
 
-  if (/^https?:\/\//i.test(clean)) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 20_000);
+  if (isProxyFeedImagePath(clean) || /^https?:\/\//i.test(clean)) {
+    const isProxy = isProxyFeedImagePath(clean);
+    const targetUrl = unwrapProxyImageUrl(clean);
+    if (!/^https?:\/\//i.test(targetUrl)) return null;
     try {
-      const resp = await fetch(clean, { signal: ctrl.signal });
-      if (!resp.ok) return null;
-      return Buffer.from(await resp.arrayBuffer());
+      const fetched = await fetchSafeExternalImageBuffer(targetUrl, {
+        timeoutMs: 20_000,
+        maxBytes: 12 * 1024 * 1024,
+        preferProxyCache: isProxy,
+        allowProxyCacheFallback: true,
+      });
+      return fetched.buffer;
     } catch {
       return null;
-    } finally {
-      clearTimeout(timer);
     }
   }
 

@@ -687,6 +687,8 @@ export interface RealPhotoFeedItem {
   previewUrl: string;
   /** 用于点击「拍同款」时服务端采入的高清原图 URL */
   sourceUrl: string;
+  /** 稳定可访问的备选 CDN 图片 URL（如百度 middleURL/thumbURL），原图 403/超时时自动降级 */
+  fallbackUrl?: string;
   width: number;
   height: number;
   aspectRatio: number;
@@ -726,6 +728,7 @@ export interface DailyPhotoPickCard {
   query: string;
   previewUrl: string;
   sourceUrl: string;
+  fallbackUrl?: string;
   recommendedShots: 2 | 4 | 6;
   storylineMode: boolean;
 }

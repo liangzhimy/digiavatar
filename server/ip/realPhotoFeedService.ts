@@ -20,14 +20,17 @@ import {
   formatReferenceDnaSummary,
 } from '../agents/photoShootAgent.js';
 import {
-  ALLOWED_IMAGE_MIMES,
   assertSafeExternalUrl,
   BROWSER_IMAGE_USER_AGENT,
-  buildExternalImageRequestHeaders,
   importReferenceImageFromUrl,
+  unwrapProxyImageUrl,
   type DnsLookupAllFn,
-  readResponseBufferWithLimit,
 } from './photoReferenceService.js';
+import {
+  fetchSafeExternalImageBuffer,
+  isExternalImageSecurityError,
+  registerProxyImageCacheLookup,
+} from '../providers/externalImageFetch.js';
 
 const SEARCH_TIMEOUT_MS = 7_500;
 const FEED_CACHE_TTL_MS = 15 * 60 * 1000;
@@ -45,7 +48,7 @@ const MIN_PHOTO_WIDTH = 420;
 const MIN_PHOTO_HEIGHT = 420;
 
 const NON_REAL_PHOTO_TITLE_RE =
-  /(?:漫画|二次元|插画|手绘|简笔画|铅笔画|豆包|即梦|Midjourney|Stable|AIGC|AI绘画|AI生成|AI美女|AI写真|AI绘图|3D建模|2\.5D|CG|游戏|娱乐平台|博彩|彩票|网页版|app下载|怎么穿|显瘦|微胖|穿搭教程|对比图|三格|四格|六格|九宫格|拼图|水印|公众号|头像|壁纸|表情包|文字|海报|模板|PSD|矢量|素材|教程|步骤|证件照|截图|二维码|广告|动漫|卡通|水彩|油画|素描|线稿|涂鸦|图标|PPT|口罩)/i;
+  /(?:漫画|二次元|插画|手绘|简笔画|铅笔画|豆包|即梦|Midjourney|Stable|AIGC|AI绘画|AI生成|AI美女|AI写真|AI绘图|3D建模|2\.5D|CG|游戏|娱乐平台|博彩|彩票|网页版|app下载|怎么穿|显瘦|微胖|穿搭教程|对比图|三格|四格|六格|九宫格|拼图|水印|公众号|头像|壁纸|表情包|文字|海报|模板|PSD|矢量|素材|教程|步骤|证件照|截图|二维码|广告|动漫|卡通|水彩|油画|素描|线稿|涂鸦|图标|PPT|口罩|刘亦菲|明星|八卦|离异|农村|相亲|新闻|热搜|素颜哭|内娱|曝光|综艺|剧照)/i;
 
 /** 检测明显乱码标题（替换符、私用区字符、UTF-8/GBK 错码串、或成片生僻乱码字） */
 const GARBLED_MOJIBAKE_RE =
@@ -85,6 +88,7 @@ export interface RawRealPhotoCandidate {
   title: string;
   sourceUrl: string;
   previewTargetUrl: string;
+  fallbackUrl?: string;
   width: number;
   height: number;
   sourceEngine: 'baidu' | 'bing' | 'wikimedia' | 'local';
@@ -216,7 +220,31 @@ function setCachedProxyImage(key: string, entry: ProxyCacheEntry): void {
   proxyImageCacheBytes += entry.buffer.byteLength;
 }
 
-// ==================== 文本清洗与人设千人千面匹配 ====================
+function findCachedProxyImageBufferByUrl(targetUrl: string): Buffer | null {
+  let normalized: string;
+  try {
+    normalized = new URL((targetUrl || '').trim()).toString();
+  } catch {
+    return null;
+  }
+  const prefix = `${normalized}::`;
+  const now = Date.now();
+  let best: ProxyCacheEntry | null = null;
+  for (const [k, entry] of proxyImageCache.entries()) {
+    if (!k.startsWith(prefix)) continue;
+    if (entry.expiresAt <= now) {
+      proxyImageCache.delete(k);
+      proxyImageCacheBytes = Math.max(0, proxyImageCacheBytes - entry.buffer.byteLength);
+      continue;
+    }
+    if (!best || entry.width > best.width) {
+      best = entry;
+    }
+  }
+  return best ? best.buffer : null;
+}
+
+registerProxyImageCacheLookup(findCachedProxyImageBufferByUrl);
 
 function decodeBasicHtmlEntities(raw: string): string {
   return raw
@@ -851,6 +879,11 @@ export function filterAndRankRealPhotoItems(
     const idHash = crypto.createHash('sha1').update(dedupSource).digest('hex').slice(0, 12);
     const previewUrl =
       cand.sourceEngine === 'local' ? previewTarget : buildProxyImageUrl(previewTarget);
+    const fallbackCandidate = firstHttpUrl(cand.fallbackUrl, previewTarget);
+    const fallbackUrl =
+      fallbackCandidate && normalizeUrlForDedup(fallbackCandidate) !== dedupSource
+        ? fallbackCandidate
+        : undefined;
 
     accepted.push({
       score,
@@ -859,6 +892,7 @@ export function filterAndRankRealPhotoItems(
         title,
         previewUrl,
         sourceUrl,
+        ...(fallbackUrl ? { fallbackUrl } : {}),
         width,
         height,
         aspectRatio,
@@ -948,6 +982,7 @@ async function fetchFromBaiduImages(
       const firstReplaceObj = replaceList[0]?.ObjURL;
       const previewTargetUrl = firstHttpUrl(row.middleURL, row.hoverURL, row.thumbURL, firstReplaceObj);
       const sourceUrl = firstHttpUrl(firstReplaceObj, row.objURL, row.middleURL, row.hoverURL, row.thumbURL);
+      const baiduCdnFallback = firstHttpUrl(row.middleURL, row.hoverURL, row.thumbURL);
       if (!sourceUrl || !previewTargetUrl) continue;
 
       const width = Number(row.width || 0);
@@ -958,6 +993,7 @@ async function fetchFromBaiduImages(
         title,
         sourceUrl,
         previewTargetUrl,
+        fallbackUrl: baiduCdnFallback && baiduCdnFallback !== sourceUrl ? baiduCdnFallback : undefined,
         width,
         height,
         sourceEngine: 'baidu',
@@ -1017,6 +1053,7 @@ function parseBingAsyncHtml(html: string): RawRealPhotoCandidate[] {
       title,
       sourceUrl,
       previewTargetUrl,
+      fallbackUrl: previewTargetUrl !== sourceUrl ? previewTargetUrl : undefined,
       width,
       height,
       sourceEngine: 'bing',
@@ -1396,79 +1433,19 @@ export async function proxyFeedImage(
   }
 
   const fetchFn = options.fetchFn || fetch;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), PROXY_TIMEOUT_MS);
 
   try {
-    let resp: Response | null = null;
-    for (let hop = 0; hop <= PROXY_MAX_REDIRECTS; hop++) {
-      const candidateResp = await fetchFn(currentUrl.toString(), {
-        method: 'GET',
-        redirect: 'manual',
-        signal: ctrl.signal,
-        headers: buildExternalImageRequestHeaders(currentUrl),
-      });
+    const fetched = await fetchSafeExternalImageBuffer(currentUrl.toString(), {
+      timeoutMs: PROXY_TIMEOUT_MS,
+      maxBytes: PROXY_MAX_BYTES,
+      maxRedirects: PROXY_MAX_REDIRECTS,
+      fetchFn,
+      dnsLookupFn: options.dnsLookupFn,
+      preferProxyCache: false,
+      allowProxyCacheFallback: false,
+    });
 
-      if (
-        candidateResp.status === 301 ||
-        candidateResp.status === 302 ||
-        candidateResp.status === 303 ||
-        candidateResp.status === 307 ||
-        candidateResp.status === 308
-      ) {
-        const location = candidateResp.headers.get('location');
-        if (!location) {
-          throw new ProxyFeedImageError('上游图片重定向地址缺失', 502);
-        }
-        if (hop === PROXY_MAX_REDIRECTS) {
-          throw new ProxyFeedImageError('上游图片重定向次数过多', 502);
-        }
-        const nextUrlStr = new URL(location, currentUrl).toString();
-        try {
-          currentUrl = await assertSafeExternalUrl(nextUrlStr, options.dnsLookupFn);
-        } catch (err) {
-          throw new ProxyFeedImageError(
-            err instanceof Error ? err.message : '重定向目标未通过安全校验',
-            400
-          );
-        }
-        continue;
-      }
-
-      resp = candidateResp;
-      break;
-    }
-
-    if (!resp) {
-      throw new ProxyFeedImageError('未能获取上游图片响应', 502);
-    }
-    if (!resp.ok) {
-      throw new ProxyFeedImageError(`上游图片拉取失败（HTTP ${resp.status}）`, 502);
-    }
-
-    const rawMime = (resp.headers.get('content-type') || '').split(';')[0]?.trim().toLowerCase() || '';
-    if (!ALLOWED_IMAGE_MIMES.has(rawMime)) {
-      throw new ProxyFeedImageError(
-        `上游返回非允许的图片类型（${rawMime || 'unknown'}）`,
-        502
-      );
-    }
-
-    let rawBuffer: Buffer;
-    try {
-      rawBuffer = await readResponseBufferWithLimit(resp, PROXY_MAX_BYTES);
-    } catch (err) {
-      throw new ProxyFeedImageError(
-        err instanceof Error ? err.message : '图片体积超限',
-        502
-      );
-    }
-
-    if (rawBuffer.byteLength === 0) {
-      throw new ProxyFeedImageError('上游图片内容为空', 502);
-    }
-
-    const pipeline = sharp(rawBuffer)
+    const pipeline = sharp(fetched.buffer)
       .rotate()
       .resize({ width: maxWidth, withoutEnlargement: true });
 
@@ -1501,15 +1478,16 @@ export async function proxyFeedImage(
     if (err instanceof ProxyFeedImageError) {
       throw err;
     }
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new ProxyFeedImageError('拉取上游图片超时', 502);
+    if (isExternalImageSecurityError(err)) {
+      throw new ProxyFeedImageError(
+        err instanceof Error ? err.message : '重定向目标未通过安全校验',
+        400
+      );
     }
     throw new ProxyFeedImageError(
       err instanceof Error ? err.message : '代理图片处理失败',
       502
     );
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -1624,18 +1602,6 @@ export function deriveChinesePhotoQueryFromDna(
   return dedupeSpaceWords(parts.join(' '));
 }
 
-function unwrapProxyImageUrl(rawUrl: string): string {
-  const clean = (rawUrl || '').trim();
-  if (!clean.startsWith('/api/photo-feed/proxy-image?')) return clean;
-  try {
-    const parsed = new URL(clean, 'http://localhost');
-    const inner = parsed.searchParams.get('url');
-    return inner && /^https?:\/\//i.test(inner) ? inner : clean;
-  } catch {
-    return clean;
-  }
-}
-
 export interface SimilarPhotoByImageDeps extends RealPhotoFeedDeps {
   extractReferenceDnaFn?: typeof extractReferencePhotoDna;
   importFromUrlFn?: typeof importReferenceImageFromUrl;
@@ -1645,8 +1611,8 @@ export interface SimilarPhotoByImageDeps extends RealPhotoFeedDeps {
 
 /**
  * 以图反搜全网同类真拍（0 生图额度消耗）：
- * - 支持 /media/、/lookbook/、data:image/ 或外部 http(s) 图片 URL；
- * - 外部 URL 走 SSRF 安全 importReferenceImageFromUrl；
+ * - 支持 /media/、/lookbook/、data:image/、/api/photo-feed/proxy-image 或外部 http(s) 图片 URL；
+ * - 外部 URL 走 SSRF 安全 importReferenceImageFromUrl（支持 fallbackUrl/fallbackUrls 多候选自动回退）；
  * - 调用 extractReferencePhotoDna 拆解 4 维摄影基因，模型不可用时优雅降级到人设默认高审美词；
  * - 推导干净简洁的中文高审美摄影词并召回同氛围高清真人实拍图流。
  */
@@ -1654,6 +1620,8 @@ export async function findSimilarRealPhotosByImage(
   input: {
     imageUrl: string;
     fallbackImageUrl?: string;
+    fallbackUrl?: string;
+    fallbackUrls?: string[];
     persona?: PersonaEntity | null;
     limit?: number;
   },
@@ -1663,7 +1631,6 @@ export async function findSimilarRealPhotosByImage(
   if (!rawImageUrl) {
     throw new Error('请提供要反搜同类的参考图地址');
   }
-  const rawFallbackUrl = input.fallbackImageUrl ? unwrapProxyImageUrl(input.fallbackImageUrl) : '';
 
   const limit = Math.max(1, Math.min(48, Math.round(Number(input.limit) || 24)));
   const personaProfile = buildPersonaFeedProfile(input.persona, deps.channelsDir);
@@ -1671,11 +1638,22 @@ export async function findSimilarRealPhotosByImage(
   let analyzableUrl = rawImageUrl;
   if (/^https?:\/\//i.test(rawImageUrl)) {
     const importFn = deps.importFromUrlFn || importReferenceImageFromUrl;
+    const normalizedFallbackUrls = Array.from(
+      new Set(
+        [
+          input.fallbackUrl,
+          input.fallbackImageUrl,
+          ...(Array.isArray(input.fallbackUrls) ? input.fallbackUrls : []),
+        ]
+          .map((u) => (typeof u === 'string' ? unwrapProxyImageUrl(u) : ''))
+          .filter((u) => Boolean(u) && u !== rawImageUrl)
+      )
+    );
     try {
       const imported = await importFn({
         url: rawImageUrl,
-        fallbackUrls:
-          rawFallbackUrl && rawFallbackUrl !== rawImageUrl ? [rawFallbackUrl] : undefined,
+        fallbackUrl: normalizedFallbackUrls[0],
+        fallbackUrls: normalizedFallbackUrls.length > 0 ? normalizedFallbackUrls : undefined,
         saveToCollection: false,
         sourceType: 'web',
       });
@@ -1685,6 +1663,7 @@ export async function findSimilarRealPhotosByImage(
       if (/安全拦截|无效的图片链接|非安全协议/.test(msg)) {
         throw err;
       }
+      console.warn(`[PhotoFeed] 以图反搜采入参考图失败，降级使用人设默认摄影词: ${msg}`);
       analyzableUrl = '';
     }
   }
@@ -1840,6 +1819,7 @@ export async function getDailyPhotoPicksForPersona(
     selectedTopics.slice(0, 3).map(async (topic, idx): Promise<DailyPhotoPickCard> => {
       let previewUrl = '';
       let sourceUrl = '';
+      let fallbackUrl: string | undefined;
       try {
         const res = await searchFn(
           {
@@ -1854,6 +1834,7 @@ export async function getDailyPhotoPicksForPersona(
         if (top && top.previewUrl && top.sourceUrl) {
           previewUrl = top.previewUrl;
           sourceUrl = top.sourceUrl;
+          fallbackUrl = top.fallbackUrl;
         }
       } catch {
         // graceful fallback below
@@ -1863,6 +1844,7 @@ export async function getDailyPhotoPicksForPersona(
         const lb = fallbackLookbook[idx % Math.max(1, fallbackLookbook.length)];
         previewUrl = lb?.imageUrl || '/lookbook/cafe-window.jpg';
         sourceUrl = lb?.imageUrl || '/lookbook/cafe-window.jpg';
+        fallbackUrl = undefined;
       }
 
       const isStoryline = idx === 0;
@@ -1878,6 +1860,7 @@ export async function getDailyPhotoPicksForPersona(
         query: topic.query,
         previewUrl,
         sourceUrl,
+        ...(fallbackUrl ? { fallbackUrl } : {}),
         recommendedShots,
         storylineMode: isStoryline,
       };

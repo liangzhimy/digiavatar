@@ -361,7 +361,7 @@ export const PhotoBestPicksModal: React.FC<PhotoBestPicksModalProps> = ({
                         <button
                           type="button"
                           className="ps-pick-act-btn accent"
-                          title="将这张历史精选设为左侧仿拍氛围参考图，继续裂变同氛围新场景"
+                          title="将这张历史精选设为仿拍氛围参考图，打开拍同款继续裂变新场景"
                           onClick={() => {
                             onUseAsStyleReference({
                               imageUrl: entry.candidate.imageUrl,

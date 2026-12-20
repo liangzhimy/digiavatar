@@ -19,6 +19,39 @@ import { loadImageUrlAsBuffer, saveBufferToMedia } from './imageProvider.js';
 const UA = 'AvatorPlat-Colab-PhotoRefiner/1.0';
 const STATUS_CACHE_TTL_MS = 10_000;
 
+export const COLAB_REFINER_OFFLINE_MESSAGE =
+  'Colab FLUX 算力当前未连接，请先启动 Colab 隧道并在「拍摄偏好」中刷新连接';
+
+export class ColabRefinerUnavailableError extends Error {
+  readonly statusCode = 503;
+
+  constructor(message = COLAB_REFINER_OFFLINE_MESSAGE) {
+    super(message);
+    this.name = 'ColabRefinerUnavailableError';
+  }
+}
+
+export function isColabConnectionError(err: unknown): boolean {
+  if (err instanceof ColabRefinerUnavailableError) return true;
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const cause =
+    err instanceof Error && 'cause' in err ? (err as { cause?: unknown }).cause : undefined;
+  const causeCode =
+    cause && typeof cause === 'object' && 'code' in cause
+      ? String((cause as { code?: unknown }).code || '')
+      : '';
+  const errCode =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const combined = `${msg} ${causeCode} ${errCode}`;
+  return (
+    /fetch failed|ECONNREFUSED|ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|TimeoutError|AbortError/i.test(
+      combined
+    ) || /未在线|无法连接|算力当前未连接|离线/.test(msg)
+  );
+}
+
 export function normalizePhotoRealismRefinerStrength(
   raw: unknown,
   fallback: PhotoRealismRefinerStrength = 'off'
@@ -565,19 +598,28 @@ export async function refinePhotoRealismViaComfy(params: {
     const cfg = loadColabPhotoRefinerConfig(params.overlayDir);
     const preset = cfg.presets[params.strength] || cfg.presets.standard;
 
-    const [ckptRes, loraRes] = await Promise.all([
-      doFetch(`${baseUrl}/object_info/CheckpointLoaderSimple`, {
-        headers: { 'User-Agent': UA },
-        signal: AbortSignal.timeout(10_000),
-      }),
-      doFetch(`${baseUrl}/object_info/LoraLoaderModelOnly`, {
-        headers: { 'User-Agent': UA },
-        signal: AbortSignal.timeout(10_000),
-      }),
-    ]);
+    let ckptRes: Response;
+    let loraRes: Response;
+    try {
+      [ckptRes, loraRes] = await Promise.all([
+        doFetch(`${baseUrl}/object_info/CheckpointLoaderSimple`, {
+          headers: { 'User-Agent': UA },
+          signal: AbortSignal.timeout(10_000),
+        }),
+        doFetch(`${baseUrl}/object_info/LoraLoaderModelOnly`, {
+          headers: { 'User-Agent': UA },
+          signal: AbortSignal.timeout(10_000),
+        }),
+      ]);
+    } catch (err) {
+      if (isColabConnectionError(err)) {
+        throw new ColabRefinerUnavailableError();
+      }
+      throw err;
+    }
 
     if (!ckptRes.ok) {
-      throw new Error(`Colab ComfyUI 未在线或无法连接 (${ckptRes.status})`);
+      throw new ColabRefinerUnavailableError();
     }
     const ckptData = (await ckptRes.json()) as {
       CheckpointLoaderSimple?: { input?: { required?: { ckpt_name?: [string[]] } } };

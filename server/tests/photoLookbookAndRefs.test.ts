@@ -31,7 +31,10 @@ import {
 } from '../ip/photoReferenceService.js';
 import {
   cancelPhotoShootGeneration,
+  canUseParallelShotPipeline,
   getPhotoShootById,
+  PhotoShootTimeoutError,
+  previewPhotoIdeaShots,
   recoverOrphanGeneratingPhotoShoots,
   startBatchCampaignShoots,
   startPhotoShootBackgroundJob,
@@ -436,9 +439,11 @@ test('importReferenceImageFromUrl：原链 403/防盗链时自动解包回退 pr
       }
     );
 
-    assert.equal(requestedUrls.length, 2, '原链 403 后应自动尝试解包后的预览回退链');
-    assert.ok(requestedUrls[0]?.includes('douyinpic.com'));
-    assert.ok(requestedUrls[1]?.includes('img0.baidu.com'));
+    const uniqueRequestedUrls = Array.from(new Set(requestedUrls));
+    assert.equal(uniqueRequestedUrls.length, 2, '原链 403 后应自动尝试解包后的预览回退链');
+    assert.ok(uniqueRequestedUrls[0]?.includes('douyinpic.com'));
+    assert.ok(uniqueRequestedUrls[1]?.includes('img0.baidu.com'));
+    assert.equal(imported.usedFallback, true);
     assert.ok(imported.imageUrl.startsWith('/media/ref-url-'));
     assert.equal(imported.width, 320);
     assert.equal(imported.height, 480);
@@ -931,6 +936,209 @@ test('recoverOrphanGeneratingPhotoShoots：重启残留孤儿写真安全恢复�
     // 二次执行幂等
     const rec2 = recoverOrphanGeneratingPhotoShoots(storePath);
     assert.equal(rec2.recoveredCount, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('importReferenceImageFromUrl 回归：octet-stream 真实 JPEG 放行 + 伪装 HTML 拦截 + 403 无 Referer 重试 + fallbackUrls 降级 + 保留原始 sourceUrl 去重', async () => {
+  const { dir, storePath } = makeTempStorePath('avator-ref-fallback-');
+  const createdFiles: string[] = [];
+  const sampleJpg = await sharp({
+    create: { width: 320, height: 420, channels: 3, background: { r: 210, g: 185, b: 165 } },
+  })
+    .jpeg({ quality: 88 })
+    .toBuffer();
+
+  try {
+    // 1) application/octet-stream 返回真实 JPEG 位图 → 经 sharp 验证放行
+    const octetOk = await importReferenceImageFromUrl(
+      {
+        url: 'https://cdn.example.com/octet-real.jpg',
+        saveToCollection: false,
+      },
+      {
+        customStorePath: storePath,
+        dnsLookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+        fetchFn: async () =>
+          new Response(new Uint8Array(sampleJpg), {
+            status: 200,
+            headers: { 'content-type': 'application/octet-stream' },
+          }),
+      }
+    );
+    assert.ok(octetOk.imageUrl.startsWith('/media/ref-url-'));
+    assert.equal(octetOk.width, 320);
+    assert.equal(octetOk.height, 420);
+    createdFiles.push(path.join(MEDIA_DIR, path.basename(octetOk.imageUrl)));
+
+    // 2) application/octet-stream 伪装 HTML 内容 → 被 sharp 真实位图校验拦截
+    await assert.rejects(
+      () =>
+        importReferenceImageFromUrl(
+          { url: 'https://cdn.example.com/fake-html.bin' },
+          {
+            customStorePath: storePath,
+            dnsLookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+            fetchFn: async () =>
+              new Response('<html><body>403 Forbidden</body></html>', {
+                status: 200,
+                headers: { 'content-type': 'application/octet-stream' },
+              }),
+          }
+        ),
+      /不支持的响应类型/
+    );
+
+    // 3) primary 返回 403（带 Referer 失败，去 Referer 重试成功）
+    const seenReferers: Array<string | null> = [];
+    const retryOk = await importReferenceImageFromUrl(
+      { url: 'https://anti-hotlink.example.com/photo.jpg' },
+      {
+        customStorePath: storePath,
+        dnsLookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+        fetchFn: async (_url, init) => {
+          const headers = new Headers(init?.headers);
+          const ref = headers.get('referer');
+          seenReferers.push(ref);
+          if (ref) {
+            return new Response('forbidden', { status: 403 });
+          }
+          return new Response(new Uint8Array(sampleJpg), {
+            status: 200,
+            headers: { 'content-type': 'image/jpeg' },
+          });
+        },
+      }
+    );
+    assert.equal(seenReferers.length, 2, '应在首次带 Referer 403 后立即发起一次无 Referer 重试');
+    assert.ok(seenReferers[0], '首次请求应带站点友好 Referer');
+    assert.equal(seenReferers[1], null, '二次重试应移除 Referer');
+    createdFiles.push(path.join(MEDIA_DIR, path.basename(retryOk.imageUrl)));
+
+    // 4) primary 彻底 403 → 自动降级 fallbackUrls 成功，且保留原始 sourceUrl 并按 sourceUrl 去重收藏
+    const originalUrl = 'https://strict-origin.example.com/original-hd.jpg';
+    const fallbackCdnUrl = 'https://img1.baidu.com/it/u=fallback_mid&fm=253';
+    const attemptedUrls: string[] = [];
+
+    const firstSaved = await importReferenceImageFromUrl(
+      {
+        url: originalUrl,
+        fallbackUrls: [fallbackCdnUrl],
+        title: '午后咖啡原图',
+        saveToCollection: true,
+        sourceType: 'web',
+      },
+      {
+        customStorePath: storePath,
+        dnsLookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+        fetchFn: async (u) => {
+          const s = String(u);
+          attemptedUrls.push(s);
+          if (s === originalUrl) {
+            return new Response('denied', { status: 403 });
+          }
+          return new Response(new Uint8Array(sampleJpg), {
+            status: 200,
+            headers: { 'content-type': 'application/octet-stream' },
+          });
+        },
+      }
+    );
+    assert.ok(attemptedUrls.includes(originalUrl));
+    assert.ok(attemptedUrls.includes(fallbackCdnUrl));
+    assert.equal(firstSaved.sourceUrl, originalUrl, '降级后仍须保留原始请求 sourceUrl 以对齐前端收藏态');
+    assert.equal(firstSaved.reference?.sourceUrl, originalUrl);
+    createdFiles.push(path.join(MEDIA_DIR, path.basename(firstSaved.imageUrl)));
+
+    // 再次导入同一 originalUrl（落盘为新文件名），savePhotoReference 必须按 sourceUrl 去重不产生重复条目
+    const secondSaved = await savePhotoReference(
+      {
+        title: '午后咖啡更新标题',
+        imageUrl: '/media/another-local-copy.jpg',
+        sourceUrl: originalUrl,
+        sourceType: 'web',
+      },
+      storePath
+    );
+    assert.equal(secondSaved.id, firstSaved.reference?.id, '相同 sourceUrl 再次收藏应去重更新同一条目');
+    assert.equal(listPhotoReferences(storePath).length, 1);
+
+    // 5) 站内 proxy URL 自动解包 + SSRF 防护（loadImageUrlAsBuffer 与 importReferenceImageFromUrl 双重拦截）
+    await assert.rejects(
+      () =>
+        importReferenceImageFromUrl(
+          { url: '/api/photo-feed/proxy-image?url=http%3A%2F%2F127.0.0.1%2Fsecret.jpg' },
+          { customStorePath: storePath }
+        ),
+      /安全拦截/
+    );
+    assert.equal(
+      await loadImageUrlAsBuffer('/api/photo-feed/proxy-image?url=http%3A%2F%2F169.254.169.254%2Flatest'),
+      null
+    );
+    assert.equal(await loadImageUrlAsBuffer('http://127.0.0.1:8080/internal.png'), null);
+  } finally {
+    for (const fp of createdFiles) {
+      if (fs.existsSync(fp)) fs.rmSync(fp, { force: true });
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('canUseParallelShotPipeline 与 previewPhotoIdeaShots：2 镜企划要求 4 张时不截断 + LLM 超时保护', async () => {
+  const twoDrafts = [
+    {
+      id: 'd1',
+      shotTitle: '镜头1',
+      shotType: '近景',
+      sceneDetail: '窗边咖啡',
+      poseAndMood: '自然微笑',
+    },
+    {
+      id: 'd2',
+      shotTitle: '镜头2',
+      shotType: '半身',
+      sceneDetail: '街头漫步',
+      poseAndMood: '松弛回眸',
+    },
+  ];
+  assert.equal(
+    canUseParallelShotPipeline({ plannedShots: twoDrafts, batchCount: 4 }, {}),
+    false,
+    '2 镜企划要求拍 4 张时不得走并行分镜直通截断为 2 张'
+  );
+  assert.equal(
+    canUseParallelShotPipeline({ plannedShots: twoDrafts, batchCount: 2 }, {}),
+    true,
+    '分镜数 >= 请求张数时允许走并行极速管线'
+  );
+
+  const { dir, storePath } = makeTempStorePath('avator-preview-timeout-');
+  try {
+    const persona = seedPersonaInStore(storePath);
+    await assert.rejects(
+      () =>
+        previewPhotoIdeaShots(
+          {
+            personaId: persona.id,
+            ideaBrief: '傍晚天台看日落',
+            shotCount: 4,
+          },
+          {
+            customStorePath: storePath,
+            settingsOverride: FAKE_SETTINGS,
+            previewTimeoutMs: 500,
+            planMultiShotFn: async ({ signal }) => {
+              await new Promise<void>((_resolve, reject) => {
+                signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+              });
+              throw new Error('unreachable');
+            },
+          }
+        ),
+      (err: unknown) => err instanceof PhotoShootTimeoutError && /超时/.test(err.message)
+    );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

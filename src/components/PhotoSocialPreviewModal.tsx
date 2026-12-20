@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { CandidateImage, IpPhotoShootEntity } from '../types.js';
 import { buildPhotoShootZipArchive, triggerBlobDownload } from '../utils/zipPackBuilder.js';
 import {
@@ -47,9 +47,18 @@ export const PhotoSocialPreviewModal: React.FC<PhotoSocialPreviewModalProps> = (
     [initialCandidates]
   );
 
-  // 打开弹窗时初始化预览顺序与默认文案
+  const initializedKeyRef = useRef<string>('');
+
+  // 仅在弹窗从关闭变为打开或切换 shoot.id 时初始化，防止后台 2.2s 轮询重置用户排序/Tab/文案
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initializedKeyRef.current = '';
+      return;
+    }
+    const initKey = `${open}:${shoot.id}`;
+    if (initializedKeyRef.current === initKey) return;
+    initializedKeyRef.current = initKey;
+
     const capped = initialCandidates.slice(0, 9);
     setOrderedIds(capped.map((c) => c.id));
     setSlideIndex(0);

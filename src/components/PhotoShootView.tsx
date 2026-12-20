@@ -128,6 +128,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   const [freeCreateOpen, setFreeCreateOpen] = useState(false);
   const [freeCreateInitialTab, setFreeCreateInitialTab] = useState<FreeCreateTab>('idea');
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [confirmDeleteCand, setConfirmDeleteCand] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
   // 我的灵感夹（全屏瀑布流与拍同款弹层共享收藏状态）
@@ -228,7 +229,10 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
 
   // 点击外部收起「更多」下拉菜单
   useEffect(() => {
-    if (!moreMenuOpen) return;
+    if (!moreMenuOpen) {
+      setConfirmDeleteCand(false);
+      return;
+    }
     const onDown = (e: MouseEvent) => {
       if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
         setMoreMenuOpen(false);
@@ -288,6 +292,8 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     setRecentCompareHint(null);
     setTweakBarOpen(false);
     setMoreMenuOpen(false);
+    setConfirmDeleteCand(false);
+    setSimilarSearchRequest(null);
 
     let cancelled = false;
     setLoadingCampaigns(true);
@@ -439,48 +445,69 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   // 全局 ⌘V 粘贴截图直接呼出「换我拍同款」弹层（若焦点在商品区则粘贴为商品图）
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
+      // 高阶弹层（精选墙 / 发前试发预览 / 放大镜）打开时忽略粘贴，避免把 QuickMimicModal 开在底层遮罩后面
+      if (bestPicksOpen || socialPreviewOpen || lightboxOpen) return;
+
+      let file: File | null = null;
       const items = e.clipboardData?.items;
-      if (!items) return;
-      for (const item of Array.from(items)) {
-        if (item.type.startsWith('image/')) {
-          const file = item.getAsFile();
-          if (!file) continue;
-          const activeEl = document.activeElement;
-          const isProductZone = Boolean(
-            productPasteZoneRef.current &&
-              activeEl &&
-              productPasteZoneRef.current.contains(activeEl)
-          );
-          const reader = new FileReader();
-          reader.onload = () => {
-            const dataUrl = String(reader.result || '');
-            if (isProductZone) {
-              setProductImageUrl(dataUrl);
-              onNotify('已粘贴同框商品 / 道具图');
-            } else {
-              const cleanName = file.name
-                ? file.name.replace(/\.[a-z0-9]{2,5}$/i, '').slice(0, 48)
-                : '剪贴板实拍参考图';
-              setMimicTargets([
-                {
-                  previewUrl: dataUrl,
-                  sourceUrl: dataUrl,
-                  isExternalRemote: false,
-                  title: cleanName || '剪贴板实拍参考图',
-                  sourceType: 'upload',
-                },
-              ]);
-              onNotify('已粘贴截图，点击按钮即可换你的数字人拍同款');
+      if (items) {
+        for (const item of Array.from(items)) {
+          if (item.type.startsWith('image/')) {
+            const candidate = item.getAsFile();
+            if (candidate) {
+              file = candidate;
+              break;
             }
-          };
-          reader.readAsDataURL(file);
-          return;
+          }
         }
       }
+      if (!file && e.clipboardData?.files?.length) {
+        for (const f of Array.from(e.clipboardData.files)) {
+          if (f.type.startsWith('image/')) {
+            file = f;
+            break;
+          }
+        }
+      }
+      if (!file) return;
+
+      e.preventDefault();
+      const activeEl = document.activeElement;
+      const targetEl = e.target as Node | null;
+      const isProductZone = Boolean(
+        settingsDrawerOpen &&
+          productPasteZoneRef.current &&
+          ((activeEl && productPasteZoneRef.current.contains(activeEl)) ||
+            (targetEl && productPasteZoneRef.current.contains(targetEl)))
+      );
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result || '');
+        if (!dataUrl) return;
+        if (isProductZone) {
+          setProductImageUrl(dataUrl);
+          onNotify('已粘贴同框商品 / 道具图');
+        } else {
+          const cleanName = file!.name
+            ? file!.name.replace(/\.[a-z0-9]{2,5}$/i, '').slice(0, 48)
+            : '剪贴板实拍参考图';
+          setMimicTargets([
+            {
+              previewUrl: dataUrl,
+              sourceUrl: dataUrl,
+              isExternalRemote: false,
+              title: cleanName || '剪贴板实拍参考图',
+              sourceType: 'upload',
+            },
+          ]);
+          onNotify('已粘贴截图，点击按钮即可换你的数字人拍同款');
+        }
+      };
+      reader.readAsDataURL(file);
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [onNotify]);
+  }, [onNotify, settingsDrawerOpen, bestPicksOpen, socialPreviewOpen, lightboxOpen]);
 
   if (!persona) {
     return (
@@ -612,10 +639,17 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         setReferences((prev) => [res.reference, ...prev.filter((r) => r.id !== res.reference.id)]);
         onNotify('已收藏到「我的灵感夹」');
       } else {
+        const fallbackUrls = Array.from(
+          new Set(
+            [item.fallbackUrl, item.previewUrl].filter(
+              (u): u is string => Boolean(u && u.trim() && u !== item.sourceUrl)
+            )
+          )
+        );
         const res = await api.importReferenceFromUrl({
           url: item.sourceUrl,
-          fallbackUrls:
-            item.previewUrl && item.previewUrl !== item.sourceUrl ? [item.previewUrl] : undefined,
+          fallbackUrl: item.fallbackUrl || fallbackUrls[0],
+          fallbackUrls: fallbackUrls.length > 0 ? fallbackUrls : undefined,
           title: item.title || item.topicLabel || '全网真人实拍',
           saveToCollection: true,
           sourceType: 'web',
@@ -646,12 +680,17 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         setReferences((prev) => prev.filter((r) => r.id !== existing.id));
         onNotify('已从我的灵感夹移除');
       } else if (target.isExternalRemote) {
+        const fallbackUrls = Array.from(
+          new Set(
+            [target.fallbackUrl, target.previewUrl].filter(
+              (u): u is string => Boolean(u && u.trim() && u !== target.sourceUrl)
+            )
+          )
+        );
         const res = await api.importReferenceFromUrl({
           url: target.sourceUrl,
-          fallbackUrls:
-            target.previewUrl && target.previewUrl !== target.sourceUrl
-              ? [target.previewUrl]
-              : undefined,
+          fallbackUrl: target.fallbackUrl || fallbackUrls[0],
+          fallbackUrls: fallbackUrls.length > 0 ? fallbackUrls : undefined,
           title: target.title || '真人实拍灵感',
           saveToCollection: true,
           sourceType: target.sourceType || 'web',
@@ -674,7 +713,23 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
           category: target.category,
           tags: target.tags,
         });
-        setReferences((prev) => [res.reference, ...prev.filter((r) => r.id !== res.reference.id)]);
+        const saved = res.reference;
+        setReferences((prev) => [saved, ...prev.filter((r) => r.id !== saved.id)]);
+        // 粘贴/上传的 data:image/... 落盘后同步更新 mimicTargets，确保按钮立即切换为「★ 已收藏灵感」且不重复保存
+        if (saved.imageUrl && target.sourceUrl.startsWith('data:image/')) {
+          setMimicTargets((prev) =>
+            prev.map((item) =>
+              item.sourceUrl === target.sourceUrl
+                ? {
+                    ...item,
+                    sourceUrl: saved.imageUrl,
+                    previewUrl: saved.imageUrl,
+                    isExternalRemote: false,
+                  }
+                : item
+            )
+          );
+        }
         onNotify('已收藏到「我的灵感夹」');
       }
     } catch (err) {
@@ -697,6 +752,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   // ==================== 弹层 1：QuickMimicModal 一键拍同款 / 多图情绪板融合 ====================
   const handleShootFromQuickMimic = async (payload: {
     resolvedImageUrl: string;
+    fallbackUrl?: string;
     extraResolvedImageUrls?: string[];
     title: string;
     tweakNote: string;
@@ -736,6 +792,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         productImageUrl,
         productName: productName.trim() || undefined,
         styleReferenceImageUrl: payload.resolvedImageUrl,
+        styleReferenceFallbackUrl: payload.fallbackUrl || undefined,
         extraStyleReferenceUrls: payload.extraResolvedImageUrls,
         styleReferenceMode,
         storylineMode: payload.storylineMode || undefined,
@@ -1043,6 +1100,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   };
 
   const handleLoadCampaignToIdea = (camp: PhotoCampaignIdea) => {
+    setCandidStoryMode(false);
     setIdeaBrief(`${camp.title}：${camp.sceneSetting}（${camp.lightingMood}）`);
     setOutfitNote(camp.outfitSuggestion || '');
     setAspectRatio((prev) => resolveCampaignShootAspectRatio(prev, camp.recommendedAspectRatio));
@@ -1066,9 +1124,14 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   };
 
   const toggleSelectCampaign = (id: string) => {
-    setSelectedCampaignIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+    setSelectedCampaignIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.length >= 6) {
+        onNotify('单次最多勾选 6 套企划');
+        return prev;
+      }
+      return [...prev, id];
+    });
   };
 
   // ==================== 暗房成片与精修操作 ====================
@@ -1122,7 +1185,9 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         productImageUrl: shoot.productImageUrl,
         productName: shoot.productName,
         styleReferenceImageUrl: shoot.styleReferenceImageUrl,
+        extraStyleReferenceUrls: shoot.extraStyleReferenceUrls,
         styleReferenceMode: shoot.styleReferenceMode,
+        storylineMode: shoot.storylineMode || undefined,
         realismSkillId: selectedRealismSkillId || shoot.realismSkillId || undefined,
         colabRefinerStrength:
           colabRefinerStrength !== 'off'
@@ -1332,6 +1397,15 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   ) => {
     if (!activeShoot || !activeCandidate || busyLabel) return;
     setMoreMenuOpen(false);
+    if (!colabStatus?.ready) {
+      setSettingsDrawerOpen(true);
+      onNotify(
+        colabStatus?.online
+          ? 'Colab FLUX 缺少所需模型，已打开「拍摄偏好」查看连接状态'
+          : 'Colab FLUX 算力暂未连接，已为你打开「拍摄偏好」查看并刷新连接状态'
+      );
+      return;
+    }
     const strength: Exclude<PhotoRealismRefinerStrength, 'off'> =
       overrideStrength || (colabRefinerStrength === 'off' ? 'standard' : colabRefinerStrength);
     const labelMap = { light: '轻度去塑料感', standard: '标准手机真拍', deep: '深度洗 AI 味' };
@@ -1473,7 +1547,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         {
           previewUrl: shoot.styleReferenceImageUrl,
           sourceUrl: shoot.styleReferenceImageUrl,
-          isExternalRemote: false,
+          isExternalRemote: /^https?:\/\//i.test(shoot.styleReferenceImageUrl),
           title: shoot.title || '历史同款参考图',
           sourceType: 'upload',
           initialTweakNote: shoot.customPromptNote || '',
@@ -1482,7 +1556,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         ...(shoot.extraStyleReferenceUrls || []).slice(0, 2).map((u, idx) => ({
           previewUrl: u,
           sourceUrl: u,
-          isExternalRemote: false,
+          isExternalRemote: /^https?:\/\//i.test(u),
           title: `情绪板参考 ${idx + 2}`,
           sourceType: 'upload' as const,
         })),
@@ -1761,10 +1835,44 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                           </button>
                         </>
                       )
+                    ) : isActiveShootGenerating ? (
+                      <div className="champagne-empty-inner" aria-hidden="true" />
                     ) : (
-                      <div className="champagne-empty-inner">
-                        <div className="spinner-ring" />
-                        <p className="champagne-sub">正在准备拍摄画面…</p>
+                      <div
+                        className="champagne-empty-inner ps-v3-aborted-card"
+                        data-testid="photo-shoot-aborted-state"
+                      >
+                        <div className="ps-v3-aborted-icon">
+                          <IconAlert size={22} />
+                        </div>
+                        <h3 className="ps-v3-aborted-title">
+                          {activeShoot?.generationStatus === 'error'
+                            ? '本次拍摄已中止 / 未完成'
+                            : '本次拍摄未生成成片'}
+                        </h3>
+                        <p className="champagne-sub ps-v3-aborted-desc">
+                          {activeShoot?.generationError || '本次拍摄未生成成片'}
+                        </p>
+                        <div className="ps-v3-aborted-actions">
+                          <button
+                            type="button"
+                            className="btn-flat primary"
+                            onClick={() => setWorkspaceView('feed')}
+                          >
+                            <IconSparkles size={13} />
+                            <span>去逛灵感再拍</span>
+                          </button>
+                          {activeShoot && (
+                            <button
+                              type="button"
+                              className="btn-flat ps-v3-aborted-del-btn"
+                              onClick={() => void handleDeleteWholeShoot(activeShoot.id)}
+                            >
+                              <IconTrash size={13} />
+                              <span>删除此空记录</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     )}
 
@@ -2253,7 +2361,11 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                                       colabStatus?.ready ? 'online' : 'offline'
                                     }`}
                                   />
-                                  <span>Colab FLUX 真拍洗 AI</span>
+                                  <span>
+                                    {colabStatus?.ready
+                                      ? 'Colab FLUX 真拍洗 AI'
+                                      : 'Colab FLUX 真拍洗 AI（未连接）'}
+                                  </span>
                                 </button>
                                 <button
                                   type="button"
@@ -2279,11 +2391,21 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                                 <button
                                   type="button"
                                   role="menuitem"
-                                  className="ps-v3-more-item danger"
-                                  onClick={() => void handleDeleteCandidate()}
+                                  className={`ps-v3-more-item danger ${
+                                    confirmDeleteCand ? 'confirming' : ''
+                                  }`}
+                                  data-testid="darkroom-delete-candidate-btn"
+                                  onClick={() => {
+                                    if (!confirmDeleteCand) {
+                                      setConfirmDeleteCand(true);
+                                      return;
+                                    }
+                                    setConfirmDeleteCand(false);
+                                    void handleDeleteCandidate();
+                                  }}
                                 >
                                   <IconTrash size={13} />
-                                  <span>删除当前张</span>
+                                  <span>{confirmDeleteCand ? '确认删除这张？' : '删除当前张'}</span>
                                 </button>
                               </div>
                             )}
@@ -2566,17 +2688,31 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         onClose={() => setFreeCreateOpen(false)}
         onIdeaBriefChange={(v) => {
           setIdeaBrief(v);
-          if (previewShots.length > 0) setPreviewShots([]);
+          setPreviewShots([]);
+          setPreviewSummary('');
+          setPreviewSeriesTitle('');
         }}
-        onIdeaShotCountChange={setIdeaShotCount}
-        onSelectedSceneIdChange={setSelectedSceneId}
+        onIdeaShotCountChange={(n) => {
+          setIdeaShotCount(n);
+          setPreviewShots([]);
+          setPreviewSummary('');
+          setPreviewSeriesTitle('');
+        }}
+        onSelectedSceneIdChange={(id) => {
+          setSelectedSceneId(id);
+          setPreviewShots([]);
+          setPreviewSummary('');
+          setPreviewSeriesTitle('');
+        }}
         onToggleCandidStoryMode={() => {
           setCandidStoryMode((v) => {
             const next = !v;
             if (next) setIdeaShotCount(4);
             return next;
           });
-          if (previewShots.length > 0) setPreviewShots([]);
+          setPreviewShots([]);
+          setPreviewSummary('');
+          setPreviewSeriesTitle('');
         }}
         onPreviewShotsChange={setPreviewShots}
         onClearPreviewShots={() => {

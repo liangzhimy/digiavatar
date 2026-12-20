@@ -64,9 +64,15 @@ import {
   type GeneratedImageResult,
 } from '../providers/imageProvider.js';
 import {
+  ColabRefinerUnavailableError,
+  isColabConnectionError,
   normalizePhotoRealismRefinerStrength,
   refinePhotoRealismViaComfy,
 } from '../providers/comfyPhotoRefiner.js';
+import {
+  importReferenceImageFromUrl,
+  isExternalOrProxyImageUrl,
+} from './photoReferenceService.js';
 import {
   getPersonaGnmIdentityPack,
   getPersonaGnmIdentityVectorOffline,
@@ -79,16 +85,38 @@ import {
   probeGnmWorkerHealth,
 } from '../gnmLab/gnmWorkerClient.js';
 
+export class PhotoShootInputError extends Error {
+  readonly statusCode = 400;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'PhotoShootInputError';
+  }
+}
+
+export class PhotoShootTimeoutError extends Error {
+  readonly statusCode = 504;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'PhotoShootTimeoutError';
+  }
+}
+
+const PREVIEW_IDEA_TIMEOUT_MS = 25_000;
+
 export interface PhotoShootDeps {
   planPromptFn?: typeof planPhotoShootPrompt;
   planMultiShotFn?: typeof planMultiShotPhotoShoot;
   planCampaignsFn?: typeof planPhotoCampaignIdeas;
   extractReferenceDnaFn?: typeof extractReferencePhotoDna;
+  importReferenceImageFromUrlFn?: typeof importReferenceImageFromUrl;
   generateImageFn?: typeof generateImageWithProvider;
   refineRealismFn?: typeof refinePhotoRealismViaComfy;
   runQaFn?: typeof runPhotoShootVisionQa;
   customStorePath?: string;
   settingsOverride?: ProviderSettings;
+  previewTimeoutMs?: number;
   gnmLabDir?: string;
   overlayDir?: string;
   gnmTunnelFile?: string;
@@ -456,13 +484,48 @@ export async function generateAndSavePhotoCampaigns(
   return { batchTheme: out.batchTheme, campaigns: out.campaigns };
 }
 
+async function normalizeAndPersistSingleRefUrl(
+  rawUrl: string | undefined,
+  opts: {
+    prefix: string;
+    fallbackUrl?: string;
+    fallbackUrls?: string[];
+    importFn?: typeof importReferenceImageFromUrl;
+  }
+): Promise<string | undefined> {
+  const clean = (rawUrl || '').trim();
+  if (!clean) return undefined;
+  if (clean.startsWith('data:image/')) {
+    return saveDataUrlToMedia(clean, opts.prefix);
+  }
+  if (isExternalOrProxyImageUrl(clean)) {
+    const doImport = opts.importFn || importReferenceImageFromUrl;
+    try {
+      const imported = await doImport({
+        url: clean,
+        fallbackUrl: opts.fallbackUrl,
+        fallbackUrls: opts.fallbackUrls,
+        saveToCollection: false,
+        sourceType: 'web',
+      });
+      return imported.imageUrl;
+    } catch (err) {
+      throw new PhotoShootInputError(
+        err instanceof Error ? `参考图读取失败：${err.message}` : '参考图无法读取，请换一张图或重新上传'
+      );
+    }
+  }
+  return clean;
+}
+
 /**
  * 自由想法裂变预览：用户输入一句话想法，由多镜导演 Agent 裂变为 N 张不同景别/背景/动作的分镜草案
  * （仅返回创作者可读字段，零底层工程提示词泄露、0 生图额度消耗）。
  */
 async function normalizeAndPersistExtraStyleRefs(
   rawUrls?: string[],
-  primaryUrl?: string
+  primaryUrl?: string,
+  importFn?: typeof importReferenceImageFromUrl
 ): Promise<string[]> {
   if (!Array.isArray(rawUrls) || rawUrls.length === 0) return [];
   const seen = new Set<string>();
@@ -472,15 +535,19 @@ async function normalizeAndPersistExtraStyleRefs(
   const out: string[] = [];
   for (const item of rawUrls) {
     if (out.length >= 2) break;
-    let clean = typeof item === 'string' ? item.trim() : '';
-    if (!clean || seen.has(clean)) continue;
-    seen.add(clean);
-    if (clean.startsWith('data:image/')) {
-      clean = await saveDataUrlToMedia(clean, 'shoot-moodboard-ref');
-      if (seen.has(clean)) continue;
-      seen.add(clean);
+    const raw = typeof item === 'string' ? item.trim() : '';
+    if (!raw || seen.has(raw)) continue;
+    seen.add(raw);
+    const persisted = await normalizeAndPersistSingleRefUrl(raw, {
+      prefix: 'shoot-moodboard-ref',
+      importFn,
+    });
+    if (!persisted) continue;
+    if (persisted !== raw) {
+      if (seen.has(persisted)) continue;
+      seen.add(persisted);
     }
-    out.push(clean);
+    out.push(persisted);
   }
   return out;
 }
@@ -496,6 +563,8 @@ export async function previewPhotoIdeaShots(
     shotCount?: number;
     realismSkillId?: string;
     styleReferenceImageUrl?: string;
+    styleReferenceFallbackUrl?: string;
+    styleReferenceFallbackUrls?: string[];
     extraStyleReferenceUrls?: string[];
     styleReferenceMode?: PhotoReferenceFusionMode;
     storylineMode?: boolean;
@@ -511,24 +580,30 @@ export async function previewPhotoIdeaShots(
 }> {
   const store = loadStore(deps.customStorePath);
   const persona = store.personas.find((p) => p.id === input.personaId);
-  if (!persona) throw new Error('所选个人 IP 不存在');
+  if (!persona) throw new PhotoShootInputError('所选个人 IP 不存在');
 
   const ideaBrief = (input.ideaBrief || '').trim();
   const scene = input.sceneId ? getPhotoSceneTemplateById(input.sceneId) : null;
-  let styleReferenceImageUrl = (input.styleReferenceImageUrl || '').trim() || undefined;
-  if (styleReferenceImageUrl && styleReferenceImageUrl.startsWith('data:image/')) {
-    styleReferenceImageUrl = await saveDataUrlToMedia(styleReferenceImageUrl, 'shoot-style-ref');
-  }
+  const styleReferenceImageUrl = await normalizeAndPersistSingleRefUrl(
+    input.styleReferenceImageUrl,
+    {
+      prefix: 'shoot-style-ref',
+      fallbackUrl: input.styleReferenceFallbackUrl,
+      fallbackUrls: input.styleReferenceFallbackUrls,
+      importFn: deps.importReferenceImageFromUrlFn,
+    }
+  );
   const extraStyleReferenceUrls = await normalizeAndPersistExtraStyleRefs(
     input.extraStyleReferenceUrls,
-    styleReferenceImageUrl
+    styleReferenceImageUrl,
+    deps.importReferenceImageFromUrlFn
   );
   const hasAnyStyleRef = Boolean(styleReferenceImageUrl || extraStyleReferenceUrls.length > 0);
   const styleReferenceMode = hasAnyStyleRef
     ? normalizePhotoReferenceFusionMode(input.styleReferenceMode)
     : undefined;
   if (!ideaBrief && !scene && !hasAnyStyleRef) {
-    throw new Error('请输入一句拍摄想法、上传实拍参考图，或选择一个经典场景种子');
+    throw new PhotoShootInputError('请输入一句拍摄想法、上传实拍参考图，或选择一个经典场景种子');
   }
 
   const platform = input.platformId ? getIpPlatformCardById(input.platformId) : null;
@@ -557,28 +632,63 @@ export async function previewPhotoIdeaShots(
   const settings = deps.settingsOverride || getEffectiveSettings();
   const multiFn = deps.planMultiShotFn || planMultiShotPhotoShoot;
   const extractDnaFn = deps.extractReferenceDnaFn || extractReferencePhotoDna;
-  const styleReferenceDna = styleReferenceImageUrl
-    ? await extractDnaFn({ imageUrl: styleReferenceImageUrl, settings })
-    : null;
+  const timeoutMs = Math.max(500, deps.previewTimeoutMs ?? PREVIEW_IDEA_TIMEOUT_MS);
 
-  const planned = await multiFn({
-    persona,
-    ideaBrief: ideaBrief || undefined,
-    sceneId: scene?.id,
-    platformId: platform?.id,
-    aspectRatio,
-    shotCount,
-    outfitNote: (input.outfitNote || '').trim() || undefined,
-    realismSkillId: input.realismSkillId,
-    styleReferenceMode,
-    styleReferenceDna,
-    storylineMode,
-    gnmAngleProfile: gnmPack?.status === 'ready' ? gnmPack.anglePreference : null,
-    candidStoryMode,
-    availableMultiviewAngles,
-    slots,
-    settings,
+  const timeoutCtrl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      timeoutCtrl.abort(new Error('PREVIEW_IDEA_TIMEOUT'));
+      reject(
+        new PhotoShootTimeoutError(
+          `AI 拆解分镜思路超时（${Math.round(timeoutMs / 1000)}秒），请稍后重试或简化拍摄想法`
+        )
+      );
+    }, timeoutMs);
   });
+
+  const runPreview = async () => {
+    const styleReferenceDna = styleReferenceImageUrl
+      ? await extractDnaFn({ imageUrl: styleReferenceImageUrl, settings })
+      : null;
+
+    return multiFn({
+      persona,
+      ideaBrief: ideaBrief || undefined,
+      sceneId: scene?.id,
+      platformId: platform?.id,
+      aspectRatio,
+      shotCount,
+      outfitNote: (input.outfitNote || '').trim() || undefined,
+      realismSkillId: input.realismSkillId,
+      styleReferenceMode,
+      styleReferenceDna,
+      storylineMode,
+      gnmAngleProfile: gnmPack?.status === 'ready' ? gnmPack.anglePreference : null,
+      candidStoryMode,
+      availableMultiviewAngles,
+      slots,
+      settings,
+      signal: timeoutCtrl.signal,
+    });
+  };
+
+  let planned: Awaited<ReturnType<typeof multiFn>>;
+  try {
+    planned = await Promise.race([runPreview(), timeoutPromise]);
+  } catch (err) {
+    if (err instanceof PhotoShootTimeoutError) {
+      throw err;
+    }
+    if (timeoutCtrl.signal.aborted) {
+      throw new PhotoShootTimeoutError(
+        `AI 拆解分镜思路超时（${Math.round(timeoutMs / 1000)}秒），请稍后重试或简化拍摄想法`
+      );
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 
   return {
     seriesTitle: planned.seriesTitle,
@@ -1087,6 +1197,8 @@ export interface CreatePhotoShootInput {
   productImageUrl?: string;
   productName?: string;
   styleReferenceImageUrl?: string;
+  styleReferenceFallbackUrl?: string;
+  styleReferenceFallbackUrls?: string[];
   extraStyleReferenceUrls?: string[];
   styleReferenceMode?: PhotoReferenceFusionMode;
   storylineMode?: boolean;
@@ -1121,6 +1233,8 @@ interface PreparedShootContext {
   productImageUrl?: string;
   productName?: string;
   styleReferenceImageUrl?: string;
+  styleReferenceFallbackUrl?: string;
+  styleReferenceFallbackUrls?: string[];
   extraStyleReferenceUrls?: string[];
   styleReferenceMode?: PhotoReferenceFusionMode;
   styleReferenceDna?: PhotoReferenceDna | null;
@@ -1151,12 +1265,13 @@ async function prepareShootContext(
   input: CreatePhotoShootInput,
   customStorePath?: string,
   gnmLabDir?: string,
-  overlayDir?: string
+  overlayDir?: string,
+  importFn?: typeof importReferenceImageFromUrl
 ): Promise<PreparedShootContext> {
   const store = loadStore(customStorePath);
   const persona = store.personas.find((p) => p.id === input.personaId);
   if (!persona) {
-    throw new Error('所选个人 IP 不存在');
+    throw new PhotoShootInputError('所选个人 IP 不存在');
   }
 
   const existingCampaign = input.campaignId
@@ -1177,13 +1292,19 @@ async function prepareShootContext(
       : existingCampaign?.shots
   );
 
-  let styleReferenceImageUrl = (input.styleReferenceImageUrl || '').trim() || undefined;
-  if (styleReferenceImageUrl && styleReferenceImageUrl.startsWith('data:image/')) {
-    styleReferenceImageUrl = await saveDataUrlToMedia(styleReferenceImageUrl, 'shoot-style-ref');
-  }
+  const styleReferenceImageUrl = await normalizeAndPersistSingleRefUrl(
+    input.styleReferenceImageUrl,
+    {
+      prefix: 'shoot-style-ref',
+      fallbackUrl: input.styleReferenceFallbackUrl,
+      fallbackUrls: input.styleReferenceFallbackUrls,
+      importFn,
+    }
+  );
   const extraStyleReferenceUrls = await normalizeAndPersistExtraStyleRefs(
     input.extraStyleReferenceUrls,
-    styleReferenceImageUrl
+    styleReferenceImageUrl,
+    importFn
   );
   const hasAnyStyleRef = Boolean(styleReferenceImageUrl || extraStyleReferenceUrls.length > 0);
   const styleReferenceMode = hasAnyStyleRef
@@ -1234,10 +1355,10 @@ async function prepareShootContext(
   const effectivePlannedShots =
     plannedShots.length > requestedCount ? plannedShots.slice(0, requestedCount) : plannedShots;
 
-  let productImageUrl = (input.productImageUrl || '').trim() || undefined;
-  if (productImageUrl && productImageUrl.startsWith('data:image/')) {
-    productImageUrl = await saveDataUrlToMedia(productImageUrl, 'shoot-product');
-  }
+  const productImageUrl = await normalizeAndPersistSingleRefUrl(input.productImageUrl, {
+    prefix: 'shoot-product',
+    importFn,
+  });
   const productName = (input.productName || '').trim().slice(0, 60) || undefined;
   const outfitNote =
     (input.outfitNote || existingCampaign?.outfitSuggestion || '').trim().slice(0, 200) || undefined;
@@ -1687,11 +1808,15 @@ async function executeShotsWithStreamingPersistence(params: {
   return { executedCandidates, errors };
 }
 
-function canUseParallelShotPipeline(
-  prep: PreparedShootContext,
+export function canUseParallelShotPipeline(
+  prep: Pick<PreparedShootContext, 'plannedShots' | 'batchCount'>,
   deps: PhotoShootDeps
 ): boolean {
-  return !deps.planMultiShotFn && prep.plannedShots.length > 0;
+  return (
+    !deps.planMultiShotFn &&
+    prep.plannedShots.length > 0 &&
+    prep.plannedShots.length >= prep.batchCount
+  );
 }
 
 /**
@@ -1867,7 +1992,8 @@ export async function createAndGeneratePhotoShoot(
     input,
     deps.customStorePath,
     deps.gnmLabDir,
-    deps.overlayDir
+    deps.overlayDir,
+    deps.importReferenceImageFromUrlFn
   );
   const settings = deps.settingsOverride || getEffectiveSettings();
   const genFn = deps.generateImageFn || generateImageWithProvider;
@@ -2072,7 +2198,8 @@ export async function startPhotoShootBackgroundJob(
     input,
     deps.customStorePath,
     deps.gnmLabDir,
-    deps.overlayDir
+    deps.overlayDir,
+    deps.importReferenceImageFromUrlFn
   );
   const { controller, cleanup } = createLinkedAbortController(prep.signal);
   prep.signal = controller.signal;
@@ -2425,14 +2552,14 @@ export async function startBatchCampaignShoots(
     throw new Error('请至少勾选 1 套拍摄企划');
   }
 
-  let sharedProductUrl = (input.productImageUrl || '').trim() || undefined;
-  if (sharedProductUrl && sharedProductUrl.startsWith('data:image/')) {
-    sharedProductUrl = await saveDataUrlToMedia(sharedProductUrl, 'shoot-product');
-  }
-  let sharedStyleRefUrl = (input.styleReferenceImageUrl || '').trim() || undefined;
-  if (sharedStyleRefUrl && sharedStyleRefUrl.startsWith('data:image/')) {
-    sharedStyleRefUrl = await saveDataUrlToMedia(sharedStyleRefUrl, 'shoot-style-ref');
-  }
+  const sharedProductUrl = await normalizeAndPersistSingleRefUrl(input.productImageUrl, {
+    prefix: 'shoot-product',
+    importFn: deps.importReferenceImageFromUrlFn,
+  });
+  const sharedStyleRefUrl = await normalizeAndPersistSingleRefUrl(input.styleReferenceImageUrl, {
+    prefix: 'shoot-style-ref',
+    importFn: deps.importReferenceImageFromUrlFn,
+  });
   const sharedStyleRefMode = sharedStyleRefUrl
     ? normalizePhotoReferenceFusionMode(input.styleReferenceMode)
     : undefined;
@@ -2477,7 +2604,8 @@ export async function startBatchCampaignShoots(
       },
       deps.customStorePath,
       deps.gnmLabDir,
-      deps.overlayDir
+      deps.overlayDir,
+      deps.importReferenceImageFromUrlFn
     );
     const controller = new AbortController();
     prep.signal = controller.signal;
@@ -2972,13 +3100,21 @@ export async function refinePhotoShootCandidateRealism(
     .filter(Boolean)
     .join(', ');
 
-  const result = await refineFn({
-    sourceImageUrl: targetCand.imageUrl,
-    strength: effectiveStrength,
-    sceneCue,
-    sourceCandidateId: targetCand.id,
-    customBaseUrl: params.customBaseUrl,
-  });
+  let result: Awaited<ReturnType<typeof refineFn>>;
+  try {
+    result = await refineFn({
+      sourceImageUrl: targetCand.imageUrl,
+      strength: effectiveStrength,
+      sceneCue,
+      sourceCandidateId: targetCand.id,
+      customBaseUrl: params.customBaseUrl,
+    });
+  } catch (err) {
+    if (isColabConnectionError(err)) {
+      throw new ColabRefinerUnavailableError();
+    }
+    throw err;
+  }
 
   const now = new Date().toISOString();
   const baseShotTitle = (targetCand.shotTitle || shoot.sceneName || '场景写真').replace(
@@ -3011,6 +3147,7 @@ export async function refinePhotoShootCandidateRealism(
           status: 'pending',
           summary: '正在后台复核 Colab 实拍精修效果…',
           issues: [],
+          runVersion: 1,
           checkedAt: now,
           rubricSource: 'ip-photo-qa',
         }
@@ -3040,6 +3177,7 @@ export async function refinePhotoShootCandidateRealism(
         productImageUrl: shoot.productImageUrl,
         sceneName: shoot.sceneName,
         aspectRatio: shoot.aspectRatio,
+        expectedRunVersions: new Map([[refinedCandidate.id, 1]]),
         visualStyle: shoot.visualStyle,
         realismSkillId: shoot.realismSkillId,
         settings,

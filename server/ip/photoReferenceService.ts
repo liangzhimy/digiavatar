@@ -1,6 +1,4 @@
 import crypto from 'node:crypto';
-import dns from 'node:dns/promises';
-import net from 'node:net';
 import sharp from 'sharp';
 import type {
   PhotoReferenceDna,
@@ -12,8 +10,39 @@ import type {
 } from '../types.js';
 import { getEffectiveSettings, loadStore, mutateStore } from '../store.js';
 import { saveBufferToMedia, saveDataUrlToMedia } from '../providers/imageProvider.js';
+import {
+  ALLOWED_IMAGE_MIMES,
+  assertSafeExternalUrl,
+  assertSafeRemoteImageUrl,
+  BROWSER_IMAGE_USER_AGENT,
+  buildExternalImageRequestHeaders,
+  buildFriendlyRefererForUrl,
+  defaultDnsLookupAll,
+  fetchSafeExternalImageBuffer,
+  isBlockedIpAddress,
+  isExternalImageSecurityError,
+  isExternalOrProxyImageUrl,
+  isProxyFeedImagePath,
+  readResponseBufferWithLimit,
+  unwrapProxyImageUrl,
+  type DnsLookupAllFn,
+} from '../providers/externalImageFetch.js';
 import { extractReferencePhotoDna } from '../agents/photoShootAgent.js';
 import { loadPhotoLookbookItems } from '../skills/skillRegistry.js';
+
+export {
+  ALLOWED_IMAGE_MIMES,
+  assertSafeExternalUrl,
+  assertSafeRemoteImageUrl,
+  BROWSER_IMAGE_USER_AGENT,
+  buildExternalImageRequestHeaders,
+  buildFriendlyRefererForUrl,
+  isBlockedIpAddress,
+  isExternalOrProxyImageUrl,
+  readResponseBufferWithLimit,
+  unwrapProxyImageUrl,
+  type DnsLookupAllFn,
+};
 
 const IMPORT_TIMEOUT_MS = 12_000;
 const IMPORT_MAX_BYTES = 12 * 1024 * 1024;
@@ -22,59 +51,6 @@ const WEB_SEARCH_TIMEOUT_MS = 8_000;
 const WEB_SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
 const WEB_SEARCH_CACHE_MAX = 64;
 const USER_AGENT = 'AvatorPlat-PhotoReference/1.0 (+https://github.com/avatorplat)';
-export const BROWSER_IMAGE_USER_AGENT =
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-
-export const ALLOWED_IMAGE_MIMES = new Set([
-  'image/jpeg',
-  'image/jpg',
-  'image/png',
-  'image/webp',
-  'image/avif',
-  'image/gif',
-]);
-
-/**
- * 为外部图片站点构造友好的防盗链 Referer，解决百度/Bing/主流图床 403 问题。
- */
-export function buildFriendlyRefererForUrl(parsed: URL): string {
-  const host = (parsed.hostname || '').toLowerCase();
-  if (
-    host === 'baidu.com' ||
-    host.endsWith('.baidu.com') ||
-    host === 'bdstatic.com' ||
-    host.endsWith('.bdstatic.com') ||
-    host === 'bdimg.com' ||
-    host.endsWith('.bdimg.com') ||
-    host.endsWith('.bcebos.com')
-  ) {
-    return 'https://image.baidu.com/';
-  }
-  if (
-    host === 'bing.com' ||
-    host.endsWith('.bing.com') ||
-    host === 'bing.net' ||
-    host.endsWith('.bing.net')
-  ) {
-    return 'https://www.bing.com/';
-  }
-  if (host.endsWith('.xhscdn.com') || host.endsWith('.xiaohongshu.com')) {
-    return 'https://www.xiaohongshu.com/';
-  }
-  if (host.endsWith('.sinaimg.cn') || host.endsWith('.weibo.com')) {
-    return 'https://weibo.com/';
-  }
-  return `${parsed.origin}/`;
-}
-
-export function buildExternalImageRequestHeaders(parsed: URL): Record<string, string> {
-  return {
-    'User-Agent': BROWSER_IMAGE_USER_AGENT,
-    Referer: buildFriendlyRefererForUrl(parsed),
-    Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5',
-    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-  };
-}
 
 const VALID_SOURCE_TYPES = new Set<PhotoReferenceSourceType>([
   'upload',
@@ -83,10 +59,6 @@ const VALID_SOURCE_TYPES = new Set<PhotoReferenceSourceType>([
   'lookbook',
 ]);
 
-export type DnsLookupAllFn = (
-  hostname: string
-) => Promise<Array<{ address: string; family: number }>>;
-
 export interface PhotoReferenceServiceDeps {
   fetchFn?: typeof fetch;
   dnsLookupFn?: DnsLookupAllFn;
@@ -94,234 +66,6 @@ export interface PhotoReferenceServiceDeps {
   customStorePath?: string;
   lookbookDir?: string;
   settingsOverride?: ProviderSettings;
-}
-
-const defaultDnsLookupAll: DnsLookupAllFn = async (hostname) => {
-  const results = await dns.lookup(hostname, { all: true, verbatim: true });
-  return results.map((r) => ({ address: r.address, family: r.family }));
-};
-
-function parseIpv4ToUint32(ip: string): number | null {
-  const parts = ip.split('.');
-  if (parts.length !== 4) return null;
-  let value = 0;
-  for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part)) return null;
-    const n = Number(part);
-    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
-    value = ((value << 8) | n) >>> 0;
-  }
-  return value;
-}
-
-function isBlockedIpv4(ip: string): boolean {
-  const v = parseIpv4ToUint32(ip);
-  if (v === null) return true;
-  const a = (v >>> 24) & 0xff;
-  const b = (v >>> 16) & 0xff;
-  const c = (v >>> 8) & 0xff;
-
-  if (a === 0) return true; // 0.0.0.0/8
-  if (a === 10) return true; // 10.0.0.0/8
-  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
-  if (a === 127) return true; // 127.0.0.0/8 loopback
-  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local & cloud metadata
-  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 private
-  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // 192.0.0.0/24, 192.0.2.0/24
-  if (a === 192 && b === 168) return true; // 192.168.0.0/16 private
-  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 benchmark
-  if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24 TEST-NET-2
-  if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24 TEST-NET-3
-  if (a >= 224) return true; // multicast & reserved (224.0.0.0/4, 240.0.0.0/4, 255.255.255.255)
-  return false;
-}
-
-function expandIpv6ToWords(rawIp: string): number[] | null {
-  const ip = rawIp.toLowerCase().split('%')[0] || '';
-  if (!ip) return null;
-
-  // Handle IPv4-embedded suffix (e.g. ::ffff:127.0.0.1)
-  const lastColon = ip.lastIndexOf(':');
-  let normalized = ip;
-  if (lastColon >= 0 && ip.slice(lastColon + 1).includes('.')) {
-    const v4 = parseIpv4ToUint32(ip.slice(lastColon + 1));
-    if (v4 === null) return null;
-    const hi = ((v4 >>> 16) & 0xffff).toString(16);
-    const lo = (v4 & 0xffff).toString(16);
-    normalized = `${ip.slice(0, lastColon)}:${hi}:${lo}`;
-  }
-
-  const halves = normalized.split('::');
-  if (halves.length > 2) return null;
-
-  const left = halves[0] ? halves[0].split(':').filter(Boolean) : [];
-  const right = halves.length === 2 && halves[1] ? halves[1].split(':').filter(Boolean) : [];
-  const missing = 8 - (left.length + right.length);
-  if (halves.length === 1 && missing !== 0) return null;
-  if (halves.length === 2 && missing < 0) return null;
-
-  const groups = [
-    ...left,
-    ...new Array<string>(Math.max(0, missing)).fill('0'),
-    ...right,
-  ];
-  if (groups.length !== 8) return null;
-
-  const words: number[] = [];
-  for (const g of groups) {
-    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
-    words.push(parseInt(g, 16));
-  }
-  return words;
-}
-
-export function isBlockedIpAddress(rawIp: string): boolean {
-  const clean = (rawIp || '').trim().replace(/^\[|\]$/g, '');
-  const version = net.isIP(clean);
-  if (version === 4) {
-    return isBlockedIpv4(clean);
-  }
-  if (version === 6) {
-    const words = expandIpv6ToWords(clean);
-    if (!words) return true;
-    const isAllZero = words.every((w) => w === 0);
-    if (isAllZero) return true; // ::
-    const isLoopback = words.slice(0, 7).every((w) => w === 0) && words[7] === 1;
-    if (isLoopback) return true; // ::1
-
-    // IPv4-mapped ::ffff:0:0/96 or IPv4-compatible ::/96
-    const isV4Mapped =
-      words[0] === 0 &&
-      words[1] === 0 &&
-      words[2] === 0 &&
-      words[3] === 0 &&
-      words[4] === 0 &&
-      (words[5] === 0xffff || words[5] === 0);
-    if (isV4Mapped) {
-      const a = (words[6]! >>> 8) & 0xff;
-      const b = words[6]! & 0xff;
-      const c = (words[7]! >>> 8) & 0xff;
-      const d = words[7]! & 0xff;
-      return isBlockedIpv4(`${a}.${b}.${c}.${d}`);
-    }
-
-    const first = words[0]!;
-    if ((first & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
-    if ((first & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
-    if ((first & 0xff00) === 0xff00) return true; // ff00::/8 multicast
-    if (first === 0x0100 && words[1] === 0 && words[2] === 0 && words[3] === 0) return true; // 100::/64
-    if (first === 0x0064 && words[1] === 0xff9b) return true; // 64:ff9b::/96 NAT64
-    return false;
-  }
-  return true;
-}
-
-function isBlockedHostname(rawHost: string): boolean {
-  const host = (rawHost || '').trim().toLowerCase().replace(/\.$/, '');
-  if (!host) return true;
-  if (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host === 'metadata.google.internal' ||
-    host === 'metadata' ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host === '[::1]'
-  ) {
-    return true;
-  }
-  return false;
-}
-
-export async function assertSafeRemoteImageUrl(
-  rawUrl: string,
-  dnsLookupFn: DnsLookupAllFn = defaultDnsLookupAll
-): Promise<URL> {
-  let parsed: URL;
-  try {
-    parsed = new URL((rawUrl || '').trim());
-  } catch {
-    throw new Error('无效的图片链接地址，请提供完整的 http 或 https URL');
-  }
-
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('仅支持 http 或 https 网络图片链接，已拦截非安全协议');
-  }
-
-  const bareHost = parsed.hostname.replace(/^\[|\]$/g, '');
-  if (isBlockedHostname(bareHost)) {
-    throw new Error('不允许访问本地或内网地址，已触发安全拦截');
-  }
-
-  if (net.isIP(bareHost)) {
-    if (isBlockedIpAddress(bareHost)) {
-      throw new Error('不允许访问私网、回环或云元数据 IP 地址，已触发安全拦截');
-    }
-    return parsed;
-  }
-
-  let resolved: Array<{ address: string; family: number }>;
-  try {
-    resolved = await dnsLookupFn(bareHost);
-  } catch {
-    throw new Error('无法解析目标图片域名，请检查链接是否可访问');
-  }
-
-  if (!Array.isArray(resolved) || resolved.length === 0) {
-    throw new Error('目标域名未返回有效公网解析地址');
-  }
-
-  for (const rec of resolved) {
-    if (isBlockedIpAddress(rec.address)) {
-      throw new Error('目标域名解析到了受限内网或本地 IP，已触发安全拦截');
-    }
-  }
-
-  return parsed;
-}
-
-/** 统一 SSRF 安全外链校验入口（供参考图采入与防盗链图片代理共用） */
-export const assertSafeExternalUrl = assertSafeRemoteImageUrl;
-
-export async function readResponseBufferWithLimit(
-  resp: Response,
-  maxBytes: number
-): Promise<Buffer> {
-  const declaredLen = Number(resp.headers.get('content-length') || '');
-  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
-    throw new Error(`图片体积超过 ${Math.round(maxBytes / (1024 * 1024))}MB 上限`);
-  }
-
-  if (!resp.body) {
-    const ab = await resp.arrayBuffer();
-    if (ab.byteLength > maxBytes) {
-      throw new Error(`图片体积超过 ${Math.round(maxBytes / (1024 * 1024))}MB 上限`);
-    }
-    return Buffer.from(ab);
-  }
-
-  const reader = resp.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        total += value.byteLength;
-        if (total > maxBytes) {
-          await reader.cancel().catch(() => {});
-          throw new Error(`图片体积超过 ${Math.round(maxBytes / (1024 * 1024))}MB 上限`);
-        }
-        chunks.push(value);
-      }
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return Buffer.concat(chunks.map((c) => Buffer.from(c)));
 }
 
 function deriveTitleFromUrl(url: URL, fallback = '网络采集参考图'): string {
@@ -335,114 +79,50 @@ function deriveTitleFromUrl(url: URL, fallback = '网络采集参考图'): strin
   }
 }
 
-function unwrapProxyCandidateUrl(rawUrl: string): string {
-  const clean = (rawUrl || '').trim();
-  if (!clean.startsWith('/api/photo-feed/proxy-image?')) return clean;
-  try {
-    const parsed = new URL(clean, 'http://localhost');
-    const inner = parsed.searchParams.get('url');
-    return inner && /^https?:\/\//i.test(inner) ? inner.trim() : clean;
-  } catch {
-    return clean;
+function collectCandidateImportUrls(input: {
+  url: string;
+  fallbackUrl?: string;
+  fallbackUrls?: string[];
+}): { primaryUrl: string; primaryWasProxy: boolean; candidates: Array<{ url: string; wasProxy: boolean }> } {
+  const rawPrimary = (input.url || '').trim();
+  const primaryWasProxy = isProxyFeedImagePath(rawPrimary);
+  const primaryUrl = unwrapProxyImageUrl(rawPrimary);
+
+  const candidates: Array<{ url: string; wasProxy: boolean }> = [];
+  const seen = new Set<string>();
+  const pushOne = (raw?: string) => {
+    const clean = (raw || '').trim();
+    if (!clean) return;
+    const wasProxy = isProxyFeedImagePath(clean);
+    const unwrapped = unwrapProxyImageUrl(clean);
+    if (!unwrapped || seen.has(unwrapped)) return;
+    seen.add(unwrapped);
+    candidates.push({ url: unwrapped, wasProxy });
+  };
+
+  pushOne(rawPrimary);
+  pushOne(input.fallbackUrl);
+  if (Array.isArray(input.fallbackUrls)) {
+    for (const u of input.fallbackUrls) {
+      pushOne(u);
+    }
   }
-}
 
-async function fetchAndProcessRemoteImageUrl(
-  rawUrl: string,
-  fetchFn: typeof fetch,
-  dnsLookupFn: DnsLookupAllFn
-): Promise<{
-  processed: { data: Buffer; info: { width: number; height: number } };
-  finalUrl: URL;
-}> {
-  let currentUrl = await assertSafeRemoteImageUrl(rawUrl, dnsLookupFn);
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), IMPORT_TIMEOUT_MS);
-
-  let resp: Response | null = null;
-  try {
-    for (let hop = 0; hop <= IMPORT_MAX_REDIRECTS; hop++) {
-      const candidateResp = await fetchFn(currentUrl.toString(), {
-        method: 'GET',
-        redirect: 'manual',
-        signal: ctrl.signal,
-        headers: buildExternalImageRequestHeaders(currentUrl),
-      });
-
-      if (
-        candidateResp.status === 301 ||
-        candidateResp.status === 302 ||
-        candidateResp.status === 303 ||
-        candidateResp.status === 307 ||
-        candidateResp.status === 308
-      ) {
-        const location = candidateResp.headers.get('location');
-        if (!location) {
-          throw new Error('图片链接重定向目标缺失');
-        }
-        if (hop === IMPORT_MAX_REDIRECTS) {
-          throw new Error('图片链接重定向次数过多');
-        }
-        const nextUrl = new URL(location, currentUrl).toString();
-        currentUrl = await assertSafeRemoteImageUrl(nextUrl, dnsLookupFn);
-        continue;
-      }
-
-      resp = candidateResp;
-      break;
-    }
-
-    if (!resp) {
-      throw new Error('未能获取到目标图片响应');
-    }
-    if (!resp.ok) {
-      throw new Error(`下载图片失败（HTTP ${resp.status}）`);
-    }
-
-    const rawMime = (resp.headers.get('content-type') || '').split(';')[0]?.trim().toLowerCase() || '';
-    if (!ALLOWED_IMAGE_MIMES.has(rawMime)) {
-      throw new Error(
-        `不支持的响应类型（${rawMime || 'unknown'}），仅支持 JPG/PNG/WEBP/AVIF/GIF 图片`
-      );
-    }
-
-    const rawBuffer = await readResponseBufferWithLimit(resp, IMPORT_MAX_BYTES);
-    if (rawBuffer.byteLength === 0) {
-      throw new Error('下载的图片内容为空');
-    }
-
-    const processed = await sharp(rawBuffer)
-      .rotate()
-      .resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true })
-      .jpeg({ quality: 88 })
-      .toBuffer({ resolveWithObject: true });
-
-    return { processed, finalUrl: currentUrl };
-  } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('抓取网络图片超时（12秒），请检查图片链接速度或换一张图');
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function isSecurityOrInvalidUrlError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : '';
-  return /安全拦截|非安全协议|无效的图片链接/.test(msg);
+  return { primaryUrl, primaryWasProxy, candidates };
 }
 
 /**
  * 从网络图片 URL 安全采集参考图到本地媒体库：
  * - 严格 SSRF 防护（协议校验 + DNS 解析 IP 校验 + 逐跳重定向复检）；
- * - 支持 fallbackUrls（自动解包 /api/photo-feed/proxy-image?url=...）：原站 403/防盗链/超时时无缝回退已验证预览图；
- * - 限制 12s 超时、12MB 体积、仅允许常见位图 MIME（拒绝 svg/html）；
- * - 经 sharp 旋转校正并压缩为最大 1600px JPEG 落盘到 data/media/。
+ * - 支持自动解包站内 `/api/photo-feed/proxy-image?url=...` 与多候选 URL（`fallbackUrl`/`fallbackUrls`）自动回退；
+ * - 遇到 403/401 自动尝试「无 Referer」与「百度 Referer」重试，并在代理内存缓存命中时直接复用；
+ * - 兼容 `application/octet-stream` 与空 Content-Type，交由 `sharp().metadata()` 校验真实位图格式；
+ * - 保留原始请求 `sourceUrl` 以便前端精确匹配收藏态。
  */
 export async function importReferenceImageFromUrl(
   input: {
     url: string;
+    fallbackUrl?: string;
     fallbackUrls?: string[];
     title?: string;
     saveToCollection?: boolean;
@@ -460,72 +140,70 @@ export async function importReferenceImageFromUrl(
   usedFallback?: boolean;
   reference?: PhotoReferenceItem;
 }> {
-  const fetchFn = deps.fetchFn || fetch;
   const dnsLookupFn = deps.dnsLookupFn || defaultDnsLookupAll;
+  const { primaryUrl, candidates } = collectCandidateImportUrls(input);
+  const primaryParsed = await assertSafeRemoteImageUrl(primaryUrl, dnsLookupFn);
 
-  const primaryUrl = unwrapProxyCandidateUrl(input.url);
-  const fallbackList = Array.from(
-    new Set(
-      (Array.isArray(input.fallbackUrls) ? input.fallbackUrls : [])
-        .map((u) => unwrapProxyCandidateUrl(String(u || '')))
-        .filter((u) => Boolean(u) && u !== primaryUrl)
-    )
-  ).slice(0, 3);
-
-  let result: {
-    processed: { data: Buffer; info: { width: number; height: number } };
-    finalUrl: URL;
-  } | null = null;
+  let fetched: Awaited<ReturnType<typeof fetchSafeExternalImageBuffer>> | null = null;
   let usedFallback = false;
-  let primaryErr: unknown = null;
+  let lastError: unknown = null;
 
-  try {
-    result = await fetchAndProcessRemoteImageUrl(primaryUrl, fetchFn, dnsLookupFn);
-  } catch (err) {
-    // 主 URL 命中 SSRF / 非法协议拦截时，绝不允许绕过直接尝试 fallbackUrls
-    if (isSecurityOrInvalidUrlError(err) || fallbackList.length === 0) {
-      throw err;
-    }
-    primaryErr = err;
-    for (const fallbackUrl of fallbackList) {
-      try {
-        result = await fetchAndProcessRemoteImageUrl(fallbackUrl, fetchFn, dnsLookupFn);
-        usedFallback = true;
-        break;
-      } catch {
-        // 继续尝试下一个候选或最终回抛主错误
+  for (let i = 0; i < candidates.length; i++) {
+    const cand = candidates[i]!;
+    try {
+      fetched = await fetchSafeExternalImageBuffer(cand.url, {
+        timeoutMs: IMPORT_TIMEOUT_MS,
+        maxBytes: IMPORT_MAX_BYTES,
+        maxRedirects: IMPORT_MAX_REDIRECTS,
+        fetchFn: deps.fetchFn,
+        dnsLookupFn,
+        preferProxyCache: cand.wasProxy || i > 0,
+        allowProxyCacheFallback: true,
+      });
+      usedFallback = i > 0;
+      break;
+    } catch (err) {
+      if (isExternalImageSecurityError(err)) {
+        throw err;
       }
+      lastError = err;
     }
   }
 
-  if (!result) {
-    throw primaryErr instanceof Error ? primaryErr : new Error('下载网络图片失败');
+  if (!fetched) {
+    throw lastError instanceof Error ? lastError : new Error('下载图片失败，请换一张图或稍后重试');
   }
 
-  const localImageUrl = await saveBufferToMedia(result.processed.data, 'jpg', 'ref-url');
-  const finalSourceUrl = result.finalUrl.toString();
+  const processed = await sharp(fetched.buffer)
+    .rotate()
+    .resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true })
+    .jpeg({ quality: 88 })
+    .toBuffer({ resolveWithObject: true });
+
+  const localImageUrl = await saveBufferToMedia(processed.data, 'jpg', 'ref-url');
+  const preservedSourceUrl = primaryUrl;
 
   let reference: PhotoReferenceItem | undefined;
   if (input.saveToCollection) {
     reference = await savePhotoReference(
       {
-        title: (input.title || '').trim() || deriveTitleFromUrl(result.finalUrl),
+        title: (input.title || '').trim() || deriveTitleFromUrl(primaryParsed),
         imageUrl: localImageUrl,
         sourceType: input.sourceType || 'url',
-        sourceUrl: finalSourceUrl,
+        sourceUrl: preservedSourceUrl,
         sourceCredit: input.sourceCredit,
         category: input.category,
         tags: input.tags,
       },
-      deps.customStorePath
+      deps
     );
   }
 
   return {
     imageUrl: localImageUrl,
-    sourceUrl: finalSourceUrl,
-    width: result.processed.info.width,
-    height: result.processed.info.height,
+    sourceUrl: preservedSourceUrl,
+    width: processed.info.width,
+    height: processed.info.height,
     ...(usedFallback ? { usedFallback: true } : {}),
     reference,
   };
@@ -872,6 +550,8 @@ export async function searchWebLookbookPhotos(
 export async function analyzeReferenceImageDna(
   input: {
     imageUrl: string;
+    fallbackUrl?: string;
+    fallbackUrls?: string[];
     settings?: ProviderSettings;
   },
   deps: PhotoReferenceServiceDeps = {}
@@ -883,8 +563,22 @@ export async function analyzeReferenceImageDna(
   if (!resolvedUrl) {
     throw new Error('请提供待分析的参考图片地址');
   }
+  let originalSourceUrl: string | undefined;
   if (resolvedUrl.startsWith('data:image/')) {
     resolvedUrl = await saveDataUrlToMedia(resolvedUrl, 'ref-dna');
+  } else if (isExternalOrProxyImageUrl(resolvedUrl)) {
+    originalSourceUrl = unwrapProxyImageUrl(resolvedUrl);
+    const imported = await importReferenceImageFromUrl(
+      {
+        url: resolvedUrl,
+        fallbackUrl: input.fallbackUrl,
+        fallbackUrls: input.fallbackUrls,
+        saveToCollection: false,
+        sourceType: 'web',
+      },
+      deps
+    );
+    resolvedUrl = imported.imageUrl;
   }
 
   const settings = input.settings || deps.settingsOverride || getEffectiveSettings();
@@ -894,7 +588,11 @@ export async function analyzeReferenceImageDna(
   if (dna) {
     mutateStore((store) => {
       if (!Array.isArray(store.photoReferences)) return;
-      const existing = store.photoReferences.find((item) => item.imageUrl === resolvedUrl);
+      const existing = store.photoReferences.find(
+        (item) =>
+          item.imageUrl === resolvedUrl ||
+          (Boolean(originalSourceUrl) && item.sourceUrl === originalSourceUrl)
+      );
       if (existing) {
         existing.dna = dna;
         existing.updatedAt = new Date().toISOString();
@@ -905,7 +603,7 @@ export async function analyzeReferenceImageDna(
   return { imageUrl: resolvedUrl, dna };
 }
 
-// ==================== 个人参考图灵感夹 CRUD（按 imageUrl 去重） ====================
+// ==================== 个人参考图灵感夹 CRUD（按 imageUrl 与 sourceUrl 双去重） ====================
 
 export function listPhotoReferences(customStorePath?: string): PhotoReferenceItem[] {
   const all = loadStore(customStorePath).photoReferences || [];
@@ -916,6 +614,8 @@ export async function savePhotoReference(
   input: {
     title?: string;
     imageUrl: string;
+    fallbackUrl?: string;
+    fallbackUrls?: string[];
     sourceType?: PhotoReferenceSourceType;
     sourceUrl?: string;
     sourceCredit?: string;
@@ -923,14 +623,35 @@ export async function savePhotoReference(
     tags?: string[];
     dna?: PhotoReferenceDna;
   },
-  customStorePath?: string
+  customStorePathOrDeps?: string | PhotoReferenceServiceDeps
 ): Promise<PhotoReferenceItem> {
+  const deps: PhotoReferenceServiceDeps =
+    typeof customStorePathOrDeps === 'string'
+      ? { customStorePath: customStorePathOrDeps }
+      : customStorePathOrDeps || {};
+  const customStorePath = deps.customStorePath;
+
   let normalizedUrl = (input.imageUrl || '').trim();
   if (!normalizedUrl) {
     throw new Error('参考图地址不能为空');
   }
+  let effectiveSourceUrl = input.sourceUrl?.trim() || undefined;
   if (normalizedUrl.startsWith('data:image/')) {
     normalizedUrl = await saveDataUrlToMedia(normalizedUrl, 'ref-col');
+  } else if (isExternalOrProxyImageUrl(normalizedUrl)) {
+    const rawSource = effectiveSourceUrl || unwrapProxyImageUrl(normalizedUrl);
+    const imported = await importReferenceImageFromUrl(
+      {
+        url: normalizedUrl,
+        fallbackUrl: input.fallbackUrl,
+        fallbackUrls: input.fallbackUrls,
+        saveToCollection: false,
+        sourceType: input.sourceType || 'web',
+      },
+      deps
+    );
+    normalizedUrl = imported.imageUrl;
+    effectiveSourceUrl = rawSource || imported.sourceUrl;
   }
 
   const now = new Date().toISOString();
@@ -940,7 +661,9 @@ export async function savePhotoReference(
       ? input.sourceType
       : normalizedUrl.startsWith('/lookbook/')
         ? 'lookbook'
-        : 'upload';
+        : effectiveSourceUrl
+          ? 'web'
+          : 'upload';
   const cleanTags = Array.isArray(input.tags)
     ? Array.from(
         new Set(
@@ -954,13 +677,22 @@ export async function savePhotoReference(
   let saved!: PhotoReferenceItem;
   mutateStore((store) => {
     if (!Array.isArray(store.photoReferences)) store.photoReferences = [];
-    const existing = store.photoReferences.find((item) => item.imageUrl === normalizedUrl);
+    const existing = store.photoReferences.find(
+      (item) =>
+        item.imageUrl === normalizedUrl ||
+        (Boolean(effectiveSourceUrl) && item.sourceUrl === effectiveSourceUrl)
+    );
     if (existing) {
+      if (normalizedUrl.startsWith('/media/') && !existing.imageUrl.startsWith('/media/')) {
+        existing.imageUrl = normalizedUrl;
+      }
       if (cleanTitle) existing.title = cleanTitle;
       if (input.sourceType && VALID_SOURCE_TYPES.has(input.sourceType)) {
         existing.sourceType = input.sourceType;
       }
-      if (input.sourceUrl !== undefined) {
+      if (effectiveSourceUrl !== undefined) {
+        existing.sourceUrl = effectiveSourceUrl || undefined;
+      } else if (input.sourceUrl !== undefined) {
         existing.sourceUrl = input.sourceUrl.trim() || undefined;
       }
       if (input.sourceCredit !== undefined) {
@@ -985,7 +717,7 @@ export async function savePhotoReference(
       title: cleanTitle || '灵感参考图',
       imageUrl: normalizedUrl,
       sourceType,
-      sourceUrl: input.sourceUrl?.trim() || undefined,
+      sourceUrl: effectiveSourceUrl,
       sourceCredit: input.sourceCredit?.trim() || undefined,
       category: input.category?.trim() || undefined,
       tags: cleanTags || [],
