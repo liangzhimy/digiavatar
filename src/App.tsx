@@ -818,10 +818,11 @@ const StudioWorkspace: React.FC = () => {
     [drawerMode, notify, t]
   );
 
-  // 全局支持 ⌘V / Ctrl+V 直接粘贴剪贴板图片到输入框/参考托盘（新建弹窗开启时交由弹窗处理）
+  // 全局支持 ⌘V / Ctrl+V 直接粘贴剪贴板图片到输入框/参考托盘（仅在人物工坊且新建弹窗关闭时生效）
   useEffect(() => {
-    if (createOpen) return;
+    if (createOpen || workspaceMode !== 'persona') return;
     const onGlobalPaste = (e: ClipboardEvent) => {
+      if (workspaceMode !== 'persona') return;
       const items = e.clipboardData?.items;
       const files: File[] = [];
       if (items) {
@@ -844,7 +845,7 @@ const StudioWorkspace: React.FC = () => {
     };
     window.addEventListener('paste', onGlobalPaste);
     return () => window.removeEventListener('paste', onGlobalPaste);
-  }, [createOpen, drawerMode, stageImageFiles]);
+  }, [createOpen, workspaceMode, drawerMode, stageImageFiles]);
 
   const handleDockFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     const list = e.target.files ? Array.from(e.target.files) : [];

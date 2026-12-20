@@ -182,6 +182,8 @@ export const api = {
   findSimilarPhotosByImage: (payload: {
     imageUrl: string;
     fallbackImageUrl?: string;
+    fallbackUrl?: string;
+    fallbackUrls?: string[];
     personaId?: string;
     limit?: number;
   }) =>
@@ -215,6 +217,8 @@ export const api = {
   savePhotoReference: (payload: {
     title?: string;
     imageUrl: string;
+    fallbackUrl?: string;
+    fallbackUrls?: string[];
     sourceType?: PhotoReferenceSourceType;
     sourceUrl?: string;
     sourceCredit?: string;
@@ -234,6 +238,7 @@ export const api = {
 
   importReferenceFromUrl: (payload: {
     url: string;
+    fallbackUrl?: string;
     fallbackUrls?: string[];
     title?: string;
     saveToCollection?: boolean;
@@ -254,12 +259,21 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  analyzeReferenceDna: (imageUrl: string) =>
+  analyzeReferenceDna: (
+    imageUrl: string,
+    opts?: { fallbackUrl?: string; fallbackUrls?: string[] }
+  ) =>
     requestJson<{ imageUrl: string; dna: PhotoReferenceDna | null }>(
       '/api/photo-references/analyze-dna',
       {
         method: 'POST',
-        body: JSON.stringify({ imageUrl }),
+        body: JSON.stringify({
+          imageUrl,
+          ...(opts?.fallbackUrl ? { fallbackUrl: opts.fallbackUrl } : {}),
+          ...(opts?.fallbackUrls && opts.fallbackUrls.length > 0
+            ? { fallbackUrls: opts.fallbackUrls }
+            : {}),
+        }),
       }
     ),
 
@@ -301,6 +315,8 @@ export const api = {
     shotCount?: number;
     realismSkillId?: string;
     styleReferenceImageUrl?: string;
+    styleReferenceFallbackUrl?: string;
+    styleReferenceFallbackUrls?: string[];
     extraStyleReferenceUrls?: string[];
     styleReferenceMode?: PhotoReferenceFusionMode;
     storylineMode?: boolean;
@@ -378,6 +394,8 @@ export const api = {
     productImageUrl?: string;
     productName?: string;
     styleReferenceImageUrl?: string;
+    styleReferenceFallbackUrl?: string;
+    styleReferenceFallbackUrls?: string[];
     extraStyleReferenceUrls?: string[];
     styleReferenceMode?: PhotoReferenceFusionMode;
     storylineMode?: boolean;

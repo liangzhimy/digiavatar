@@ -225,6 +225,10 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
 
   // 防止竞态请求覆盖最新结果
   const fetchSeqRef = useRef(0);
+  const pendingSimilarRef = useRef<boolean>(Boolean(similarSearchRequest));
+  pendingSimilarRef.current = Boolean(similarSearchRequest);
+  const similarActiveRef = useRef<boolean>(Boolean(similarState || similarSearchRequest));
+  similarActiveRef.current = Boolean(similarState || similarSearchRequest);
 
   const scrollFeedToTop = useCallback(() => {
     gridHostRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
@@ -327,12 +331,14 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
     let cancelled = false;
     setSearchInput('');
     setSubmittedQuery('');
-    setSimilarState(null);
+    if (!pendingSimilarRef.current) {
+      setSimilarState(null);
+      setLoading(true);
+      setItems([]);
+      setFailedIds(new Set());
+    }
     setMoodboardItems([]);
     setDailyPicks([]);
-    setLoading(true);
-    setItems([]);
-    setFailedIds(new Set());
     gridHostRef.current?.scrollTo({ top: 0 });
 
     void api
@@ -355,6 +361,8 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
         const defTopicId = defChannel?.topics[0]?.id || '';
         setActiveChannelId(defChannelId);
         setActiveTopicId(defTopicId);
+        // 若挂载时已携带以图反搜请求，严禁覆盖瀑布流或自增 fetchSeqRef 导致反搜结果被丢弃
+        if (pendingSimilarRef.current || similarActiveRef.current) return;
         void fetchFeed({
           channelId: defChannelId,
           topicId: defTopicId,
@@ -365,6 +373,7 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
       .catch(() => {
         if (cancelled) return;
         setChannels([]);
+        if (pendingSimilarRef.current || similarActiveRef.current) return;
         void fetchFeed({ pageNum: 1, append: false });
       });
 
@@ -397,13 +406,19 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
     });
     gridHostRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
 
+    const fallbackUrls = Array.from(
+      new Set(
+        [target.fallbackUrl, target.previewUrl].filter(
+          (u): u is string => Boolean(u && u.trim() && u !== target.sourceUrl)
+        )
+      )
+    );
+
     void api
       .findSimilarPhotosByImage({
         imageUrl: target.sourceUrl,
-        fallbackImageUrl:
-          target.previewUrl && target.previewUrl !== target.sourceUrl
-            ? target.previewUrl
-            : undefined,
+        fallbackUrl: target.fallbackUrl || fallbackUrls[0],
+        fallbackUrls: fallbackUrls.length > 0 ? fallbackUrls : undefined,
         personaId: persona.id,
         limit: PAGE_LIMIT,
       })
@@ -704,6 +719,7 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
     onSelectPhoto({
       previewUrl: pick.previewUrl,
       sourceUrl: pick.sourceUrl,
+      fallbackUrl: pick.fallbackUrl || pick.previewUrl,
       isExternalRemote: !isLocal,
       title: pick.title,
       sourceType: isLocal ? 'lookbook' : 'web',
@@ -1097,6 +1113,7 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
                     const targetObj: MimicTargetPhoto = {
                       previewUrl: item.previewUrl,
                       sourceUrl: item.sourceUrl,
+                      fallbackUrl: item.fallbackUrl || item.previewUrl,
                       isExternalRemote: !isLocal,
                       title: item.title || item.topicLabel || '真人实拍同款',
                       sourceType: isLocal ? 'lookbook' : 'web',

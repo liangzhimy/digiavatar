@@ -1290,7 +1290,12 @@ export function buildMultiShotPhotoDirectorContext(params: {
     identitySource: strategy.identitySource,
     niche: strategy.niche || undefined,
     aspectRatio: params.aspectRatio,
-    shotCount: effectivePlanned.length > 0 ? effectivePlanned.length : params.shotCount,
+    shotCount:
+      params.shotCount && params.shotCount > 0
+        ? Math.max(1, Math.min(6, Math.round(params.shotCount)))
+        : effectivePlanned.length > 0
+          ? effectivePlanned.length
+          : 4,
     campaignTitle: (params.campaignTitle || '').trim() || undefined,
     ideaBrief: (params.ideaBrief || '').trim() || undefined,
     sceneSetting: (params.sceneSetting || '').trim() || undefined,
@@ -1402,9 +1407,11 @@ export async function planMultiShotPhotoShoot(params: {
   signal?: AbortSignal;
 }): Promise<MultiShotPhotoPlanResult> {
   const effectiveShotCount =
-    Array.isArray(params.plannedShots) && params.plannedShots.length > 0
-      ? Math.max(1, Math.min(6, params.plannedShots.length))
-      : Math.max(1, Math.min(6, Math.round(params.shotCount || 4)));
+    params.shotCount && params.shotCount > 0
+      ? Math.max(1, Math.min(6, Math.round(params.shotCount)))
+      : Array.isArray(params.plannedShots) && params.plannedShots.length > 0
+        ? Math.max(1, Math.min(6, params.plannedShots.length))
+        : 4;
 
   const ctx = buildMultiShotPhotoDirectorContext({
     persona: params.persona,

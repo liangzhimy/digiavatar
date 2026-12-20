@@ -14,10 +14,14 @@ import {
 } from '../skills/skillRegistry.js';
 import {
   buildPersonaFeedProfile,
+  clearDailyPhotoPicksCache,
   clearProxyImageCache,
   clearRealPhotoFeedCache,
   filterAndRankRealPhotoItems,
+  findSimilarRealPhotosByImage,
+  getDailyPhotoPicksForPersona,
   getPhotoFeedChannelsForPersona,
+  isBlockedNonRealPhotoTitle,
   proxyFeedImage,
   ProxyFeedImageError,
   searchRealPhotoFeed,
@@ -737,4 +741,151 @@ test('6. HTTP 路由验证：/api/photo-feed/channels、/api/photo-feed/search �
     globalThis.fetch = origFetch;
     await close();
   }
+});
+
+test('7. 回归：娱乐八卦杂图过滤 + Baidu/DailyPicks fallbackUrl + proxyFeedImage 兼容 octet-stream/403重试 + similar-by-image 透传 fallbackUrl', async () => {
+  clearRealPhotoFeedCache();
+  clearProxyImageCache();
+  clearDailyPhotoPicksCache();
+
+  // (a) 娱乐八卦 / 资讯杂图标题过滤
+  const gossipTitles = [
+    '刘亦菲咖啡馆路透最新剧照',
+    '某明星离异内娱热搜八卦曝光',
+    '农村相亲新闻素颜哭现场实拍',
+    '热门综艺幕后剧照',
+  ];
+  for (const t of gossipTitles) {
+    assert.equal(isBlockedNonRealPhotoTitle(t), true, `应过滤杂图标题: ${t}`);
+  }
+  assert.equal(isBlockedNonRealPhotoTitle('午后精品咖啡馆窗边自然光抓拍人像'), false);
+
+  // (b) 百度搜图将稳定 middleURL 写入 fallbackUrl，并透传到 DailyPhotoPickCard
+  const feedRes = await searchRealPhotoFeed(
+    { query: '咖啡馆', limit: 4 },
+    {
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            data: [
+              {
+                middleURL: 'https://img1.baidu.com/it/u=cafe1_mid&fm=253',
+                thumbURL: 'https://img1.baidu.com/it/u=cafe1_thumb&fm=253',
+                replaceUrl: [{ ObjURL: 'https://external-blog.example.com/cafe1-hd.jpg' }],
+                width: 900,
+                height: 1200,
+                fromPageTitleEnc: '午后咖啡馆窗边自然光女生实拍',
+              },
+              {
+                middleURL: 'https://img1.baidu.com/it/u=gossip&fm=253',
+                replaceUrl: [{ ObjURL: 'https://external-blog.example.com/gossip.jpg' }],
+                width: 900,
+                height: 1200,
+                fromPageTitleEnc: '刘亦菲咖啡馆偶遇明星热搜曝光',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        ),
+    }
+  );
+  assert.equal(feedRes.items.length, 1, '应剔除娱乐八卦杂图');
+  assert.equal(feedRes.items[0]?.sourceUrl, 'https://external-blog.example.com/cafe1-hd.jpg');
+  assert.equal(feedRes.items[0]?.fallbackUrl, 'https://img1.baidu.com/it/u=cafe1_mid&fm=253');
+
+  const daily = await getDailyPhotoPicksForPersona(null, {
+    bypassCache: true,
+    nowDate: '2026-12-20',
+    searchFeedFn: async () => ({
+      items: feedRes.items,
+      page: 1,
+      hasMore: false,
+      source: 'baidu',
+      activeQuery: '咖啡馆',
+      activeLabel: '咖啡馆',
+    }),
+  });
+  assert.equal(daily.picks.length, 3);
+  assert.equal(daily.picks[0]?.fallbackUrl, 'https://img1.baidu.com/it/u=cafe1_mid&fm=253');
+
+  // (c) proxyFeedImage 兼容 application/octet-stream 真实 JPEG + 403 无 Referer 重试 + 拒绝伪装 HTML
+  const sampleJpg = await sharp({
+    create: { width: 800, height: 1000, channels: 3, background: { r: 190, g: 165, b: 145 } },
+  })
+    .jpeg({ quality: 85 })
+    .toBuffer();
+
+  let proxyAttempts = 0;
+  const proxied = await proxyFeedImage('https://strict-cdn.example.com/pic.bin', {
+    dnsLookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+    fetchFn: async (_u, init) => {
+      proxyAttempts += 1;
+      const ref = new Headers(init?.headers).get('referer');
+      if (ref) return new Response('forbidden', { status: 403 });
+      return new Response(new Uint8Array(sampleJpg), {
+        status: 200,
+        headers: { 'content-type': 'application/octet-stream' },
+      });
+    },
+  });
+  assert.equal(proxyAttempts, 2);
+  assert.equal(proxied.contentType, 'image/webp');
+  assert.equal(proxied.width, 560);
+
+  await assert.rejects(
+    () =>
+      proxyFeedImage('https://strict-cdn.example.com/not-image.bin', {
+        dnsLookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+        fetchFn: async () =>
+          new Response('<html><body>blocked</body></html>', {
+            status: 200,
+            headers: { 'content-type': 'application/octet-stream' },
+          }),
+      }),
+    (err: unknown) => err instanceof ProxyFeedImageError && err.statusCode === 502
+  );
+
+  // (d) findSimilarRealPhotosByImage 透传 fallbackUrl 给 importFromUrlFn
+  const capturedImportInputs: Array<{ url?: string; fallbackUrl?: string; fallbackUrls?: string[] }> = [];
+  await findSimilarRealPhotosByImage(
+    {
+      imageUrl: 'https://external-blog.example.com/cafe1-hd.jpg',
+      fallbackUrl: 'https://img1.baidu.com/it/u=cafe1_mid&fm=253',
+      limit: 4,
+    },
+    {
+      importFromUrlFn: async (inp) => {
+        capturedImportInputs.push({
+          url: inp.url,
+          fallbackUrl: inp.fallbackUrl,
+          fallbackUrls: inp.fallbackUrls,
+        });
+        return {
+          imageUrl: '/media/mock-imported.jpg',
+          sourceUrl: inp.url,
+          width: 800,
+          height: 1000,
+        };
+      },
+      extractReferenceDnaFn: async () => ({
+        lightingAndColor: '午后自然光暖调',
+        cameraAndLens: '35mm 胶片',
+        environmentTexture: '咖啡馆窗边木桌',
+        poseAndMood: '松弛抓拍',
+        sourceRealismRisk: 'real_candid',
+      }),
+      searchFeedFn: async () => ({
+        items: feedRes.items,
+        page: 1,
+        hasMore: false,
+        source: 'baidu',
+        activeQuery: '咖啡馆',
+        activeLabel: '咖啡馆',
+      }),
+    }
+  );
+  assert.equal(capturedImportInputs[0]?.fallbackUrl, 'https://img1.baidu.com/it/u=cafe1_mid&fm=253');
+  assert.deepEqual(capturedImportInputs[0]?.fallbackUrls, [
+    'https://img1.baidu.com/it/u=cafe1_mid&fm=253',
+  ]);
 });

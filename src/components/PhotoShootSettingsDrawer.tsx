@@ -224,8 +224,15 @@ export const PhotoShootSettingsDrawer: React.FC<PhotoShootSettingsDrawerProps> =
               />
             </div>
 
-            <div className="field-group" ref={productPasteZoneRef}>
-              <label className="field-label">同框商品 / 道具图（支持在此处 ⌘V 粘贴）</label>
+            <div
+              className="field-group ps-product-paste-zone"
+              ref={productPasteZoneRef}
+              tabIndex={0}
+              data-testid="photo-product-paste-zone"
+              aria-label="同框商品与道具图粘贴区，点击聚焦后按 Command+V 可直接粘贴商品图"
+              onClick={() => productPasteZoneRef.current?.focus()}
+            >
+              <label className="field-label">同框商品 / 道具图（点击此框后按 ⌘V 可直接粘贴）</label>
               <div className="ps-product-row">
                 <label className="btn-flat" style={{ cursor: 'pointer', height: 30, fontSize: 12 }}>
                   <IconUpload size={12} /> {productImageUrl ? '更换商品图' : '上传商品图'}
@@ -236,6 +243,9 @@ export const PhotoShootSettingsDrawer: React.FC<PhotoShootSettingsDrawerProps> =
                     onChange={onProductFileChange}
                   />
                 </label>
+                {!productImageUrl && (
+                  <span className="ps-product-paste-tip">点此区聚焦后按 ⌘V 粘贴商品截图</span>
+                )}
                 {productImageUrl && (
                   <>
                     <img src={productImageUrl} alt="同框商品" className="ps-product-thumb" />
@@ -245,6 +255,7 @@ export const PhotoShootSettingsDrawer: React.FC<PhotoShootSettingsDrawerProps> =
                       value={productName}
                       maxLength={60}
                       onChange={(e) => onProductNameChange(e.target.value)}
+                      onClick={(e) => e.stopPropagation()}
                       placeholder="商品名称（如：精华液 / 咖啡杯）"
                     />
                     <button
@@ -252,7 +263,10 @@ export const PhotoShootSettingsDrawer: React.FC<PhotoShootSettingsDrawerProps> =
                       className="icon-pill-btn"
                       style={{ width: 26, height: 26 }}
                       title="移除商品图"
-                      onClick={onClearProduct}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onClearProduct();
+                      }}
                     >
                       <IconClose size={11} />
                     </button>

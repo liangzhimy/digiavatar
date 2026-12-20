@@ -1358,7 +1358,7 @@ button {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 80;
+  z-index: 1800;
   background: rgba(24, 21, 18, 0.36);
   backdrop-filter: blur(8px);
   display: flex;
@@ -1497,7 +1497,7 @@ button {
   bottom: 24px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 2000;
+  z-index: 2200;
   padding: 8px 18px;
   border-radius: 999px;
   background: var(--btn-primary-bg);
@@ -17524,18 +17524,35 @@ button {
   max-height: min(680px, calc(100vh - 48px));
 }
 
+.ps-v3-mimic-form-head {
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 20px 18px 14px 26px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+}
+
+.ps-v3-mimic-close-btn {
+  position: static;
+  flex-shrink: 0;
+}
+
 .ps-v3-mimic-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 28px 26px 24px;
+  padding: 18px 26px 24px;
   display: flex;
   flex-direction: column;
   gap: 18px;
 }
 
 .ps-v3-mimic-header {
-  padding-right: 28px;
+  min-width: 0;
+  flex: 1;
 }
 
 .ps-v3-mimic-title {
@@ -18183,6 +18200,17 @@ button {
   color: var(--crimson);
 }
 
+.ps-v3-more-item.danger.confirming {
+  background: rgba(201, 56, 56, 0.14);
+  color: #b42318;
+  font-weight: 600;
+}
+
+[data-theme='darkroom'] .ps-v3-more-item.danger.confirming {
+  background: rgba(235, 87, 87, 0.22);
+  color: #ff9c9c;
+}
+
 .ps-v3-more-sep {
   height: 1px;
   margin: 4px 6px;
@@ -18784,4 +18812,98 @@ button {
   .ps-daily-picks-row {
     grid-template-columns: 1fr;
   }
+}
+
+/* 暗房中止/未完成空状态卡 */
+.ps-v3-aborted-card {
+  max-width: 420px;
+  padding: 28px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.ps-v3-aborted-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(201, 122, 16, 0.14);
+  color: var(--amber);
+}
+
+.ps-v3-aborted-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.ps-v3-aborted-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.ps-v3-aborted-actions {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ps-v3-aborted-del-btn {
+  color: var(--crimson);
+  border-color: rgba(201, 56, 56, 0.28);
+}
+
+.ps-v3-aborted-del-btn:hover:not(:disabled) {
+  border-color: var(--crimson);
+  background: rgba(201, 56, 56, 0.08);
+}
+
+/* 拍摄偏好抽屉：同框商品 ⌘V 可聚焦粘贴区 */
+.ps-product-paste-zone {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-main-panel);
+  outline: none;
+  cursor: pointer;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+}
+
+.ps-product-paste-zone:hover {
+  border-color: var(--ink-secondary);
+}
+
+.ps-product-paste-zone:focus,
+.ps-product-paste-zone:focus-within {
+  border-style: solid;
+  border-color: var(--amber);
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 3px rgba(212, 168, 72, 0.18);
+}
+
+.ps-product-paste-tip {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+/* 企划多选上限禁用与微剧情张数禁用态 */
+.ps-check-box:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.ps-ratio-pill:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
 }

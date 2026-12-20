@@ -23,6 +23,8 @@ export interface MimicTargetPhoto {
   previewUrl: string;
   /** 实际拍摄或采入用的源 URL */
   sourceUrl: string;
+  /** 稳定可访问的备选 CDN 图片 URL，主链接 403/超时时自动降级 */
+  fallbackUrl?: string;
   /** 是否为尚未落盘的外部网络图（需先静默调 importReferenceFromUrl） */
   isExternalRemote?: boolean;
   title: string;
@@ -67,6 +69,7 @@ export interface QuickMimicModalProps {
   onClearProduct: () => void;
   onShoot: (payload: {
     resolvedImageUrl: string;
+    fallbackUrl?: string;
     extraResolvedImageUrls?: string[];
     title: string;
     tweakNote: string;
@@ -136,9 +139,12 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
   const [previewShots, setPreviewShots] = useState<PhotoCampaignShotDraft[]>([]);
 
   const prevOpenRef = useRef(false);
+  const prevTargetsKeyRef = useRef('');
   useEffect(() => {
     const justOpened = open && !prevOpenRef.current;
+    const targetsChanged = open && prevTargetsKeyRef.current !== targetsKey;
     prevOpenRef.current = open;
+    prevTargetsKeyRef.current = open ? targetsKey : '';
     if (!open || !primaryTarget) return;
 
     if (justOpened) {
@@ -155,8 +161,13 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
       setSplittingShots(false);
       setSubmitting(false);
       setActionError(null);
-    } else {
-      // 在情绪板内移除某张图时清空旧分镜草稿
+    } else if (targetsChanged) {
+      // 主图或情绪板图集变更时同步复位缓存、光影基因、拆解分镜与行内错误
+      resolvedUrlCacheRef.current = new Map();
+      setDna(null);
+      setAnalyzingDna(false);
+      setPreviewSeriesTitle('');
+      setPreviewSummary('');
       setPreviewShots([]);
       setActionError(null);
     }
@@ -176,6 +187,23 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
 
   if (!open || !primaryTarget) return null;
 
+  const collectFallbackUrls = (item: MimicTargetPhoto): string[] =>
+    Array.from(
+      new Set(
+        [item.fallbackUrl, item.previewUrl].filter(
+          (u): u is string => Boolean(u && u.trim() && u !== item.sourceUrl)
+        )
+      )
+    );
+
+  const clearPreviewDraft = () => {
+    if (previewShots.length > 0 || previewSeriesTitle || previewSummary) {
+      setPreviewShots([]);
+      setPreviewSeriesTitle('');
+      setPreviewSummary('');
+    }
+  };
+
   const ensureLocalUrlForItem = async (item: MimicTargetPhoto): Promise<string> => {
     const cached = resolvedUrlCacheRef.current.get(item.sourceUrl);
     if (cached) return cached;
@@ -183,11 +211,11 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
       resolvedUrlCacheRef.current.set(item.sourceUrl, item.sourceUrl);
       return item.sourceUrl;
     }
-    const fallbackUrls =
-      item.previewUrl && item.previewUrl !== item.sourceUrl ? [item.previewUrl] : undefined;
+    const fallbackUrls = collectFallbackUrls(item);
     const res = await api.importReferenceFromUrl({
       url: item.sourceUrl,
-      fallbackUrls,
+      fallbackUrl: item.fallbackUrl || fallbackUrls[0],
+      fallbackUrls: fallbackUrls.length > 0 ? fallbackUrls : undefined,
       title: item.title || '全网真人实拍灵感',
       saveToCollection: false,
       sourceType: item.sourceType || 'web',
@@ -222,7 +250,11 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
     setAnalyzingDna(true);
     try {
       const localUrl = await ensureLocalUrlForItem(primaryTarget);
-      const res = await api.analyzeReferenceDna(localUrl);
+      const fallbackUrls = collectFallbackUrls(primaryTarget);
+      const res = await api.analyzeReferenceDna(localUrl, {
+        fallbackUrl: primaryTarget.fallbackUrl || fallbackUrls[0],
+        fallbackUrls: fallbackUrls.length > 0 ? fallbackUrls : undefined,
+      });
       if (res.dna) {
         setDna(res.dna);
       } else {
@@ -295,6 +327,7 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
       try {
         await onShoot({
           resolvedImageUrl: primaryUrl,
+          fallbackUrl: primaryTarget.fallbackUrl || primaryTarget.previewUrl,
           extraResolvedImageUrls: extraUrls.length > 0 ? extraUrls : undefined,
           title: previewSeriesTitle.trim() || defaultTitle,
           tweakNote: tweakNote.trim(),
@@ -327,16 +360,6 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
       }}
     >
       <div className="ps-v3-mimic-modal" onClick={(e) => e.stopPropagation()}>
-        <button
-          type="button"
-          className="ps-v3-modal-close"
-          aria-label="关闭"
-          disabled={isWorking}
-          onClick={onClose}
-        >
-          <IconClose size={15} />
-        </button>
-
         {/* 左列：单图高清预览 或 2~3 图情绪板拼图 */}
         <div className="ps-v3-mimic-preview-col">
           {isMoodboard ? (
@@ -398,7 +421,7 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
 
         {/* 右列：极简 2 步直达 */}
         <div className="ps-v3-mimic-form-col">
-          <div className="ps-v3-mimic-scroll">
+          <div className="ps-v3-mimic-form-head">
             <div className="ps-v3-mimic-header">
               <h2 className="ps-v3-mimic-title">
                 {isMoodboard
@@ -411,7 +434,18 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
                   : '学习这张图的真实光影、镜头与氛围，换上你的数字人五官，原创生成多视角新照片'}
               </p>
             </div>
+            <button
+              type="button"
+              className="ps-v3-modal-close ps-v3-mimic-close-btn"
+              aria-label="关闭"
+              disabled={isWorking}
+              onClick={onClose}
+            >
+              <IconClose size={15} />
+            </button>
+          </div>
 
+          <div className="ps-v3-mimic-scroll">
             {/* 1 个可选轻输入框 */}
             <div className="ps-v3-mimic-field">
               <label className="ps-v3-mimic-label" htmlFor="quick-mimic-tweak-input">
@@ -426,7 +460,7 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
                 disabled={isWorking}
                 onChange={(e) => {
                   setTweakNote(e.target.value);
-                  if (previewShots.length > 0) setPreviewShots([]);
+                  clearPreviewDraft();
                 }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
@@ -450,7 +484,7 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
                     disabled={isWorking}
                     onClick={() => {
                       setShotCount(n);
-                      if (previewShots.length > 0) setPreviewShots([]);
+                      clearPreviewDraft();
                     }}
                   >
                     {n} 张
@@ -470,7 +504,7 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
                   disabled={isWorking}
                   onClick={() => {
                     setStorylineMode(false);
-                    if (previewShots.length > 0) setPreviewShots([]);
+                    clearPreviewDraft();
                   }}
                 >
                   同场景多角度
@@ -485,7 +519,7 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
                   title="同一套穿搭，拍出从早到晚连贯生活感"
                   onClick={() => {
                     setStorylineMode(true);
-                    if (previewShots.length > 0) setPreviewShots([]);
+                    clearPreviewDraft();
                   }}
                 >
                   ✨ 一日生活故事线
@@ -696,6 +730,11 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
                         </button>
                       </div>
                     </div>
+                    {splittingShots && (
+                      <div className="ip-muted-note" style={{ fontSize: 11.5, marginBottom: 4 }}>
+                        AI 正在拆解多视角分镜，通常需 8~20 秒…
+                      </div>
+                    )}
                     {previewSummary && (
                       <div className="ip-muted-note" style={{ fontSize: 11.5, marginBottom: 6 }}>
                         {previewSummary}

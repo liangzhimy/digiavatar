@@ -979,3 +979,260 @@ test('暗房交付 6：buildCrossShootZipArchive 跨多组混搭打包 ZIP（含
   assert.ok(manifestText.includes('斑马线回眸'));
   assert.ok(manifestText.includes('日落晚风'));
 });
+
+test('暗房交付 6（回归）：createIpPostFromPhotoShoot 传入 9 张 orderedCandidateIds 完整保留全部 9 张', async () => {
+  const tmpStore = path.join(os.tmpdir(), `avator-darkroom-9grid-${Date.now()}.json`);
+  try {
+    const persona = createPersonaEntity({
+      name: '林知夏',
+      initialImageUrl: '/media/lin-face.png',
+    });
+    const now = new Date().toISOString();
+    const shootId = 'shoot-9grid-post';
+    const candidates = Array.from({ length: 9 }, (_, i) => ({
+      id: `c-${i + 1}`,
+      imageUrl: `/media/grid-${i + 1}.png`,
+      prompt: `p${i + 1}`,
+      viewSpec: '3:4',
+      aspectRatio: '3:4' as const,
+      skillIdUsed: 'photo-shoot-director',
+      skillHashSignature: 'sig-9',
+      modelLabel: 'mock',
+      referenceUrls: [],
+      shotTitle: `九宫格镜头 ${i + 1}`,
+      createdAt: now,
+    }));
+
+    mutateStore((s) => {
+      s.personas.push(persona);
+      s.photoShoots = [
+        {
+          id: shootId,
+          personaId: persona.id,
+          personaName: persona.name,
+          title: '九宫格完整测试组',
+          sceneId: 'street-ootd',
+          sceneName: '街拍穿搭',
+          platformId: 'xiaohongshu',
+          platformName: '小红书',
+          aspectRatio: '3:4',
+          generationStatus: 'ready',
+          candidates,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ];
+    }, tmpStore);
+
+    const orderedIds = candidates.map((c) => c.id).reverse();
+    const post = await createIpPostFromPhotoShoot(
+      {
+        shootId,
+        orderedCandidateIds: orderedIds,
+        layoutMode: 'life_album',
+      },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: MOCK_SETTINGS,
+        planPostFn: async ({ slideCount }) => ({
+          title: '九宫格完整保留测试',
+          titleOptions: ['九宫格完整保留测试'],
+          body: '完整保留全部 9 张成片。',
+          hashtags: ['日常九宫格'],
+          spokenScript: '九张生活切片全部上线。',
+          slides: Array.from({ length: slideCount }, (_, i) => ({
+            id: `sl-${i + 1}`,
+            index: i,
+            role: i === 0 ? 'cover' : 'scene',
+            visualBrief: `第 ${i + 1} 页`,
+            generationStatus: 'idle',
+            overlayTemplate: 'clean-photo',
+            overlayTheme: 'warm-ivory',
+            overlayPosition: 'bottom',
+            overlayBadge: '',
+            overlayHeadline: '',
+            overlaySubline: '',
+            overlayFontScale: 1,
+          })),
+        }),
+      }
+    );
+
+    assert.equal(post.slides.length, 9, '传入 9 张 orderedCandidateIds 必须完整保留全部 9 张，不得截断第 9 张');
+    assert.deepEqual(
+      post.slides.map((s) => s.imageUrl),
+      orderedIds.map((id) => `/media/grid-${id.slice(2)}.png`)
+    );
+  } finally {
+    fs.rmSync(tmpStore, { force: true });
+  }
+});
+
+test('暗房交付 7（回归）：Colab 离线 refine-realism 返回 503 友好中文提示 + preview-idea 参数错误返回 400 + qaReview 含 runVersion', async () => {
+  // 1) refinePhotoShootCandidateRealism 启用 QA 时补齐 runVersion: 1
+  const tmpStore = path.join(os.tmpdir(), `avator-refine-runver-${Date.now()}.json`);
+  try {
+    const persona = createPersonaEntity({ name: '苏晚晴', initialImageUrl: '/media/su-face.png' });
+    const now = new Date().toISOString();
+    mutateStore((s) => {
+      s.personas.push(persona);
+      s.photoShoots = [
+        {
+          id: 'shoot-rv-1',
+          personaId: persona.id,
+          personaName: persona.name,
+          title: '精修 QA 版本测试',
+          sceneId: 'cafe',
+          sceneName: '咖啡馆',
+          aspectRatio: '3:4',
+          generationStatus: 'ready',
+          candidates: [
+            {
+              id: 'cand-rv-1',
+              imageUrl: '/media/orig.png',
+              prompt: 'p',
+              viewSpec: '3:4',
+              aspectRatio: '3:4',
+              skillIdUsed: 'test',
+              skillHashSignature: 'sig',
+              modelLabel: 'mock',
+              referenceUrls: [],
+              createdAt: now,
+            },
+          ],
+          createdAt: now,
+          updatedAt: now,
+        },
+      ];
+    }, tmpStore);
+
+    const refined = await refinePhotoShootCandidateRealism(
+      { shootId: 'shoot-rv-1', candidateId: 'cand-rv-1', strength: 'standard' },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: { ...MOCK_SETTINGS, enableVisionQa: true },
+        refineRealismFn: async () => ({
+          imageUrl: '/media/refined-rv.png',
+          modelLabel: 'mock-flux',
+          meta: {
+            strength: 'standard',
+            denoise: 0.36,
+            guidance: 2.2,
+            steps: 20,
+            checkpointName: 'flux1-dev',
+            loraNames: [],
+            refinedAt: now,
+          },
+        }),
+        runQaFn: async () => ({
+          status: 'pass',
+          summary: '精修通过',
+          issues: [],
+          checkedAt: new Date().toISOString(),
+          rubricSource: 'ip-photo-qa',
+        }),
+      }
+    );
+    assert.equal(refined.refinedCandidate.qaReview?.runVersion, 1);
+    await refined.qaPromise;
+  } finally {
+    fs.rmSync(tmpStore, { force: true });
+  }
+
+  // 2) HTTP 路由：Colab 离线返回 503 + 友好中文提示；preview-idea 缺参数/不存在 IP 返回 400
+  const appServer = app.listen(0);
+  const appAddr = appServer.address();
+  const appPort = typeof appAddr === 'object' && appAddr ? appAddr.port : 0;
+  const base = `http://127.0.0.1:${appPort}`;
+
+  const testPersona = createPersonaEntity({
+    name: 'Colab离线测试IP',
+    initialImageUrl: '/lookbook/cafe-terrace.jpg',
+  });
+  const testShootId = `shoot-colab-offline-${Date.now()}`;
+  const testCandId = `cand-colab-offline-${Date.now()}`;
+  const origFetch = globalThis.fetch;
+
+  try {
+    const now = new Date().toISOString();
+    mutateStore((s) => {
+      s.personas.push(testPersona);
+      if (!Array.isArray(s.photoShoots)) s.photoShoots = [];
+      s.photoShoots.unshift({
+        id: testShootId,
+        personaId: testPersona.id,
+        personaName: testPersona.name,
+        title: 'Colab 离线测试组',
+        sceneId: 'cafe',
+        sceneName: '咖啡馆',
+        aspectRatio: '3:4',
+        generationStatus: 'ready',
+        candidates: [
+          {
+            id: testCandId,
+            imageUrl: '/lookbook/cafe-terrace.jpg',
+            prompt: 'p',
+            viewSpec: '3:4',
+            aspectRatio: '3:4',
+            skillIdUsed: 'test',
+            skillHashSignature: 'sig',
+            modelLabel: 'mock',
+            referenceUrls: [],
+            createdAt: now,
+          },
+        ],
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+
+    // 拦截对 Colab ComfyUI 的外部 fetch，模拟 fetch failed / ECONNREFUSED
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(input);
+      if (u.startsWith(base)) {
+        return origFetch(input, init);
+      }
+      const err = new TypeError('fetch failed');
+      (err as TypeError & { cause?: { code: string } }).cause = { code: 'ECONNREFUSED' };
+      throw err;
+    }) as typeof fetch;
+
+    const refineResp = await origFetch(
+      `${base}/api/photo-shoots/${encodeURIComponent(testShootId)}/candidates/${encodeURIComponent(testCandId)}/refine-realism`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ strength: 'standard' }),
+      }
+    );
+    assert.equal(refineResp.status, 503, 'Colab 离线时 refine-realism 必须返回 HTTP 503 而非 500');
+    const refineJson = (await refineResp.json()) as { error?: string };
+    assert.equal(
+      refineJson.error,
+      'Colab FLUX 算力当前未连接，请先启动 Colab 隧道并在「拍摄偏好」中刷新连接'
+    );
+
+    // preview-idea：IP 不存在返回 400
+    const badPersonaResp = await origFetch(`${base}/api/photo-shoots/preview-idea`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ personaId: 'nonexistent-ip-id', ideaBrief: '咖啡馆抓拍' }),
+    });
+    assert.equal(badPersonaResp.status, 400, 'preview-idea IP 不存在应返回 400 而非 500');
+
+    // preview-idea：缺少想法且无参考图/场景返回 400
+    const emptyIdeaResp = await origFetch(`${base}/api/photo-shoots/preview-idea`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ personaId: testPersona.id, ideaBrief: '' }),
+    });
+    assert.equal(emptyIdeaResp.status, 400, 'preview-idea 缺少想法/参考图/场景应返回 400 而非 500');
+  } finally {
+    globalThis.fetch = origFetch;
+    mutateStore((s) => {
+      s.personas = s.personas.filter((p) => p.id !== testPersona.id);
+      s.photoShoots = (s.photoShoots || []).filter((sh) => sh.id !== testShootId);
+    });
+    await new Promise<void>((resolve) => appServer.close(() => resolve()));
+  }
+});

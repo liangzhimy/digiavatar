@@ -212,7 +212,7 @@ export function normalizePlannedIpPost(
     .slice(0, 10);
 
   const rawSlides = Array.isArray(raw.slides) ? raw.slides : [];
-  const targetCount = Math.max(1, Math.min(6, Math.round(opts.slideCount) || 3));
+  const targetCount = Math.max(1, Math.min(9, Math.round(opts.slideCount) || 3));
   const slides: IpPostSlide[] = [];
 
   for (let i = 0; i < targetCount; i++) {

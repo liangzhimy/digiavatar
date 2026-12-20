@@ -404,7 +404,7 @@ export const PhotoAlbumDrawer: React.FC<PhotoAlbumDrawerProps> = ({
                         <button
                           type="button"
                           className="ps-album-act-btn refill"
-                          title="把该组的参考图、想法、穿搭与画幅回填到左侧再拍"
+                          title="载入该组的参考图、想法、穿搭与画幅，快速再拍一组"
                           onClick={(e) => {
                             e.stopPropagation();
                             onRefillShoot(sh);
