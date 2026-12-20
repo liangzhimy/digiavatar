@@ -1748,6 +1748,24 @@ export const api = {
       }
     ),
 
+  toggleGnmStickerItemFavorite: (packId: string, itemId: string, favorited?: boolean) =>
+    requestJson<{ pack: GnmStickerPackRecord; item: GnmStickerItem }>(
+      `/api/labs/gnm/products/stickers/${encodeURIComponent(packId)}/items/${encodeURIComponent(itemId)}/favorite`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(favorited === undefined ? {} : { favorited }),
+      }
+    ),
+
+  saveGnmStickerPackToPhotoShoot: (packId: string, personaId?: string) =>
+    requestJson<{ shoot: IpPhotoShootEntity; pack: GnmStickerPackRecord }>(
+      `/api/labs/gnm/products/stickers/${encodeURIComponent(packId)}/save-to-photoshoot`,
+      {
+        method: 'POST',
+        body: JSON.stringify(personaId ? { personaId } : {}),
+      }
+    ),
+
   runGnmMirrorSession: (payload: {
     personaId?: string;
     selfieDataUrl?: string;

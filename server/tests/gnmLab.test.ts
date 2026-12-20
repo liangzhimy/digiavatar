@@ -33,9 +33,11 @@ import {
   runGnmPoseStealShoot,
   runGnmStickerPack,
   savePoseStealToPhotoShoot,
+  saveStickerPackToPhotoShoot,
   startGnmStickerPackJob,
   STICKER_GIF_MOTIONS,
   suggestDecalForMood,
+  toggleGnmStickerItemFavorite,
   updateGnmStickerItem,
   updateGnmStickerPoster,
   type StickerCaptionStyle,
@@ -1299,6 +1301,219 @@ test('GNM 表情包工厂 Iter2 门禁：AI剧本策划师 + 2款新画风Overla
     const packGifMeta = await sharp(fs.readFileSync(packGifPath), { animated: true }).metadata();
     assert.equal(packGifMeta.format, 'gif');
     assert.ok((packGifMeta.pages ?? 0) >= 4, `合集变脸 GIF 应包含 >=4 帧，实际=${packGifMeta.pages}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('GNM 表情包工厂 Iter3 门禁：单枚收藏持久化 + 一键存入IP素材库（含自拍包绑定）+ V1旧包一键升级自动配情绪贴纸', async () => {
+  const syntheticPortraitSvg = Buffer.from(
+    `<svg width="256" height="256" xmlns="http://www.w3.org/2000/svg">
+      <rect width="256" height="256" fill="#FFFFFF"/>
+      <ellipse cx="128" cy="116" rx="56" ry="66" fill="#F2C6A0"/>
+      <ellipse cx="128" cy="204" rx="72" ry="36" fill="#3B6EA5"/>
+    </svg>`
+  );
+  const portraitBuf = await sharp(syntheticPortraitSvg).png().toBuffer();
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-gnm-stk-iter3-'));
+  const labDir = path.join(tmpDir, 'gnm-lab');
+  const tunnelFile = path.join(tmpDir, 'current_gnm_tunnel_url.txt');
+  saveGnmWorkerBaseUrl('http://mock-gnm.local:8190', tunnelFile);
+
+  const mockStore = makeMockStore();
+  let genSeq = 0;
+
+  const mockFetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith('/gnm/fit-identity')) {
+      return new Response(
+        JSON.stringify({
+          quality: 'fast',
+          identity: Array.from({ length: 253 }, () => 0.05),
+          expression: Array.from({ length: 383 }, () => 0),
+          rotations: [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]],
+          translation: [0, 0, 0.65],
+          poseDeg: { yaw: 0, pitch: 0, roll: 0 },
+          vertexCount: 17821,
+          overlayPngBase64: TINY_PNG_B64,
+          landmarksPngBase64: TINY_PNG_B64,
+          canonicalClayPngBase64: TINY_PNG_B64,
+          canonicalDepthPngBase64: TINY_PNG_B64,
+          objText: 'v 0 0 0\nf 1 1 1\n',
+          openxr: { top: [], weights68: Array(68).fill(0) },
+          timingSec: 1.0,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.endsWith('/gnm/render-prior')) {
+      return new Response(
+        JSON.stringify({
+          clayPngBase64: TINY_PNG_B64,
+          depthPngBase64: TINY_PNG_B64,
+          normalPngBase64: TINY_PNG_B64,
+          effectiveIdentity: Array.from({ length: 253 }, () => 0.05),
+          openxr: { top: [], weights68: Array(68).fill(0) },
+          timingSec: 0.2,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected mock URL: ${url}`);
+  }) as typeof fetch;
+
+  const deps: GnmLabDeps = {
+    labDir,
+    tunnelFile,
+    fetchFn: mockFetch,
+    loadStoreFn: () => mockStore,
+    mutateStoreFn: (mutator) => mutator(mockStore),
+    getSettingsFn: () => ({} as ProviderSettings),
+    loadImageBufferFn: async () => portraitBuf,
+    generateImageFn: async (params) => {
+      genSeq += 1;
+      return {
+        imageUrl: `/media/iter3-${genSeq}.png`,
+        modelLabel: 'mock-iter3',
+        aspectRatio: params.aspectRatio,
+      };
+    },
+  };
+
+  try {
+    // 1. 生成绑定数字人的 4 枚表情包，测试单枚收藏切换 + 持久化
+    const personaPack = await runGnmStickerPack(
+      {
+        personaId: 'p-xt',
+        scriptId: 'office',
+        styleId: 'realistic',
+        count: 4,
+      },
+      deps
+    );
+    const targetItemId = personaPack.items[1]!.id;
+
+    // 默认切换：undefined -> true
+    const favOn = toggleGnmStickerItemFavorite({ packId: personaPack.id, itemId: targetItemId }, deps);
+    assert.equal(favOn.item.favorited, true);
+    assert.equal(
+      getGnmProductsOverview(deps).stickerPacks.find((p) => p.id === personaPack.id)?.items[1]?.favorited,
+      true,
+      '收藏状态必须持久化到 products-state.json'
+    );
+
+    // 再次切换：true -> false
+    const favOff = toggleGnmStickerItemFavorite({ packId: personaPack.id, itemId: targetItemId }, deps);
+    assert.equal(favOff.item.favorited, false);
+    assert.equal(
+      getGnmProductsOverview(deps).stickerPacks.find((p) => p.id === personaPack.id)?.items[1]?.favorited,
+      false
+    );
+
+    // 显式指定 favorited: true
+    const favExplicit = toggleGnmStickerItemFavorite(
+      { packId: personaPack.id, itemId: targetItemId, favorited: true },
+      deps
+    );
+    assert.equal(favExplicit.item.favorited, true);
+    assert.throws(
+      () => toggleGnmStickerItemFavorite({ packId: 'not-exist', itemId: targetItemId }, deps),
+      /未找到/
+    );
+    assert.throws(
+      () => toggleGnmStickerItemFavorite({ packId: personaPack.id, itemId: 'not-exist' }, deps),
+      /未找到/
+    );
+
+    // 2. 一键存入 IP 素材库 / 场景写真（绑定角色包）
+    const { shoot: personaShoot, pack: savedPersonaPack } = saveStickerPackToPhotoShoot(
+      { packId: personaPack.id },
+      deps
+    );
+    assert.equal(personaShoot.personaId, 'p-xt');
+    assert.equal(personaShoot.personaName, '小甜甜');
+    assert.equal(personaShoot.sceneId, 'gnm-sticker-pack');
+    assert.equal(personaShoot.sceneName, '表情包工厂');
+    assert.equal(personaShoot.aspectRatio, '1:1');
+    assert.equal(personaShoot.generationStatus, 'ready');
+    assert.equal(personaShoot.title, `表情包套包 · ${personaPack.subjectLabel} · ${personaPack.scriptTitle}`);
+    assert.equal(personaShoot.candidates.length, 1 + personaPack.items.length, '应包含 1 张炫耀海报 + 全部贴纸');
+    assert.equal(personaShoot.candidates[0]?.imageUrl, personaPack.posterUrl);
+    assert.equal(personaShoot.candidates[0]?.shotTitle, `${personaPack.scriptTitle} · 炫耀海报`);
+    assert.equal(personaShoot.selectedCandidateId, personaShoot.candidates[0]?.id);
+    assert.equal(personaShoot.candidates[1]?.imageUrl, personaPack.items[0]?.stickerUrl);
+    assert.equal(
+      personaShoot.candidates[1]?.shotTitle,
+      `${personaPack.items[0]!.caption} (${personaPack.items[0]!.moodLabel})`
+    );
+    assert.equal(savedPersonaPack.savedShootId, personaShoot.id);
+    assert.equal(
+      getGnmProductsOverview(deps).stickerPacks.find((p) => p.id === personaPack.id)?.savedShootId,
+      personaShoot.id,
+      'savedShootId 必须持久化'
+    );
+    assert.equal(mockStore.photoShoots?.[0]?.id, personaShoot.id);
+
+    // 3. 自拍表情包（无 pack.personaId）使用 personaIdOverride 存入指定数字人素材库
+    const selfiePack = await runGnmStickerPack(
+      {
+        selfieDataUrl: `data:image/png;base64,${TINY_PNG_B64}`,
+        subjectName: '自拍小红',
+        scriptId: 'romance',
+        styleId: 'film-anime',
+        count: 4,
+      },
+      deps
+    );
+    assert.equal(selfiePack.personaId, undefined);
+    const { shoot: selfieShoot, pack: savedSelfiePack } = saveStickerPackToPhotoShoot(
+      { packId: selfiePack.id, personaIdOverride: 'p-sy' },
+      deps
+    );
+    assert.equal(selfieShoot.personaId, 'p-sy');
+    assert.equal(selfieShoot.personaName, '沈砚秋');
+    assert.equal(selfieShoot.candidates.length, 5);
+    assert.equal(savedSelfiePack.savedShootId, selfieShoot.id);
+
+    // 无数字人时应抛出友好中文提示
+    const emptyStore = makeMockStore();
+    emptyStore.personas = [];
+    assert.throws(
+      () =>
+        saveStickerPackToPhotoShoot(
+          { packId: selfiePack.id },
+          { ...deps, loadStoreFn: () => emptyStore }
+        ),
+      /请先选择或创建一位数字人再存入 IP 素材库/
+    );
+
+    // 4. V1 旧包升级：删除 styleConfig 后调用 updateGnmStickerItem(applyStyleToAll: true, 无 decal) 应为每枚自动匹配情绪小贴纸
+    const statePath = path.join(labDir, 'products-state.json');
+    const persisted = JSON.parse(fs.readFileSync(statePath, 'utf8')) as {
+      stickerPacks: Array<{ id: string; defaultStyleConfig?: unknown; items: Array<{ styleConfig?: unknown }> }>;
+    };
+    const legacyPack = persisted.stickerPacks.find((p) => p.id === personaPack.id)!;
+    delete legacyPack.defaultStyleConfig;
+    for (const it of legacyPack.items) {
+      delete it.styleConfig;
+    }
+    fs.writeFileSync(statePath, JSON.stringify(persisted, null, 2), 'utf8');
+
+    const upgraded = await updateGnmStickerItem(
+      {
+        packId: personaPack.id,
+        itemId: personaPack.items[0]!.id,
+        styleConfig: { cutoutShape: 'die-cut', captionStyle: 'meme-pop' },
+        applyStyleToAll: true,
+      },
+      deps
+    );
+    // office 前 4 枚: 微笑面对(HAPPY->sparkle), 已老实 求放过(CORNERS_DOWN->sweat), 暗中观察(SQUINT->question), 下班狂喜！(SMILE_WIDE->fire)
+    assert.equal(upgraded.pack.items[0]?.styleConfig?.decal, 'sparkle');
+    assert.equal(upgraded.pack.items[1]?.styleConfig?.decal, 'sweat');
+    assert.equal(upgraded.pack.items[2]?.styleConfig?.decal, 'question');
+    assert.equal(upgraded.pack.items[3]?.styleConfig?.decal, 'fire');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

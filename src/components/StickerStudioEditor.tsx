@@ -366,7 +366,7 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
           className={`gnm-studio-tab-btn ${activeTab === 'craft' ? 'active' : ''}`}
           onClick={() => setActiveTab('craft')}
         >
-          🎨 花字精修（0 算力）
+          🎨 花字精修
         </button>
         <button
           type="button"
@@ -375,7 +375,7 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
           className={`gnm-studio-tab-btn ${activeTab === 'reshoot' ? 'active' : ''}`}
           onClick={() => setActiveTab('reshoot')}
         >
-          🔄 换表情重拍（~12s）
+          🔄 换表情重拍
         </button>
         <button
           type="button"
@@ -385,7 +385,7 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
           onClick={() => setActiveTab('gif')}
           data-testid="sticker-editor-tab-gif"
         >
-          🎬 合成动态 GIF（0 算力秒出）
+          🎬 动态 GIF
         </button>
       </div>
 

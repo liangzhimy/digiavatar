@@ -1,4 +1,4 @@
-import type { GnmStickerPackRecord } from '../types/gnmLab.js';
+import type { GnmStickerItem, GnmStickerPackRecord } from '../types/gnmLab.js';
 import {
   buildZipArchive,
   sanitizeArchiveFilename,
@@ -269,4 +269,128 @@ export async function downloadStickerPackZip(pack: GnmStickerPackRecord): Promis
   const blob = await buildStickerPackZip(pack);
   const filename = `${sanitizeArchiveFilename(`${pack.subjectLabel}-${pack.scriptTitle}`)}-表情包套装.zip`;
   triggerBlobDownload(blob, filename);
+}
+
+export interface FavoriteStickerZipEntry {
+  item: GnmStickerItem;
+  packSubject: string;
+  packScript: string;
+}
+
+function buildFavoriteCollectionGuideText(favorites: FavoriteStickerZipEntry[]): string {
+  const gifCount = favorites.filter((entry) => Boolean(entry.item.gifUrl)).length;
+  const lines = [
+    `【我的精选表情包合集】使用说明`,
+    `共收录跨套包精选贴纸：${favorites.length} 枚${gifCount > 0 ? ` | 含动态 GIF：${gifCount} 枚` : ''}`,
+    '',
+    '========================================',
+    '一、目录内容说明',
+    '========================================',
+    '1. 微信表情_240x240/',
+    '   已按微信自定义表情黄金规格（240×240 透明底 PNG）无损缩放，',
+    '   体积更轻、聊天框显示更锐利，导入不糊边。',
+    '',
+    '2. 高清贴纸_512/',
+    '   高分辨率透明底贴纸，适合小红书 P 图贴纸、短视频剪辑贴片、',
+    '   Telegram / Discord 表情包或周边印制。',
+    '',
+    ...(gifCount > 0
+      ? [
+          '3. 动图表情_GIF/',
+          '   已合成的 240×240 微信规格动态 GIF 表情包，发进微信聊天框即可动起来！',
+          '',
+        ]
+      : []),
+    '========================================',
+    '二、如何导入微信成为个人表情包',
+    '========================================',
+    '【方法 A · 电脑版微信（最快）】',
+    '1. 解压本压缩包，打开「微信表情_240x240」或「动图表情_GIF」文件夹。',
+    '2. 选中图片/动图直接拖进微信“文件传输助手”并发送。',
+    '3. 在聊天记录里右键单张图片/动图 → 选择「添加到表情」，即可永久收藏！',
+    '',
+    '【方法 B · 手机微信】',
+    '1. 将「微信表情_240x240」或「动图表情_GIF」中的文件保存到手机相册。',
+    '2. 打开任意微信聊天框 → 点开表情面板 → 点底部「❤️ 收藏表情」→ 点「+」。',
+    '3. 选择保存好的贴纸或 GIF 动图即可添加到自定义表情列表。',
+    '',
+    '========================================',
+    '三、精选表情清单',
+    '========================================',
+    ...favorites.map(
+      (entry, idx) =>
+        `${String(idx + 1).padStart(2, '0')}. ${entry.item.caption}（${entry.item.moodLabel}）· 来源：${entry.packSubject} · ${entry.packScript}${
+          entry.item.gifUrl ? ' [含动态 GIF]' : ''
+        }`
+    ),
+    '',
+  ];
+  return lines.join('\n');
+}
+
+/**
+ * 将跨套包收藏的精选贴纸打包为「我的精选表情包合集.zip」：
+ * - 00_微信导入说明.txt
+ * - 高清贴纸_512/01_<文案>.png ...
+ * - 微信表情_240x240/01_<文案>_wechat.png ...
+ * - 动图表情_GIF/01_<文案>.gif ...（若单枚已合成动图）
+ */
+export async function buildFavoriteStickersZip(
+  favorites: FavoriteStickerZipEntry[]
+): Promise<Blob> {
+  if (favorites.length === 0) {
+    throw new Error('收藏库暂无贴纸，请先点亮贴纸右上角的星标');
+  }
+
+  const encoder = new TextEncoder();
+  const entries: ZipEntryInput[] = [
+    {
+      name: '00_微信导入说明.txt',
+      data: encoder.encode(buildFavoriteCollectionGuideText(favorites)),
+    },
+  ];
+
+  for (let i = 0; i < favorites.length; i++) {
+    const entry = favorites[i]!;
+    const { item } = entry;
+    const idxStr = String(i + 1).padStart(2, '0');
+    const safeCaption = sanitizeArchiveFilename(
+      item.caption || item.moodLabel || `favorite_${idxStr}`
+    );
+
+    const rawBlob = await fetchImageBlob(item.stickerUrl);
+    const hdPng = await convertBlobToPngBlob(rawBlob);
+    entries.push({
+      name: `高清贴纸_512/${idxStr}_${safeCaption}.png`,
+      data: new Uint8Array(await hdPng.arrayBuffer()),
+    });
+
+    const wechatBytes = await resizeBlobToWechatPng(hdPng, 240);
+    entries.push({
+      name: `微信表情_240x240/${idxStr}_${safeCaption}_wechat.png`,
+      data: wechatBytes,
+    });
+
+    if (item.gifUrl) {
+      try {
+        const gifBlob = await fetchImageBlob(item.gifUrl);
+        entries.push({
+          name: `动图表情_GIF/${idxStr}_${safeCaption}.gif`,
+          data: new Uint8Array(await gifBlob.arrayBuffer()),
+        });
+      } catch {
+        // Individual GIF fetch failure should not block ZIP export
+      }
+    }
+  }
+
+  const zipBytes = buildZipArchive(entries);
+  return new Blob([zipBytes.buffer as ArrayBuffer], { type: 'application/zip' });
+}
+
+export async function downloadFavoriteStickersZip(
+  favorites: Array<{ item: GnmStickerItem; packSubject: string; packScript: string }>
+): Promise<void> {
+  const blob = await buildFavoriteStickersZip(favorites);
+  triggerBlobDownload(blob, '我的精选表情包合集.zip');
 }

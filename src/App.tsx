@@ -1588,6 +1588,8 @@ const StudioWorkspace: React.FC = () => {
             persona={activePersona}
             personas={personas}
             onSelectPersona={handleSelectPersona}
+            onShootUpserted={upsertPhotoShoot}
+            onNavigateWorkspace={handleNavigateWorkspace}
             onNotify={notify}
           />
         ) : workspaceMode === 'gnm-mirror' ? (

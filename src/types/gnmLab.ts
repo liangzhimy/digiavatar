@@ -289,6 +289,7 @@ export interface GnmStickerItem {
   styleConfig?: StickerStyleConfig;
   gifUrl?: string;
   gifMotion?: StickerGifMotion;
+  favorited?: boolean;
   updatedAt?: string;
 }
 
@@ -306,6 +307,7 @@ export interface GnmStickerPackRecord {
   posterTheme?: StickerPosterTheme;
   defaultStyleConfig?: StickerStyleConfig;
   packGifUrl?: string;
+  savedShootId?: string;
   modelLabel?: string;
   timingSec: number;
   createdAt: string;
