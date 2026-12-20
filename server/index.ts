@@ -135,6 +135,7 @@ import {
 import { registerAvatarStageLiveRoutes } from './video/stageLiveHub.js';
 import { registerAvatarStageProductionRoutes } from './video/stageBatchQueue.js';
 import { registerOperationRoutes } from './operation/routes.js';
+import { registerGnmLabRoutes } from './gnmLab/gnmLabRoutes.js';
 import { getOperationDb } from './operation/db.js';
 import { recoverOperationsAfterRestart } from './operation/scheduler.js';
 import { buildDeterministicUgcMeta } from './billing/ugcAttribution.js';
@@ -2938,6 +2939,9 @@ const { runner: operationRunner } = registerOperationRoutes(app, {
   billing: billingService,
 });
 
+// 挂载独立实验功能：Google GNM 3D 骨相实验室（完全隔离于主流程）
+registerGnmLabRoutes(app);
+
 // 生产环境托管构建后的前端静态资源
 const distDir = path.join(PROJECT_ROOT, 'dist');
 if (fs.existsSync(distDir)) {
@@ -2947,6 +2951,7 @@ if (fs.existsSync(distDir)) {
       req.method !== 'GET' ||
       req.path.startsWith('/api/') ||
       req.path.startsWith('/media/') ||
+      req.path.startsWith('/gnm-lab-media/') ||
       req.path.startsWith('/yolioku-media/')
     ) {
       next();

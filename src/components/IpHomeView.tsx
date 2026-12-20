@@ -23,7 +23,8 @@ export type IpWorkspaceMode =
   | 'post-studio'
   | 'video'
   | 'avatar-stage'
-  | 'asset-hub';
+  | 'asset-hub'
+  | 'gnm-lab';
 
 export interface IpWorkshopEntry {
   mode: IpWorkspaceMode;

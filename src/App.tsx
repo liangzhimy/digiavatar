@@ -33,6 +33,7 @@ import {
 import { PhotoShootView } from './components/PhotoShootView.js';
 import { PostStudioView } from './components/PostStudioView.js';
 import { AssetHubView } from './components/AssetHubView.js';
+import { GnmLabView } from './components/GnmLabView.js';
 import { PersonaSwitcher } from './components/PersonaSwitcher.js';
 import {
   countWorkspaceItemsForPersona,
@@ -1271,6 +1272,25 @@ const StudioWorkspace: React.FC = () => {
                 })}
               </div>
             ))}
+
+            {/* 独立隔离的实验功能入口（不影响任何主流程工坊） */}
+            <div className="sidebar-nav-group">
+              <div className="sidebar-label">实验功能</div>
+              <button
+                type="button"
+                className={`nav-item compact ${workspaceMode === 'gnm-lab' ? 'active' : ''}`}
+                onClick={() => handleNavigateWorkspace('gnm-lab')}
+                data-testid="sidebar-gnm-lab-btn"
+              >
+                <span className="nav-item-left">
+                  <span className="nav-icon-well">
+                    <IconSparkles size={14} />
+                  </span>
+                  <span>3D 骨相实验室</span>
+                </span>
+                <span className="sidebar-beta-pill">Beta</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1445,6 +1465,13 @@ const StudioWorkspace: React.FC = () => {
             onAccountUpdated={updateAccountUser}
             onRefreshAccount={() => void refreshAccount()}
             onOpenMemberCenter={() => setMemberOpen(true)}
+            onNotify={notify}
+          />
+        ) : workspaceMode === 'gnm-lab' ? (
+          <GnmLabView
+            persona={activePersona}
+            personas={personas}
+            onSelectPersona={handleSelectPersona}
             onNotify={notify}
           />
         ) : (

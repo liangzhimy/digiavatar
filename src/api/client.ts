@@ -1,4 +1,12 @@
 import type {
+  GnmIdentityProfilePublic,
+  GnmLabOverviewResponse,
+  GnmPoseAnalysisRecord,
+  GnmPriorRenderRecord,
+  GnmVideoTransferRecord,
+  GnmWorkerHealth,
+} from '../types/gnmLab.js';
+import type {
   AccountMeResponse,
   AccountProfile,
   AdminOverviewResponse,
@@ -1430,4 +1438,79 @@ export const api = {
       '/api/operations/global-stop',
       { method: 'POST', body: JSON.stringify({ stopped, reason }) }
     ),
+
+  // ===== 独立实验功能：Google GNM 3D 骨相实验室 =====
+  getGnmLabOverview: () => requestJson<GnmLabOverviewResponse>('/api/labs/gnm/overview'),
+
+  updateGnmLabConfig: (baseUrl: string) =>
+    requestJson<{ health: GnmWorkerHealth }>('/api/labs/gnm/config', {
+      method: 'POST',
+      body: JSON.stringify({ baseUrl }),
+    }),
+
+  fitGnmIdentity: (payload: {
+    personaId: string;
+    imageUrl?: string;
+    quality?: 'fast' | 'high';
+  }) =>
+    requestJson<{ profile: GnmIdentityProfilePublic }>('/api/labs/gnm/fit-identity', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  renderGnmPrior: (payload: {
+    mode: 'director' | 'blend' | 'random';
+    personaId?: string;
+    personaIdB?: string;
+    blendWeight?: number;
+    gender?: string;
+    ethnicity?: string;
+    seed?: number;
+    yawDeg?: number;
+    pitchDeg?: number;
+    rollDeg?: number;
+    eyeYawDeg?: number;
+    eyePitchDeg?: number;
+    expressionPreset?: string;
+    expressionIntensity?: number;
+    includeObj?: boolean;
+  }) =>
+    requestJson<{ render: GnmPriorRenderRecord }>('/api/labs/gnm/render-prior', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  generateFromGnmPrior: (payload: {
+    renderId: string;
+    sceneNote?: string;
+    aspectRatio?: AspectRatio;
+    includeBaseline?: boolean;
+  }) =>
+    requestJson<{ render: GnmPriorRenderRecord }>('/api/labs/gnm/generate-prior-image', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  trackGnmVideo: (payload: {
+    targetPersonaId?: string;
+    sampleVideoId?: string;
+    videoDataUrl?: string;
+    sourceLabel?: string;
+    maxFrames?: number;
+    fps?: number;
+  }) =>
+    requestJson<{ transfer: GnmVideoTransferRecord }>('/api/labs/gnm/track-video', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  analyzeGnmPose: (payload: {
+    personaId?: string;
+    images?: Array<{ label: string; imageUrl: string }>;
+    maxImages?: number;
+  }) =>
+    requestJson<{ analysis: GnmPoseAnalysisRecord }>('/api/labs/gnm/analyze-pose', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

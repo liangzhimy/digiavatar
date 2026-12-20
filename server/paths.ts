@@ -7,6 +7,7 @@ const __dirname = path.dirname(__filename);
 export const PROJECT_ROOT = path.resolve(__dirname, '..');
 export const DATA_DIR = path.join(PROJECT_ROOT, 'data');
 export const MEDIA_DIR = path.join(DATA_DIR, 'media');
+export const GNM_LAB_DIR = path.join(DATA_DIR, 'gnm-lab');
 export const YOLIOKU_DIR = path.join(DATA_DIR, 'yolioku');
 export const YOLIOKU_MEDIA_DIR = path.join(YOLIOKU_DIR, 'media');
 export const YOLIOKU_CATALOG_PATH = path.join(YOLIOKU_DIR, 'catalog.json');
