@@ -46,7 +46,7 @@ export interface StickerMemeStealModalProps {
   open: boolean;
   subjectDisplayName: string;
   activePack: GnmStickerPackRecord | null;
-  isOnline: boolean;
+  isOnline?: boolean;
   submitting: boolean;
   onClose: () => void;
   onSubmit: (payload: StickerMemeStealSubmitPayload) => Promise<void>;
@@ -56,7 +56,6 @@ export const StickerMemeStealModal: React.FC<StickerMemeStealModalProps> = ({
   open,
   subjectDisplayName,
   activePack,
-  isOnline,
   submitting,
   onClose,
   onSubmit,
@@ -134,7 +133,7 @@ export const StickerMemeStealModal: React.FC<StickerMemeStealModalProps> = ({
 
   if (!open) return null;
 
-  const canSubmit = Boolean(referenceImageDataUrl) && isOnline && !submitting;
+  const canSubmit = Boolean(referenceImageDataUrl) && !submitting;
 
   const handleSubmit = () => {
     if (!canSubmit) return;
@@ -192,11 +191,6 @@ export const StickerMemeStealModal: React.FC<StickerMemeStealModalProps> = ({
 
         {/* 主体双栏 */}
         <div className="gnm-meme-steal-body">
-          {!isOnline && (
-            <div className="gnm-error-banner">
-              3D 算力当前离线，请待算力就绪后再使用「爆款表情偷神态」。
-            </div>
-          )}
           {localError && <div className="gnm-error-banner">{localError}</div>}
 
           <div className="gnm-meme-steal-grid">

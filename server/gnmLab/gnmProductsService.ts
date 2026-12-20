@@ -8,6 +8,11 @@ import {
   generateImageWithProvider,
   loadImageUrlAsBuffer,
 } from '../providers/imageProvider.js';
+import {
+  createOpenAiSdkClient,
+  resolveActiveLlmChannel,
+  tryParseJsonFromLlm,
+} from '../providers/llmProvider.js';
 import type {
   AspectRatio,
   CandidateImage,
@@ -18,12 +23,24 @@ import { renderGnmLabPromptFromDisk, type GnmLabTemplateName } from './gnmPrompt
 import {
   ensurePersonaGnmIdentity,
   findPersonaFaceLockImageUrl,
+  getCachedPersonaGnmIdentity,
   type GnmLabDeps,
 } from './gnmLabService.js';
+import {
+  findPersonaLocalObjPath,
+  inspectOfflineEngineStatus,
+  normalizeGnmMoldMode,
+  resolveOfflineFirstMoldPrior,
+  type GnmMoldMode,
+  type GnmOfflineEngineStatus,
+  type ResolvedMoldPriorResult,
+  type ResolvedMoldSource,
+} from './gnmOfflineMoldHub.js';
 import {
   callGnmFitIdentity,
   callGnmRenderPrior,
   callGnmTransferPose,
+  getLastKnownGnmRemoteOnline,
   type GnmFaceMetrics,
   type GnmPoseDeg,
 } from './gnmWorkerClient.js';
@@ -72,9 +89,11 @@ import {
   type StickerExpressionPresetSpec,
 } from './stickerExpressionCatalog.js';
 import {
+  GNM_ALLOWED_EXPRESSIONS,
   normalizeStickerCaptionRewriteThemeId,
   planCustomStickerScript,
   rewritePackStickerCaptions,
+  sanitizeExpressionPreset,
   sanitizeStickerSlotDraft,
   STICKER_CAPTION_REWRITE_THEMES,
   suggestStickerCaptions,
@@ -89,9 +108,11 @@ export {
   DEFAULT_STICKER_STYLE_CONFIG,
   getCameraAngleSpec,
   getExpressionPresetById,
+  inspectOfflineEngineStatus,
   listPublicCameraAngles,
   listPublicExpressionPresets,
   normalizeCameraAngleId,
+  normalizeGnmMoldMode,
   normalizeStickerAngleMode,
   normalizeStickerCaptionRewriteThemeId,
   normalizeStickerComboGifRhythm,
@@ -104,6 +125,7 @@ export {
   renderPackFlipbookGif,
   renderStickerCardPng,
   renderStickerPosterPng,
+  resolveOfflineFirstMoldPrior,
   rewritePackStickerCaptions,
   STICKER_CAMERA_ANGLES,
   STICKER_CAPTION_REWRITE_THEMES,
@@ -112,6 +134,9 @@ export {
   suggestDecalForMood,
   suggestGifMotionForMood,
   suggestStickerCaptions,
+  type GnmMoldMode,
+  type GnmOfflineEngineStatus,
+  type ResolvedMoldSource,
   type StickerAngleMode,
   type StickerCameraAngleId,
   type StickerCameraAnglePublic,
@@ -217,6 +242,7 @@ export interface GnmStickerItem {
   gestureProp?: string;
   duoInteraction?: string;
   exprDesc?: string;
+  moldSource?: string;
   styleConfig?: StickerStyleConfig;
   favorited?: boolean;
   updatedAt?: string;
@@ -236,6 +262,7 @@ export interface GnmStickerPackRecord {
   styleId: GnmStickerStyleId;
   styleTitle: string;
   angleMode?: StickerAngleMode;
+  moldMode?: GnmMoldMode;
   items: GnmStickerItem[];
   posterUrl: string;
   packGifUrl?: string;
@@ -2359,10 +2386,14 @@ async function renderTonyCommunicationCardPng(params: {
 // Public Product APIs
 // ============================================================================
 
-export function getGnmProductsOverview(deps: GnmLabDeps = {}): {
+export function getGnmProductsOverview(
+  deps: GnmLabDeps = {},
+  opts?: { remoteOnline?: boolean }
+): {
   poseSteals: GnmPoseStealRecord[];
   stickerPacks: GnmStickerPackRecord[];
   mirrorSessions: GnmMirrorSessionRecord[];
+  offlineEngine: GnmOfflineEngineStatus;
   catalogs: {
     stickerScripts: Array<{
       id: BuiltinGnmStickerScriptId;
@@ -2381,10 +2412,12 @@ export function getGnmProductsOverview(deps: GnmLabDeps = {}): {
 } {
   const labDir = deps.labDir || GNM_LAB_DIR;
   const state = loadProductsState(labDir);
+  const remoteOnline = opts?.remoteOnline ?? getLastKnownGnmRemoteOnline();
   return {
     poseSteals: state.poseSteals.slice(0, 16),
     stickerPacks: state.stickerPacks.slice(0, 12),
     mirrorSessions: state.mirrorSessions.slice(0, 12),
+    offlineEngine: inspectOfflineEngineStatus(labDir, remoteOnline),
     catalogs: {
       stickerScripts: (Object.keys(STICKER_SCRIPTS) as BuiltinGnmStickerScriptId[]).map((id) => ({
         id,
@@ -2577,6 +2610,7 @@ export interface RunGnmStickerPackParams {
   scriptId: GnmStickerScriptId;
   styleId: GnmStickerStyleId;
   angleMode?: StickerAngleMode;
+  moldMode?: GnmMoldMode;
   count?: number;
   customCaptions?: string[];
   customTitle?: string;
@@ -2757,31 +2791,438 @@ function resolveCustomStickerCount(rawCount: number | undefined, availableLen: n
   return cappedAvail;
 }
 
-async function resolveExistingPackIdentity(
+function resolveStickerStyleSpecTemplateName(styleId: GnmStickerStyleId): GnmLabTemplateName {
+  switch (styleId) {
+    case 'film-anime':
+      return 'gnm-sticker-style-spec-film-anime';
+    case 'chibi-3d':
+      return 'gnm-sticker-style-spec-chibi-3d';
+    case 'crayon-doodle':
+      return 'gnm-sticker-style-spec-crayon-doodle';
+    case 'retro-pixel':
+      return 'gnm-sticker-style-spec-retro-pixel';
+    case 'plush-felt':
+      return 'gnm-sticker-style-spec-plush-felt';
+    case 'ink-meme':
+      return 'gnm-sticker-style-spec-ink-meme';
+    default:
+      return 'gnm-sticker-style-spec-realistic';
+  }
+}
+
+function buildStickerPromptAndReferences(params: {
+  styleId: GnmStickerStyleId;
+  isDuo: boolean;
+  yawDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+  exprDesc: string;
+  cameraNote: string;
+  gestureNote: string;
+  duoNote?: string;
+  caption: string;
+  subjectRefUrl: string;
+  partnerRefUrl?: string | null;
+  mold: ResolvedMoldPriorResult;
+  overlayDir: string;
+}): { prompt: string; referenceUrls: string[] } {
+  const baseSlots: Record<string, string> = {
+    YAW_DEG: String(params.yawDeg),
+    PITCH_DEG: String(params.pitchDeg),
+    ROLL_DEG: String(params.rollDeg),
+    EXPRESSION_DESC: params.exprDesc,
+    CAMERA_ANGLE_NOTE: params.cameraNote,
+    GESTURE_PROP_NOTE: params.gestureNote,
+    ...(params.isDuo ? { DUO_INTERACTION_NOTE: params.duoNote || '' } : {}),
+    CAPTION_TEXT: params.caption,
+  };
+
+  // Full 3D expression lock (Tier 1 offline-3d-rig / Tier 2 static / Tier 3 remote-l4)
+  if (params.mold.hasExpressionLock && params.mold.clayPng && params.mold.depthPng) {
+    const prompt = renderGnmLabPromptFromDisk({
+      templateName: resolveStickerTemplateName(params.styleId, params.isDuo),
+      slots: baseSlots,
+      overlayDir: params.overlayDir,
+    });
+    const referenceUrls =
+      params.isDuo && params.partnerRefUrl
+        ? [params.subjectRefUrl, params.partnerRefUrl, bufToDataUri(params.mold.clayPng)]
+        : [params.subjectRefUrl, bufToDataUri(params.mold.clayPng), bufToDataUri(params.mold.depthPng)];
+    return { prompt, referenceUrls };
+  }
+
+  const styleSpec = renderGnmLabPromptFromDisk({
+    templateName: resolveStickerStyleSpecTemplateName(params.styleId),
+    slots: {},
+    overlayDir: params.overlayDir,
+  });
+
+  // Tier 4A: Offline 3D Pose-Only Angle Guide (locks skull & head turn, renders fresh expression)
+  if (params.mold.clayPng && params.mold.depthPng) {
+    const prompt = renderGnmLabPromptFromDisk({
+      templateName: params.isDuo ? 'gnm-sticker-pose-guide-duo' : 'gnm-sticker-pose-guide-solo',
+      slots: {
+        ...baseSlots,
+        STYLE_SPEC: styleSpec,
+      },
+      overlayDir: params.overlayDir,
+    });
+    const referenceUrls =
+      params.isDuo && params.partnerRefUrl
+        ? [params.subjectRefUrl, params.partnerRefUrl, bufToDataUri(params.mold.clayPng)]
+        : [params.subjectRefUrl, bufToDataUri(params.mold.clayPng), bufToDataUri(params.mold.depthPng)];
+    return { prompt, referenceUrls };
+  }
+
+  // Tier 4B: Direct No-Mold (zero clay needed)
+  const prompt = renderGnmLabPromptFromDisk({
+    templateName: params.isDuo ? 'gnm-sticker-direct-duo' : 'gnm-sticker-direct-solo',
+    slots: {
+      ...baseSlots,
+      STYLE_SPEC: styleSpec,
+    },
+    overlayDir: params.overlayDir,
+  });
+  const referenceUrls =
+    params.isDuo && params.partnerRefUrl
+      ? [params.subjectRefUrl, params.partnerRefUrl]
+      : [params.subjectRefUrl];
+  return { prompt, referenceUrls };
+}
+
+async function resolveSubjectOfflineFirstForSticker(
+  params: { personaId?: string; selfieDataUrl?: string; subjectName?: string },
+  moldMode: GnmMoldMode,
+  deps: GnmLabDeps
+): Promise<{
+  personaId?: string;
+  subjectLabel: string;
+  sourceImageUrl: string;
+  sourceImageDataUriOrUrl: string;
+  identity?: number[];
+  remoteReachable: boolean;
+}> {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const allowRemote = moldMode === 'auto-offline' || moldMode === 'remote-live';
+  const offlineStatus = inspectOfflineEngineStatus(labDir, false);
+  const localEngineCanCover = offlineStatus.rigReady || offlineStatus.staticMoldCount > 0;
+
+  if (params.selfieDataUrl && params.selfieDataUrl.trim()) {
+    const clean = params.selfieDataUrl.trim();
+    const match = clean.match(/^data:image\/([a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (!match) {
+      throw new Error('自拍图片格式无效，请上传 PNG/JPG 照片');
+    }
+    const rawBuf = Buffer.from(match[2]!, 'base64');
+    const ext = match[1]?.includes('png') ? 'png' : 'jpg';
+    const selfieName = `selfie-${crypto.randomUUID().slice(0, 8)}.${ext}`;
+    const selfieUrl = saveLabFile(labDir, 'selfies', selfieName, rawBuf);
+    const subjectLabel = (params.subjectName || '').trim() || '我的自拍';
+
+    const shouldTryFit =
+      allowRemote && (moldMode === 'remote-live' || !localEngineCanCover);
+    if (shouldTryFit) {
+      try {
+        const fitResp = await callGnmFitIdentity(
+          { imageBase64: await compactToJpegB64(rawBuf, 896), quality: 'fast' },
+          { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
+        );
+        return {
+          subjectLabel,
+          sourceImageUrl: selfieUrl,
+          sourceImageDataUriOrUrl: clean,
+          identity: fitResp.identity,
+          remoteReachable: true,
+        };
+      } catch (err) {
+        if (moldMode === 'remote-live') throw err;
+        return {
+          subjectLabel,
+          sourceImageUrl: selfieUrl,
+          sourceImageDataUriOrUrl: clean,
+          identity: undefined,
+          remoteReachable: false,
+        };
+      }
+    }
+
+    return {
+      subjectLabel,
+      sourceImageUrl: selfieUrl,
+      sourceImageDataUriOrUrl: clean,
+      identity: undefined,
+      remoteReachable: false,
+    };
+  }
+
+  if (!params.personaId) {
+    throw new Error('请选择一位数字人或上传一张正面自拍');
+  }
+
+  const pid = params.personaId.trim();
+  const cached = getCachedPersonaGnmIdentity(pid, labDir);
+  if (cached && cached.sourceImageUrl) {
+    return {
+      personaId: cached.personaId,
+      subjectLabel: cached.personaName,
+      sourceImageUrl: cached.sourceImageUrl,
+      sourceImageDataUriOrUrl: cached.sourceImageUrl,
+      identity: cached.identity,
+      remoteReachable: allowRemote,
+    };
+  }
+
+  const store = (deps.loadStoreFn ?? loadStore)();
+  const persona = store.personas.find((p) => p.id === pid);
+  if (!persona) {
+    throw new Error(`未找到指定角色 (${pid})`);
+  }
+  const sourceImageUrl = findPersonaFaceLockImageUrl(persona) || persona.coverImageUrl;
+  if (!sourceImageUrl) {
+    throw new Error(`角色「${persona.name}」尚无可用形象图`);
+  }
+
+  const hasLocalObj = Boolean(findPersonaLocalObjPath(labDir, pid));
+  const shouldTryRemoteFit =
+    allowRemote && (moldMode === 'remote-live' || (!localEngineCanCover && !hasLocalObj));
+
+  if (shouldTryRemoteFit) {
+    try {
+      const prof = await ensurePersonaGnmIdentity(pid, deps);
+      return {
+        personaId: prof.personaId,
+        subjectLabel: prof.personaName,
+        sourceImageUrl: prof.sourceImageUrl,
+        sourceImageDataUriOrUrl: prof.sourceImageUrl,
+        identity: prof.identity,
+        remoteReachable: true,
+      };
+    } catch (err) {
+      if (moldMode === 'remote-live') throw err;
+      return {
+        personaId: persona.id,
+        subjectLabel: persona.name,
+        sourceImageUrl,
+        sourceImageDataUriOrUrl: sourceImageUrl,
+        identity: undefined,
+        remoteReachable: false,
+      };
+    }
+  }
+
+  return {
+    personaId: persona.id,
+    subjectLabel: persona.name,
+    sourceImageUrl,
+    sourceImageDataUriOrUrl: sourceImageUrl,
+    identity: undefined,
+    remoteReachable: false,
+  };
+}
+
+async function resolveExistingPackIdentityOfflineFirst(
   pack: GnmStickerPackRecord,
   labDir: string,
   loadBuf: typeof loadImageUrlAsBuffer,
+  moldMode: GnmMoldMode,
   deps: GnmLabDeps
-): Promise<{ identity: number[]; sourceRefUrl: string }> {
+): Promise<{ identity?: number[]; sourceRefUrl: string; remoteReachable: boolean }> {
+  const allowRemote = moldMode === 'auto-offline' || moldMode === 'remote-live';
+  const offlineStatus = inspectOfflineEngineStatus(labDir, false);
+  const localEngineCanCover = offlineStatus.rigReady || offlineStatus.staticMoldCount > 0;
+
   if (pack.personaId) {
-    const prof = await ensurePersonaGnmIdentity(pack.personaId, deps);
-    return { identity: prof.identity, sourceRefUrl: prof.sourceImageUrl };
+    const cached = getCachedPersonaGnmIdentity(pack.personaId, labDir);
+    if (cached && cached.sourceImageUrl) {
+      return {
+        identity: cached.identity,
+        sourceRefUrl: cached.sourceImageUrl,
+        remoteReachable: allowRemote,
+      };
+    }
+    const store = (deps.loadStoreFn ?? loadStore)();
+    const persona = store.personas.find((p) => p.id === pack.personaId);
+    const fallbackUrl =
+      (persona && (findPersonaFaceLockImageUrl(persona) || persona.coverImageUrl)) ||
+      pack.sourceImageUrl;
+    const hasLocalObj = Boolean(findPersonaLocalObjPath(labDir, pack.personaId));
+    if (allowRemote && (moldMode === 'remote-live' || (!localEngineCanCover && !hasLocalObj))) {
+      try {
+        const prof = await ensurePersonaGnmIdentity(pack.personaId, deps);
+        return {
+          identity: prof.identity,
+          sourceRefUrl: prof.sourceImageUrl,
+          remoteReachable: true,
+        };
+      } catch (err) {
+        if (moldMode === 'remote-live') throw err;
+        if (fallbackUrl) {
+          return { identity: undefined, sourceRefUrl: fallbackUrl, remoteReachable: false };
+        }
+        throw err;
+      }
+    }
+    if (fallbackUrl) {
+      return { identity: undefined, sourceRefUrl: fallbackUrl, remoteReachable: false };
+    }
   }
+
   if (pack.sourceImageUrl) {
     const srcBuf = await resolveAnyMediaToBuffer(labDir, pack.sourceImageUrl, loadBuf);
     if (!srcBuf || srcBuf.length === 0) {
       throw new Error('无法读取原始自拍参考图，请重新生成表情包');
     }
-    const fitResp = await callGnmFitIdentity(
-      { imageBase64: await compactToJpegB64(srcBuf, 896), quality: 'fast' },
-      { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
-    );
-    return { identity: fitResp.identity, sourceRefUrl: bufToDataUri(srcBuf) };
+    const dataUri = bufToDataUri(srcBuf);
+    if (allowRemote && (moldMode === 'remote-live' || !localEngineCanCover)) {
+      try {
+        const fitResp = await callGnmFitIdentity(
+          { imageBase64: await compactToJpegB64(srcBuf, 896), quality: 'fast' },
+          { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
+        );
+        return { identity: fitResp.identity, sourceRefUrl: dataUri, remoteReachable: true };
+      } catch (err) {
+        if (moldMode === 'remote-live') throw err;
+        return { identity: undefined, sourceRefUrl: dataUri, remoteReachable: false };
+      }
+    }
+    return { identity: undefined, sourceRefUrl: dataUri, remoteReachable: false };
   }
+
   throw new Error('该表情包缺少原始角色或自拍信息，无法继续生成');
 }
 
-/** 产品 A：爆款真人 / IP 表情包工厂 */
+interface VisionMemeStealAnalysis {
+  yawDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+  expressionPreset: string;
+  exprDesc: string;
+  moodLabel: string;
+  cameraAngle: StickerCameraAngleId;
+  gestureProp?: string;
+  suggestedCaption: string;
+  stolenTags: string[];
+}
+
+async function analyzeMemeReferenceViaVision(params: {
+  refBuf: Buffer;
+  settings: ProviderSettings;
+  overlayDir: string;
+  deps: GnmLabDeps;
+}): Promise<VisionMemeStealAnalysis> {
+  const fallback: VisionMemeStealAnalysis = {
+    yawDeg: -16,
+    pitchDeg: 4,
+    rollDeg: -6,
+    expressionPreset: 'SURPRISE',
+    exprDesc: 'vivid expressive stolen meme micro-expression with playful eye focus',
+    moodLabel: '爆款复刻神态',
+    cameraAngle: 'classic-bust',
+    suggestedCaption: '我真的会谢',
+    stolenTags: ['左侧脸 16°', '离线复刻神态'],
+  };
+
+  try {
+    const prompt = renderGnmLabPromptFromDisk({
+      templateName: 'gnm-sticker-meme-steal-vision',
+      slots: {
+        ALLOWED_EXPRESSIONS: GNM_ALLOWED_EXPRESSIONS.join(', '),
+        ALLOWED_CAMERA_ANGLES: STICKER_CAMERA_ANGLES.map((a) => `${a.id}(${a.label})`).join(', '),
+      },
+      overlayDir: params.overlayDir,
+    });
+    const jpgB64 = await compactToJpegB64(params.refBuf, 768);
+    const imageDataUrl = `data:image/jpeg;base64,${jpgB64}`;
+
+    let rawText = '';
+    if (params.deps.visionLlmCallFn) {
+      rawText = await params.deps.visionLlmCallFn({ prompt, imageDataUrl });
+    } else {
+      const channel = resolveActiveLlmChannel(params.settings);
+      if (!channel || channel.isDeepseekOfficial) {
+        return fallback;
+      }
+      const { client } = createOpenAiSdkClient(params.settings);
+      const completion = await client.chat.completions.create({
+        model: channel.modelName,
+        temperature: 0.3,
+        max_tokens: 600,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: prompt },
+              { type: 'image_url', image_url: { url: imageDataUrl } },
+            ],
+          },
+        ],
+      });
+      rawText = completion.choices[0]?.message?.content || '';
+    }
+
+    const parsed = tryParseJsonFromLlm<Record<string, unknown>>(rawText);
+    if (!parsed) return fallback;
+
+    const clamp = (v: unknown, lo: number, hi: number, def: number): number => {
+      const n = typeof v === 'number' ? v : Number(v);
+      return Number.isFinite(n) ? Math.max(lo, Math.min(hi, Math.round(n * 10) / 10)) : def;
+    };
+
+    const yawDeg = clamp(parsed.yawDeg, -45, 45, fallback.yawDeg);
+    const pitchDeg = clamp(parsed.pitchDeg, -24, 24, fallback.pitchDeg);
+    const rollDeg = clamp(parsed.rollDeg, -24, 24, fallback.rollDeg);
+    const expressionPreset = sanitizeExpressionPreset(parsed.expressionPreset, 2);
+    const exprDesc =
+      typeof parsed.exprDesc === 'string' && parsed.exprDesc.trim()
+        ? parsed.exprDesc.trim().slice(0, 160)
+        : fallback.exprDesc;
+    const moodLabel =
+      typeof parsed.moodLabel === 'string' && parsed.moodLabel.trim()
+        ? parsed.moodLabel.trim().slice(0, 14)
+        : fallback.moodLabel;
+    const cameraAngle = normalizeCameraAngleId(parsed.cameraAngle, 'classic-bust');
+    const gestureProp =
+      typeof parsed.gestureProp === 'string' && parsed.gestureProp.trim()
+        ? parsed.gestureProp.trim().slice(0, 120)
+        : undefined;
+    const suggestedCaption =
+      typeof parsed.suggestedCaption === 'string' && parsed.suggestedCaption.trim()
+        ? parsed.suggestedCaption.trim().slice(0, 14)
+        : fallback.suggestedCaption;
+    const rawTags = Array.isArray(parsed.stolenTags)
+      ? parsed.stolenTags
+          .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+          .map((t) => t.trim().slice(0, 18))
+          .slice(0, 4)
+      : [];
+    const stolenTags =
+      rawTags.length > 0
+        ? rawTags
+        : [
+            Math.abs(yawDeg) <= 10
+              ? '正面视角'
+              : `${yawDeg < 0 ? '左侧脸' : '右侧脸'} ${Math.abs(Math.round(yawDeg))}°`,
+            moodLabel,
+          ];
+
+    return {
+      yawDeg,
+      pitchDeg,
+      rollDeg,
+      expressionPreset,
+      exprDesc,
+      moodLabel,
+      cameraAngle,
+      gestureProp,
+      suggestedCaption,
+      stolenTags,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+/** 产品 A：爆款真人 / IP 表情包工厂（Offline-First 4 级引擎：本地 3D 骨架 → 静态模具库 → 云端 L4 → 本地角度锁/直出） */
 export async function runGnmStickerPack(
   params: RunGnmStickerPackParams,
   deps: GnmLabDeps = {}
@@ -2792,6 +3233,7 @@ export async function runGnmStickerPack(
   const loadBuf = deps.loadImageBufferFn ?? loadImageUrlAsBuffer;
   const settings: ProviderSettings = (deps.getSettingsFn ?? getEffectiveSettings)();
   const genImage = deps.generateImageFn ?? generateImageWithProvider;
+  const moldMode = normalizeGnmMoldMode(params.moldMode);
 
   const hasCustomSlots = Array.isArray(params.customSlots) && params.customSlots.length > 0;
   const isBuiltinScript =
@@ -2833,11 +3275,12 @@ export async function runGnmStickerPack(
 
   params.onProgress?.({
     phase: 'identity',
-    phaseLabel: '正在拟合 3D 骨相与身份特征...',
+    phaseLabel: '正在准备角色人设与 3D 离线引擎...',
     totalCount: count,
   });
 
-  const subject = await resolveSubjectForProduct(params, deps);
+  const subject = await resolveSubjectOfflineFirstForSticker(params, moldMode, deps);
+  let remoteReachable = subject.remoteReachable;
   const partner = await resolvePartnerForSticker(params, deps);
   const isDuo = Boolean(partner);
   const displaySubjectLabel = partner
@@ -2845,21 +3288,20 @@ export async function runGnmStickerPack(
     : subject.subjectLabel;
   const packId = `stk-${crypto.randomUUID().slice(0, 8)}`;
 
-  // 1. 先批量快速渲染全部 3D 表情模具（含眼球视线控制）
+  // 1. Offline-First 4 级解析全部 3D 表情模具（优先本地离线 3D 引擎 / 静态模具库，永不因无 GPU 阻塞）
   const molds: Array<{
     slot: StickerSlotSpec;
     caption: string;
     itemStyleConfig: StickerStyleConfig;
     effectiveCameraAngle: StickerCameraAngleId;
     clayUrl: string;
-    clayDataUri: string;
-    depthDataUri: string;
+    resolvedMold: ResolvedMoldPriorResult;
   }> = [];
   const moldUrls: string[] = [];
 
   params.onProgress?.({
     phase: 'molds',
-    phaseLabel: `正在渲染 3D 表情模具 (0/${chosenSlots.length})...`,
+    phaseLabel: `正在生成 3D 表情引导 (0/${chosenSlots.length})...`,
     completedMolds: 0,
     moldUrls: [],
   });
@@ -2882,47 +3324,61 @@ export async function runGnmStickerPack(
         ? 'classic-bust'
         : normalizeCameraAngleId(slot.cameraAngle, 'classic-bust');
 
-    const rendered = await callGnmRenderPrior(
+    const resolvedMold = await resolveOfflineFirstMoldPrior(
       {
-        identity: subject.identity,
+        labDir,
+        personaId: subject.personaId,
+        expressionPreset: slot.expressionPreset,
+        expressionIntensity: slot.expressionIntensity,
         yawDeg: slot.yawDeg,
         pitchDeg: slot.pitchDeg,
         rollDeg: slot.rollDeg,
         eyeYawDeg: slot.eyeYawDeg ?? 0,
         eyePitchDeg: slot.eyePitchDeg ?? 0,
-        expressionPreset: slot.expressionPreset,
-        expressionIntensity: slot.expressionIntensity,
+        moldMode,
+        identityVector: subject.identity,
+        remoteOnline: remoteReachable,
         width: 512,
         height: 512,
-        includeObj: false,
       },
-      { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
+      {
+        fetchFn: deps.fetchFn,
+        tunnelFile: deps.tunnelFile,
+        onRemoteFailure: () => {
+          remoteReachable = false;
+        },
+      }
     );
-    const clayBuf = Buffer.from(rendered.clayPngBase64, 'base64');
-    const depthBuf = Buffer.from(rendered.depthPngBase64, 'base64');
-    const clayUrl = saveLabFile(labDir, 'stickers', `${packId}-${i + 1}-clay.jpg`, clayBuf);
-    moldUrls.push(clayUrl);
+
+    const clayUrl = resolvedMold.clayPng
+      ? saveLabFile(
+          labDir,
+          'stickers',
+          `${packId}-${i + 1}-clay.${resolvedMold.source === 'remote-l4' ? 'jpg' : 'png'}`,
+          resolvedMold.clayPng
+        )
+      : '';
+    if (clayUrl) {
+      moldUrls.push(clayUrl);
+    }
     molds.push({
       slot,
       caption,
       itemStyleConfig,
       effectiveCameraAngle,
       clayUrl,
-      clayDataUri: bufToDataUri(clayBuf),
-      depthDataUri: bufToDataUri(depthBuf),
+      resolvedMold,
     });
 
     params.onProgress?.({
       phase: 'molds',
-      phaseLabel: `正在渲染 3D 表情模具 (${i + 1}/${chosenSlots.length})...`,
+      phaseLabel: `正在生成 3D 表情引导 (${i + 1}/${chosenSlots.length})...`,
       completedMolds: i + 1,
       moldUrls: [...moldUrls],
     });
   }
 
   // 2. 并发 2 路生成表情包原图 + 合成带白边与网感花字的透明底 PNG 贴纸
-  const templateName = resolveStickerTemplateName(styleId, isDuo);
-
   const items: GnmStickerItem[] = [];
   const stickerBufs: Buffer[] = [];
   let modelLabelUsed: string | undefined;
@@ -2946,24 +3402,22 @@ export async function runGnmStickerPack(
         const duoNote = isDuo
           ? buildDuoInteractionNote(m.slot.duoInteraction, m.caption, m.slot.gestureProp)
           : '';
-        const prompt = renderGnmLabPromptFromDisk({
-          templateName,
-          slots: {
-            YAW_DEG: String(m.slot.yawDeg),
-            PITCH_DEG: String(m.slot.pitchDeg),
-            ROLL_DEG: String(m.slot.rollDeg),
-            EXPRESSION_DESC: m.slot.exprDesc,
-            CAMERA_ANGLE_NOTE: cameraNote,
-            GESTURE_PROP_NOTE: gestureNote,
-            ...(isDuo ? { DUO_INTERACTION_NOTE: duoNote } : {}),
-            CAPTION_TEXT: m.caption,
-          },
+        const { prompt, referenceUrls } = buildStickerPromptAndReferences({
+          styleId,
+          isDuo,
+          yawDeg: m.slot.yawDeg,
+          pitchDeg: m.slot.pitchDeg,
+          rollDeg: m.slot.rollDeg,
+          exprDesc: m.slot.exprDesc,
+          cameraNote,
+          gestureNote,
+          duoNote,
+          caption: m.caption,
+          subjectRefUrl: subject.sourceImageDataUriOrUrl,
+          partnerRefUrl: partner?.sourceImageDataUriOrUrl,
+          mold: m.resolvedMold,
           overlayDir,
         });
-        const referenceUrls =
-          isDuo && partner
-            ? [subject.sourceImageDataUriOrUrl, partner.sourceImageDataUriOrUrl, m.clayDataUri]
-            : [subject.sourceImageDataUriOrUrl, m.clayDataUri, m.depthDataUri];
         const genRes = await genImage({
           prompt,
           aspectRatio: '1:1',
@@ -2991,6 +3445,7 @@ export async function runGnmStickerPack(
             rawImageUrl: genRes.imageUrl,
             stickerUrl,
             clayUrl: m.clayUrl,
+            moldSource: m.resolvedMold.source,
             expressionPreset: m.slot.expressionPreset,
             yawDeg: m.slot.yawDeg,
             pitchDeg: m.slot.pitchDeg,
@@ -3059,6 +3514,7 @@ export async function runGnmStickerPack(
     styleId,
     styleTitle: STYLE_TITLE_MAP[styleId],
     angleMode,
+    moldMode,
     items,
     posterUrl,
     posterTheme,
@@ -3279,7 +3735,7 @@ export async function updateGnmStickerPoster(
   return { pack };
 }
 
-/** 单枚表情包重拍（仅重跑这 1 格 3D 模具 + 1 次生图 + 重组贴纸与海报） */
+/** 单枚表情包重拍（Offline-First 4 级引擎：支持本地离线 3D 骨架/静态库/云端/本地角度锁/直出） */
 export async function regenerateGnmStickerItem(
   params: {
     packId: string;
@@ -3297,6 +3753,7 @@ export async function regenerateGnmStickerItem(
     cameraAngle?: StickerCameraAngleId;
     gestureProp?: string;
     duoInteraction?: string;
+    moldMode?: GnmMoldMode;
     styleConfig?: Partial<StickerStyleConfig>;
   },
   deps: GnmLabDeps = {}
@@ -3324,12 +3781,14 @@ export async function regenerateGnmStickerItem(
       ? STICKER_SCRIPTS[initialPack.scriptId as BuiltinGnmStickerScriptId]?.slots[itemIdx]
       : undefined;
   const chosenPreset = params.presetId ? getExpressionPresetById(params.presetId) : undefined;
+  const moldMode = normalizeGnmMoldMode(params.moldMode ?? initialPack.moldMode);
 
-  // Resolve subject 3D identity
-  const { identity, sourceRefUrl } = await resolveExistingPackIdentity(
+  // Resolve subject identity offline-first
+  const { identity, sourceRefUrl, remoteReachable } = await resolveExistingPackIdentityOfflineFirst(
     initialPack,
     labDir,
     loadBuf,
+    moldMode,
     deps
   );
 
@@ -3387,32 +3846,35 @@ export async function regenerateGnmStickerItem(
   const expressionIntensity =
     chosenPreset?.expressionIntensity ?? fallbackSlot?.expressionIntensity ?? 1.0;
 
-  const rendered = await callGnmRenderPrior(
+  const resolvedMold = await resolveOfflineFirstMoldPrior(
     {
-      identity,
+      labDir,
+      personaId: initialPack.personaId,
+      expressionPreset,
+      expressionIntensity,
       yawDeg,
       pitchDeg,
       rollDeg,
       eyeYawDeg,
       eyePitchDeg,
-      expressionPreset,
-      expressionIntensity,
+      moldMode,
+      identityVector: identity,
+      remoteOnline: remoteReachable,
       width: 512,
       height: 512,
-      includeObj: false,
     },
     { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
   );
 
   const rev = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 4)}`;
-  const clayBuf = Buffer.from(rendered.clayPngBase64, 'base64');
-  const depthBuf = Buffer.from(rendered.depthPngBase64, 'base64');
-  const clayUrl = saveLabFile(
-    labDir,
-    'stickers',
-    `${initialPack.id}-${itemIdx + 1}-clay-${rev}.jpg`,
-    clayBuf
-  );
+  const clayUrl = resolvedMold.clayPng
+    ? saveLabFile(
+        labDir,
+        'stickers',
+        `${initialPack.id}-${itemIdx + 1}-clay-${rev}.${resolvedMold.source === 'remote-l4' ? 'jpg' : 'png'}`,
+        resolvedMold.clayPng
+      )
+    : '';
 
   const { cameraNote, gestureNote } = buildCameraAndGestureSlots(
     { cameraAngle, gestureProp },
@@ -3429,25 +3891,22 @@ export async function regenerateGnmStickerItem(
       )
     : '';
 
-  const prompt = renderGnmLabPromptFromDisk({
-    templateName: resolveStickerTemplateName(initialPack.styleId, isDuoPack),
-    slots: {
-      YAW_DEG: String(yawDeg),
-      PITCH_DEG: String(pitchDeg),
-      ROLL_DEG: String(rollDeg),
-      EXPRESSION_DESC: exprDesc,
-      CAMERA_ANGLE_NOTE: cameraNote,
-      GESTURE_PROP_NOTE: gestureNote,
-      ...(isDuoPack ? { DUO_INTERACTION_NOTE: duoNote } : {}),
-      CAPTION_TEXT: caption,
-    },
+  const { prompt, referenceUrls } = buildStickerPromptAndReferences({
+    styleId: initialPack.styleId,
+    isDuo: isDuoPack,
+    yawDeg,
+    pitchDeg,
+    rollDeg,
+    exprDesc,
+    cameraNote,
+    gestureNote,
+    duoNote,
+    caption,
+    subjectRefUrl: sourceRefUrl,
+    partnerRefUrl,
+    mold: resolvedMold,
     overlayDir,
   });
-
-  const referenceUrls =
-    isDuoPack && partnerRefUrl
-      ? [sourceRefUrl, partnerRefUrl, bufToDataUri(clayBuf)]
-      : [sourceRefUrl, bufToDataUri(clayBuf), bufToDataUri(depthBuf)];
 
   const genRes = await genImage({
     prompt,
@@ -3499,6 +3958,7 @@ export async function regenerateGnmStickerItem(
   target.rawImageUrl = genRes.imageUrl;
   target.stickerUrl = stickerUrl;
   target.clayUrl = clayUrl;
+  target.moldSource = resolvedMold.source;
   target.gifUrl = undefined;
   target.expressionPreset = expressionPreset;
   target.yawDeg = yawDeg;
@@ -3524,11 +3984,12 @@ export async function regenerateGnmStickerItem(
   return { pack, item: target };
 }
 
-/** 追加 1~4 枚新表情到已有套包（套包上限 16 枚，复用当前画风与贴纸排版风格） */
+/** 追加 1~4 枚新表情到已有套包（Offline-First 4 级引擎，套包上限 16 枚） */
 export async function appendGnmStickerItems(
   params: {
     packId: string;
     slots: AppendGnmStickerSlotInput[];
+    moldMode?: GnmMoldMode;
   },
   deps: GnmLabDeps = {}
 ): Promise<{ pack: GnmStickerPackRecord; addedItems: GnmStickerItem[] }> {
@@ -3553,32 +4014,34 @@ export async function appendGnmStickerItems(
     );
   }
 
-  const { identity, sourceRefUrl } = await resolveExistingPackIdentity(
+  const moldMode = normalizeGnmMoldMode(params.moldMode ?? initialPack.moldMode);
+  const existingAuth = await resolveExistingPackIdentityOfflineFirst(
     initialPack,
     labDir,
     loadBuf,
+    moldMode,
     deps
   );
+  let remoteReachable = existingAuth.remoteReachable;
+  const { identity, sourceRefUrl } = existingAuth;
 
   const angleMode = normalizeStickerAngleMode(initialPack.angleMode);
   const baseStyleConfig = normalizeStickerStyleConfig(initialPack.defaultStyleConfig);
   const partnerRefUrl = await resolveExistingPackPartnerRef(initialPack, labDir, loadBuf);
   const isDuoPack = Boolean(initialPack.isDuo && partnerRefUrl);
-  const templateName = resolveStickerTemplateName(initialPack.styleId, isDuoPack);
   const rev = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 4)}`;
 
   const resolvedSlots = params.slots.map((raw, idx) =>
     hydrateRawSlotWithPreset(raw, initialPack.items.length + idx)
   );
 
-  // 1. 渲染新增槽位的 3D 表情模具
+  // 1. Offline-First 4 级解析新增槽位的 3D 表情引导
   const molds: Array<{
     slot: StickerSlotSpec;
     itemStyleConfig: StickerStyleConfig;
     effectiveCameraAngle: StickerCameraAngleId;
     clayUrl: string;
-    clayDataUri: string;
-    depthDataUri: string;
+    resolvedMold: ResolvedMoldPriorResult;
   }> = [];
 
   for (let i = 0; i < resolvedSlots.length; i += 1) {
@@ -3592,37 +4055,46 @@ export async function appendGnmStickerItems(
       decal: slot.decal || suggestDecalForMood(slot.expressionPreset, slot.caption),
     };
 
-    const rendered = await callGnmRenderPrior(
+    const resolvedMold = await resolveOfflineFirstMoldPrior(
       {
-        identity,
+        labDir,
+        personaId: initialPack.personaId,
+        expressionPreset: slot.expressionPreset,
+        expressionIntensity: slot.expressionIntensity,
         yawDeg: slot.yawDeg,
         pitchDeg: slot.pitchDeg,
         rollDeg: slot.rollDeg,
         eyeYawDeg: slot.eyeYawDeg ?? 0,
         eyePitchDeg: slot.eyePitchDeg ?? 0,
-        expressionPreset: slot.expressionPreset,
-        expressionIntensity: slot.expressionIntensity,
+        moldMode,
+        identityVector: identity,
+        remoteOnline: remoteReachable,
         width: 512,
         height: 512,
-        includeObj: false,
       },
-      { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
+      {
+        fetchFn: deps.fetchFn,
+        tunnelFile: deps.tunnelFile,
+        onRemoteFailure: () => {
+          remoteReachable = false;
+        },
+      }
     );
-    const clayBuf = Buffer.from(rendered.clayPngBase64, 'base64');
-    const depthBuf = Buffer.from(rendered.depthPngBase64, 'base64');
-    const clayUrl = saveLabFile(
-      labDir,
-      'stickers',
-      `${initialPack.id}-add-${rev}-${i + 1}-clay.jpg`,
-      clayBuf
-    );
+
+    const clayUrl = resolvedMold.clayPng
+      ? saveLabFile(
+          labDir,
+          'stickers',
+          `${initialPack.id}-add-${rev}-${i + 1}-clay.${resolvedMold.source === 'remote-l4' ? 'jpg' : 'png'}`,
+          resolvedMold.clayPng
+        )
+      : '';
     molds.push({
       slot,
       itemStyleConfig,
       effectiveCameraAngle,
       clayUrl,
-      clayDataUri: bufToDataUri(clayBuf),
-      depthDataUri: bufToDataUri(depthBuf),
+      resolvedMold,
     });
   }
 
@@ -3642,24 +4114,22 @@ export async function appendGnmStickerItems(
         const duoNote = isDuoPack
           ? buildDuoInteractionNote(m.slot.duoInteraction, m.slot.caption, m.slot.gestureProp)
           : '';
-        const prompt = renderGnmLabPromptFromDisk({
-          templateName,
-          slots: {
-            YAW_DEG: String(m.slot.yawDeg),
-            PITCH_DEG: String(m.slot.pitchDeg),
-            ROLL_DEG: String(m.slot.rollDeg),
-            EXPRESSION_DESC: m.slot.exprDesc,
-            CAMERA_ANGLE_NOTE: cameraNote,
-            GESTURE_PROP_NOTE: gestureNote,
-            ...(isDuoPack ? { DUO_INTERACTION_NOTE: duoNote } : {}),
-            CAPTION_TEXT: m.slot.caption,
-          },
+        const { prompt, referenceUrls } = buildStickerPromptAndReferences({
+          styleId: initialPack.styleId,
+          isDuo: isDuoPack,
+          yawDeg: m.slot.yawDeg,
+          pitchDeg: m.slot.pitchDeg,
+          rollDeg: m.slot.rollDeg,
+          exprDesc: m.slot.exprDesc,
+          cameraNote,
+          gestureNote,
+          duoNote,
+          caption: m.slot.caption,
+          subjectRefUrl: sourceRefUrl,
+          partnerRefUrl,
+          mold: m.resolvedMold,
           overlayDir,
         });
-        const referenceUrls =
-          isDuoPack && partnerRefUrl
-            ? [sourceRefUrl, partnerRefUrl, m.clayDataUri]
-            : [sourceRefUrl, m.clayDataUri, m.depthDataUri];
         const genRes = await genImage({
           prompt,
           aspectRatio: '1:1',
@@ -3691,6 +4161,7 @@ export async function appendGnmStickerItems(
           rawImageUrl: genRes.imageUrl,
           stickerUrl,
           clayUrl: m.clayUrl,
+          moldSource: m.resolvedMold.source,
           expressionPreset: m.slot.expressionPreset,
           yawDeg: m.slot.yawDeg,
           pitchDeg: m.slot.pitchDeg,
@@ -3731,7 +4202,7 @@ export async function appendGnmStickerItems(
   return { pack, addedItems };
 }
 
-/** 爆款表情图偷神态秒变透明贴纸（支持新建套包或直接追加到已有套包） */
+/** 爆款表情图偷神态秒变透明贴纸（云端 L4 / 离线多模态视觉解构 + Offline-First 4 级模具，0 串脸） */
 export async function stealMemeToSticker(
   params: {
     personaId?: string;
@@ -3744,6 +4215,7 @@ export async function stealMemeToSticker(
     cameraAngle?: StickerCameraAngleId;
     gestureProp?: string;
     expressionScale?: number;
+    moldMode?: GnmMoldMode;
     styleConfig?: Partial<StickerStyleConfig>;
   },
   deps: GnmLabDeps = {}
@@ -3776,84 +4248,178 @@ export async function stealMemeToSticker(
     throw new Error('当前套包已满 16 枚，请先删除不需要的贴纸或新建套包');
   }
 
-  let subjectIdentity: number[];
+  const moldMode = normalizeGnmMoldMode(params.moldMode ?? initialTargetPack?.moldMode);
+
+  let subjectIdentity: number[] | undefined;
   let sourceImageDataUriOrUrl: string;
   let subjectLabel: string;
   let subjectPersonaId: string | undefined;
   let subjectSourceImageUrl: string;
+  let remoteReachable = false;
 
   if (initialTargetPack && !(params.selfieDataUrl && params.selfieDataUrl.trim())) {
-    const existing = await resolveExistingPackIdentity(initialTargetPack, labDir, loadBuf, deps);
+    const existing = await resolveExistingPackIdentityOfflineFirst(
+      initialTargetPack,
+      labDir,
+      loadBuf,
+      moldMode,
+      deps
+    );
     subjectIdentity = existing.identity;
     sourceImageDataUriOrUrl = existing.sourceRefUrl;
+    remoteReachable = existing.remoteReachable;
     subjectLabel = initialTargetPack.subjectLabel;
     subjectPersonaId = initialTargetPack.personaId;
     subjectSourceImageUrl = initialTargetPack.sourceImageUrl;
   } else {
-    const resolved = await resolveSubjectForProduct(params, deps);
+    const resolved = await resolveSubjectOfflineFirstForSticker(params, moldMode, deps);
     subjectIdentity = resolved.identity;
     sourceImageDataUriOrUrl = resolved.sourceImageDataUriOrUrl;
+    remoteReachable = resolved.remoteReachable;
     subjectLabel = resolved.subjectLabel;
     subjectPersonaId = resolved.personaId;
     subjectSourceImageUrl = resolved.sourceImageUrl;
   }
 
-  const transferred = await callGnmTransferPose(
-    {
-      referenceImageBase64: await compactToJpegB64(refBuf, 896),
-      targetIdentity: subjectIdentity,
-      expressionScale: params.expressionScale ?? 1.05,
-      width: 512,
-      height: 512,
-    },
-    { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
-  );
-
   const effectivePackId = initialTargetPack
     ? initialTargetPack.id
     : `stk-${crypto.randomUUID().slice(0, 8)}`;
   const rev = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 4)}`;
-  const clayBuf = Buffer.from(transferred.clayPngBase64, 'base64');
-  const depthBuf = Buffer.from(transferred.depthPngBase64, 'base64');
-  const clayUrl = saveLabFile(
-    labDir,
-    'stickers',
-    `${effectivePackId}-steal-${rev}-clay.jpg`,
-    clayBuf
-  );
+
+  let stolenPoseDeg: GnmPoseDeg;
+  let stolenTags: string[];
+  let exprDesc: string;
+  let moodLabel: string;
+  let resolvedCameraAngle = params.cameraAngle;
+  let resolvedGestureProp = (params.gestureProp || '').trim().slice(0, 120) || undefined;
+  let resolvedCaption = (params.caption || '').trim().slice(0, 14);
+  let resolvedExpressionPreset: string | undefined;
+  let resolvedMold: ResolvedMoldPriorResult;
+
+  const canTryRemoteTransfer =
+    (moldMode === 'remote-live' || moldMode === 'auto-offline') &&
+    remoteReachable &&
+    Array.isArray(subjectIdentity) &&
+    subjectIdentity.length > 0;
+
+  let remoteTransferResult: Awaited<ReturnType<typeof callGnmTransferPose>> | null = null;
+  if (canTryRemoteTransfer) {
+    try {
+      remoteTransferResult = await callGnmTransferPose(
+        {
+          referenceImageBase64: await compactToJpegB64(refBuf, 896),
+          targetIdentity: subjectIdentity!,
+          expressionScale: params.expressionScale ?? 1.05,
+          width: 512,
+          height: 512,
+        },
+        { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
+      );
+    } catch (err) {
+      if (moldMode === 'remote-live') throw err;
+      remoteTransferResult = null;
+    }
+  }
+
+  if (remoteTransferResult) {
+    stolenPoseDeg = remoteTransferResult.poseDeg;
+    stolenTags = Array.isArray(remoteTransferResult.tags) ? remoteTransferResult.tags : [];
+    exprDesc = stolenTags.join(', ') || 'vivid stolen meme micro-expression';
+    moodLabel = stolenTags.slice(0, 2).join(' · ') || '爆款复刻神态';
+    resolvedMold = {
+      source: 'remote-l4',
+      clayPng: Buffer.from(remoteTransferResult.clayPngBase64, 'base64'),
+      depthPng: Buffer.from(remoteTransferResult.depthPngBase64, 'base64'),
+      hasExpressionLock: true,
+      timingMs: Math.round(remoteTransferResult.timingSec * 1000),
+      note: '云端 L4 爆款偷神态迁移',
+    };
+  } else {
+    // 100% Offline Vision Meme Steal (0 face leak: meme reference image is ONLY read by vision analyzer, NEVER sent to image-gen!)
+    const vision = await analyzeMemeReferenceViaVision({
+      refBuf,
+      settings,
+      overlayDir,
+      deps,
+    });
+    stolenPoseDeg = {
+      yaw: vision.yawDeg,
+      pitch: vision.pitchDeg,
+      roll: vision.rollDeg,
+    };
+    stolenTags = vision.stolenTags;
+    exprDesc = vision.exprDesc;
+    moodLabel = vision.moodLabel;
+    resolvedExpressionPreset = vision.expressionPreset;
+    if (!resolvedCameraAngle) {
+      resolvedCameraAngle = vision.cameraAngle;
+    }
+    if (!resolvedGestureProp && vision.gestureProp) {
+      resolvedGestureProp = vision.gestureProp;
+    }
+    if (!resolvedCaption) {
+      resolvedCaption = vision.suggestedCaption;
+    }
+
+    resolvedMold = await resolveOfflineFirstMoldPrior(
+      {
+        labDir,
+        personaId: subjectPersonaId,
+        expressionPreset: vision.expressionPreset,
+        expressionIntensity: params.expressionScale ?? 1.05,
+        yawDeg: vision.yawDeg,
+        pitchDeg: vision.pitchDeg,
+        rollDeg: vision.rollDeg,
+        moldMode,
+        identityVector: subjectIdentity,
+        remoteOnline: false,
+        width: 512,
+        height: 512,
+      },
+      { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
+    );
+  }
+
+  const clayUrl = resolvedMold.clayPng
+    ? saveLabFile(
+        labDir,
+        'stickers',
+        `${effectivePackId}-steal-${rev}-clay.${resolvedMold.source === 'remote-l4' ? 'jpg' : 'png'}`,
+        resolvedMold.clayPng
+      )
+    : '';
 
   const styleId = normalizeStickerStyleId(
     params.styleId || initialTargetPack?.styleId || 'realistic'
   );
-  const cameraAngle = normalizeCameraAngleId(params.cameraAngle, 'classic-bust');
-  const caption = (params.caption || '').trim().slice(0, 14) || '我真的会谢';
-  const gestureProp = (params.gestureProp || '').trim().slice(0, 120) || undefined;
-  const stolenTags = Array.isArray(transferred.tags) ? transferred.tags : [];
-  const exprDesc = stolenTags.join(', ') || 'vivid stolen meme micro-expression';
+  const cameraAngle = normalizeCameraAngleId(resolvedCameraAngle, 'classic-bust');
+  const caption = resolvedCaption || '我真的会谢';
+  const gestureProp = resolvedGestureProp;
 
   const { cameraNote, gestureNote } = buildCameraAndGestureSlots(
     { cameraAngle, gestureProp },
     'cinematic-mix'
   );
 
-  const prompt = renderGnmLabPromptFromDisk({
-    templateName: resolveStickerTemplateName(styleId),
-    slots: {
-      YAW_DEG: String(transferred.poseDeg.yaw),
-      PITCH_DEG: String(transferred.poseDeg.pitch),
-      ROLL_DEG: String(transferred.poseDeg.roll),
-      EXPRESSION_DESC: exprDesc,
-      CAMERA_ANGLE_NOTE: cameraNote,
-      GESTURE_PROP_NOTE: gestureNote,
-      CAPTION_TEXT: caption,
-    },
+  const { prompt, referenceUrls } = buildStickerPromptAndReferences({
+    styleId,
+    isDuo: false,
+    yawDeg: stolenPoseDeg.yaw,
+    pitchDeg: stolenPoseDeg.pitch,
+    rollDeg: stolenPoseDeg.roll,
+    exprDesc,
+    cameraNote,
+    gestureNote,
+    caption,
+    subjectRefUrl: sourceImageDataUriOrUrl,
+    mold: resolvedMold,
     overlayDir,
   });
 
   const genRes = await genImage({
     prompt,
     aspectRatio: '1:1',
-    referenceUrls: [sourceImageDataUriOrUrl, bufToDataUri(clayBuf), bufToDataUri(depthBuf)],
+    referenceUrls,
     requireAllReferences: true,
     inputFidelity: 'high',
     preferInputFidelitySupport: true,
@@ -3870,7 +4436,7 @@ export async function stealMemeToSticker(
     ...(params.styleConfig || {}),
     decal: hasExplicitDecal
       ? params.styleConfig!.decal
-      : suggestDecalForMood(undefined, caption),
+      : suggestDecalForMood(resolvedExpressionPreset, caption),
   });
 
   const rawBuf = await resolveAnyMediaToBuffer(labDir, genRes.imageUrl, loadBuf);
@@ -3888,7 +4454,6 @@ export async function stealMemeToSticker(
       : genRes.imageUrl;
 
   const angleSpec = getCameraAngleSpec(cameraAngle);
-  const moodLabel = stolenTags.slice(0, 2).join(' · ') || '爆款复刻神态';
   const now = new Date().toISOString();
   const item: GnmStickerItem = {
     id: `${effectivePackId}-steal-${rev}`,
@@ -3897,9 +4462,11 @@ export async function stealMemeToSticker(
     rawImageUrl: genRes.imageUrl,
     stickerUrl,
     clayUrl,
-    yawDeg: transferred.poseDeg.yaw,
-    pitchDeg: transferred.poseDeg.pitch,
-    rollDeg: transferred.poseDeg.roll,
+    moldSource: resolvedMold.source,
+    ...(resolvedExpressionPreset ? { expressionPreset: resolvedExpressionPreset } : {}),
+    yawDeg: stolenPoseDeg.yaw,
+    pitchDeg: stolenPoseDeg.pitch,
+    rollDeg: stolenPoseDeg.roll,
     cameraAngle,
     cameraAngleLabel: angleSpec.label,
     ...(gestureProp ? { gestureProp } : {}),
@@ -3925,7 +4492,7 @@ export async function stealMemeToSticker(
       return {
         pack,
         item,
-        stolenPoseDeg: transferred.poseDeg,
+        stolenPoseDeg,
         stolenTags,
       };
     }
@@ -3957,6 +4524,7 @@ export async function stealMemeToSticker(
     styleId,
     styleTitle: STYLE_TITLE_MAP[styleId],
     angleMode: 'cinematic-mix',
+    moldMode,
     items: [item],
     posterUrl,
     posterTheme,
@@ -3973,7 +4541,7 @@ export async function stealMemeToSticker(
   return {
     pack: newPack,
     item,
-    stolenPoseDeg: transferred.poseDeg,
+    stolenPoseDeg,
     stolenTags,
   };
 }

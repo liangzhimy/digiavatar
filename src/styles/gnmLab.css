@@ -61,6 +61,38 @@
   color: var(--sage);
 }
 
+.gnm-lab-status-pill.offline-ready {
+  border-color: rgba(15, 118, 110, 0.28);
+  background: rgba(15, 118, 110, 0.09);
+  color: #0f766e;
+}
+
+.gnm-lab-status-pill.direct-ready {
+  border-color: rgba(30, 122, 76, 0.2);
+  background: rgba(30, 122, 76, 0.06);
+  color: var(--ink-secondary);
+}
+
+.gnm-lab-status-pill.direct-ready .gnm-lab-dot {
+  background: var(--sage);
+}
+
+[data-theme='darkroom'] .gnm-lab-status-pill.online {
+  border-color: rgba(52, 211, 153, 0.3);
+}
+
+[data-theme='darkroom'] .gnm-lab-status-pill.offline-ready {
+  border-color: rgba(45, 212, 191, 0.32);
+  background: rgba(45, 212, 191, 0.14);
+  color: #2dd4bf;
+}
+
+[data-theme='darkroom'] .gnm-lab-status-pill.direct-ready {
+  border-color: rgba(52, 211, 153, 0.24);
+  background: rgba(52, 211, 153, 0.1);
+  color: var(--ink-primary);
+}
+
 .gnm-lab-status-pill.offline {
   border-color: rgba(197, 48, 48, 0.25);
   background: rgba(197, 48, 48, 0.08);
@@ -761,6 +793,20 @@
   border-radius: 12px;
   background: var(--bg-surface-soft);
   border: 1px solid var(--border-hairline);
+}
+
+.gnm-mold-mode-hint {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+  opacity: 0.88;
+  padding: 2px 2px 0;
+  letter-spacing: 0.01em;
+}
+
+[data-theme='darkroom'] .gnm-mold-mode-hint {
+  color: var(--ink-secondary);
+  opacity: 0.92;
 }
 
 .gnm-text-link {

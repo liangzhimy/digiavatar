@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api/client.js';
 import type { IpPhotoShootEntity, PersonaEntity } from '../types.js';
 import type {
+  GnmMoldMode,
   GnmProductsOverviewResponse,
   GnmStickerItem,
   GnmStickerJobStatus,
@@ -373,6 +374,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   const [scriptId, setScriptId] = useState<GnmStickerScriptId>('office');
   const [styleId, setStyleId] = useState<GnmStickerStyleId>('realistic');
   const [angleMode, setAngleMode] = useState<StickerAngleMode>('cinematic-mix');
+  const [moldMode, setMoldMode] = useState<GnmMoldMode>('auto-offline');
   const [cutoutShape, setCutoutShape] = useState<StickerCutoutShape>('die-cut');
   const [captionStyle, setCaptionStyle] = useState<StickerCaptionStyle>('meme-pop');
   const [posterTheme, setPosterTheme] = useState<StickerPosterTheme>('cream-journal');
@@ -679,7 +681,35 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
     });
   }, [activePack?.id, activePack?.items, activePack?.comboGifItemIds, activePack?.comboGifRhythm]);
 
-  const isOnline = Boolean(health?.reachable);
+  const offlineEngine = productsData?.offlineEngine;
+  const isOnline = Boolean(health?.reachable || offlineEngine?.remoteOnline);
+  const effectiveMoldMode: GnmMoldMode =
+    moldMode === 'remote-live' && !isOnline ? 'auto-offline' : moldMode;
+  const personaObjCount = offlineEngine?.personaObjIds.length ?? 0;
+  const rigExpressionCount = offlineEngine?.rigExpressionCount ?? 0;
+  const staticMoldCount = offlineEngine?.staticMoldCount ?? 0;
+  const hasLocal3dAssets = personaObjCount > 0 || staticMoldCount > 0;
+  const engineStatusPill = loadingInit
+    ? { className: '', label: '检测 3D 引擎中…' }
+    : isOnline
+      ? {
+          className: 'online',
+          label: `3D 实时增强在线 · ${health?.gpu || 'NVIDIA L4'}`,
+        }
+      : offlineEngine?.rigReady
+        ? {
+            className: 'offline-ready',
+            label: `本地 3D 离线引擎就绪（${rigExpressionCount} 表情基）`,
+          }
+        : hasLocal3dAssets
+          ? {
+              className: 'offline-ready',
+              label: '本地 3D 离线控角就绪',
+            }
+          : {
+              className: 'direct-ready',
+              label: '本地直出模式就绪（免连算力）',
+            };
   const isGenerating = startingJob || activeJob?.status === 'running';
 
   const loadSelfieFile = useCallback(
@@ -1013,6 +1043,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
               customSlots: customSlotsPayload,
               styleConfig: stylePayload,
               posterTheme,
+              moldMode: effectiveMoldMode,
             }
           : {
               personaId: persona!.id,
@@ -1026,6 +1057,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
               customSlots: customSlotsPayload,
               styleConfig: stylePayload,
               posterTheme,
+              moldMode: effectiveMoldMode,
             }
       );
 
@@ -1123,6 +1155,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
         cameraAngle: payload.cameraAngle,
         gestureProp: payload.gestureProp,
         styleConfig: stylePayload,
+        moldMode: effectiveMoldMode,
       });
 
       syncUpdatedPack(res.pack);
@@ -1289,7 +1322,10 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
     setRegeneratingItem(true);
     setErrorMsg(null);
     try {
-      const { pack } = await api.regenerateGnmStickerItem(activePack.id, editingItemId, payload);
+      const { pack } = await api.regenerateGnmStickerItem(activePack.id, editingItemId, {
+        ...payload,
+        moldMode: effectiveMoldMode,
+      });
       syncUpdatedPack(pack);
       onNotify(`单枚表情「${payload.moodLabel}」重拍完成，炫耀海报已同步刷新！`);
     } catch (err) {
@@ -1337,6 +1373,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
             gestureProp: slot.gestureProp,
             decal: slot.decal,
           })),
+          moldMode: effectiveMoldMode,
         });
         syncUpdatedPack(pack);
         setPickerModalMode(null);
@@ -1724,14 +1761,12 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
         </div>
 
         <div
-          className={`gnm-lab-status-pill ${loadingInit ? '' : isOnline ? 'online' : 'offline'}`}
+          className={`gnm-lab-status-pill ${engineStatusPill.className}`}
+          data-testid="sticker-engine-status-pill"
+          title={offlineEngine?.activeTierLabel || engineStatusPill.label}
         >
           <span className="gnm-lab-dot" />
-          {loadingInit
-            ? '检测 3D 算力中…'
-            : isOnline
-              ? `3D 算力就绪 · ${health?.gpu || 'GPU'}`
-              : '3D 算力离线'}
+          {engineStatusPill.label}
         </div>
       </header>
 
@@ -1959,7 +1994,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                     }
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && isOnline && !isGenerating && !planningScript) {
+                    if (e.key === 'Enter' && !isGenerating && !planningScript) {
                       e.preventDefault();
                       void handleGenerate();
                     }
@@ -2199,7 +2234,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
             <button
               type="button"
               className="gnm-btn primary gnm-cta-hero"
-              disabled={!isOnline || isGenerating || planningScript}
+              disabled={isGenerating || planningScript}
               onClick={handleGenerate}
               data-testid="sticker-generate-cta"
             >
@@ -2302,6 +2337,34 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                       >
                         🙂 经典大头
                       </button>
+                    </div>
+                  </div>
+
+                  <div className="gnm-field">
+                    <div className="gnm-field-label">
+                      <span>3D 控角模式</span>
+                    </div>
+                    <select
+                      className="gnm-select"
+                      value={effectiveMoldMode}
+                      disabled={isGenerating}
+                      data-testid="sticker-mold-mode-select"
+                      onChange={(e) => setMoldMode(e.target.value as GnmMoldMode)}
+                    >
+                      <option value="auto-offline">智能离线优先（推荐）</option>
+                      <option value="offline-3d-rig">方案二 · 本地 3D 引擎</option>
+                      <option value="static-library">方案一 · 静态模具库</option>
+                      <option value="direct-no-mold">纯图直出（无灰模）</option>
+                      <option value="remote-live" disabled={!isOnline}>
+                        远程 L4 实时算力{!isOnline ? '（当前未连接）' : ''}
+                      </option>
+                    </select>
+                    <div
+                      className="gnm-mold-mode-hint"
+                      data-testid="sticker-offline-engine-hint"
+                    >
+                      本地 3D 骨相 {personaObjCount} 个 · 离线表情基 {rigExpressionCount}/21 · 静态模具{' '}
+                      {staticMoldCount} 组
                     </div>
                   </div>
 
@@ -2760,7 +2823,6 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                               className="gnm-dropdown-item"
                               disabled={
                                 activePack.items.length >= 16 ||
-                                !isOnline ||
                                 appendingItems ||
                                 isGenerating
                               }
@@ -2781,7 +2843,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                               type="button"
                               role="menuitem"
                               className="gnm-dropdown-item"
-                              disabled={!isOnline || stealingMeme || isGenerating}
+                              disabled={stealingMeme || isGenerating}
                               onClick={() => {
                                 setOpenMenuId(null);
                                 setMemeStealOpen(true);
@@ -3858,14 +3920,10 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                   <button
                     type="button"
                     className="gnm-btn small gnm-meme-steal-trigger-btn"
-                    disabled={!isOnline || stealingMeme || isGenerating}
+                    disabled={stealingMeme || isGenerating}
                     onClick={() => setMemeStealOpen(true)}
                     data-testid="sticker-empty-meme-steal-btn"
-                    title={
-                      !isOnline
-                        ? '3D 算力离线，暂不可偷爆款表情神态'
-                        : '丢入任意爆款表情包，0 串脸偷取神态秒变你的贴纸'
-                    }
+                    title="丢入任意爆款表情包，0 串脸偷取神态秒变你的贴纸"
                   >
                     📸 偷爆款表情神态变贴纸
                   </button>

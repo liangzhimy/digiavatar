@@ -805,7 +805,6 @@ export const StickerExpressionPickerModal: React.FC<StickerExpressionPickerModal
   initialSlots,
   targetCount = 4,
   submitting = false,
-  isOnline = true,
   onClose,
   onConfirm,
 }) => {
@@ -1005,7 +1004,7 @@ export const StickerExpressionPickerModal: React.FC<StickerExpressionPickerModal
 
   const canConfirm =
     mode === 'append'
-      ? isOnline && !submitting && selectedItems.length >= 1 && selectedItems.length <= maxSelectable
+      ? !submitting && selectedItems.length >= 1 && selectedItems.length <= maxSelectable
       : !submitting &&
         (selectedItems.length === 4 ||
           selectedItems.length === 8 ||
@@ -1087,12 +1086,6 @@ export const StickerExpressionPickerModal: React.FC<StickerExpressionPickerModal
             </button>
           </div>
         </div>
-
-        {mode === 'append' && !isOnline && (
-          <div className="gnm-error-banner" style={{ margin: '0 18px' }}>
-            3D 算力当前离线，请待算力就绪后再追加新表情。
-          </div>
-        )}
 
         {/* 筛选条：6 大情绪分类 + 8 大镜头视角 + 搜索框 */}
         <div className="gnm-expr-filters-wrap">

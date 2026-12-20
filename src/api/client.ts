@@ -3,6 +3,7 @@ import type {
   GnmLabOverviewResponse,
   GnmMirrorCategory,
   GnmMirrorSessionRecord,
+  GnmMoldMode,
   GnmPoseAnalysisRecord,
   GnmPoseDeg,
   GnmPoseStealRecord,
@@ -1862,6 +1863,7 @@ export const api = {
     customSlots?: StickerCustomSlotDraft[];
     styleConfig?: Partial<StickerStyleConfig>;
     posterTheme?: StickerPosterTheme;
+    moldMode?: GnmMoldMode;
   }) =>
     requestJson<{ pack: GnmStickerPackRecord }>('/api/labs/gnm/products/stickers', {
       method: 'POST',
@@ -1884,6 +1886,7 @@ export const api = {
     customSlots?: StickerCustomSlotDraft[];
     styleConfig?: Partial<StickerStyleConfig>;
     posterTheme?: StickerPosterTheme;
+    moldMode?: GnmMoldMode;
   }) =>
     requestJson<{ job: GnmStickerJobStatus }>('/api/labs/gnm/products/stickers/start', {
       method: 'POST',
@@ -2031,6 +2034,7 @@ export const api = {
       cameraAngle?: StickerCameraAngleId;
       gestureProp?: string;
       styleConfig?: Partial<StickerStyleConfig>;
+      moldMode?: GnmMoldMode;
     }
   ) =>
     requestJson<{ pack: GnmStickerPackRecord; item: GnmStickerItem }>(
@@ -2060,6 +2064,7 @@ export const api = {
         gestureProp?: string;
         decal?: StickerDecalId;
       }>;
+      moldMode?: GnmMoldMode;
     }
   ) =>
     requestJson<{ pack: GnmStickerPackRecord; addedItems: GnmStickerItem[] }>(
@@ -2082,6 +2087,7 @@ export const api = {
     gestureProp?: string;
     expressionScale?: number;
     styleConfig?: Partial<StickerStyleConfig>;
+    moldMode?: GnmMoldMode;
   }) =>
     requestJson<{
       pack: GnmStickerPackRecord;

@@ -181,3 +181,86 @@ High-definition realistic salon & beauty consultation studio photograph of the e
 TRY-ON STYLING TARGET ({{CATEGORY_LABEL}}): {{TRYON_INSTRUCTION}}. Make the styling change look 100% physically realistic, seamlessly adapted to <Picture 1>'s true 3D head contour and side profile from this exact {{VIEW_LABEL}} perspective.
 LIGHTING & QUALITY: Even high-CRI salon consultation studio lighting so hair layers, fringe drape, hairline, hair color sheen, makeup shading, or eyewear fit are crystal clear; medium close-up from above the full crown down to collarbones with clean headroom, minimal solid neutral top, zero text, zero watermark, single subject only.
 <!-- template:gnm-mirror-3view:end -->
+
+## D. 离线 3D 角度引导 & 纯图直出通用模板（7 档画风独立规范 + 零硬编码动态拼装）
+
+### D-1. 七档画风独立材质与渲染规范（Style Specs）
+
+<!-- template:gnm-sticker-style-spec-realistic:start -->
+Expressive commercial studio portrait photography aesthetic: authentic natural hair strands, realistic skin texture and lifelike eye catchlights, crisp bright softbox studio lighting, zero CGI or clay artifacts.
+<!-- template:gnm-sticker-style-spec-realistic:end -->
+
+<!-- template:gnm-sticker-style-spec-film-anime:start -->
+Xiaohongshu-style semi-realistic Korean/Japanese film-anime editorial cel-shaded illustration: crisp clean linework, warm filmic color palette, luminous sparkling expressive eyes, charming illustrated likeness.
+<!-- template:gnm-sticker-style-spec-film-anime:end -->
+
+<!-- template:gnm-sticker-style-spec-chibi-3d:start -->
+Adorable Pop-Mart blind-box 3D vinyl toy chibi designer figure aesthetic: soft matte PVC with smooth subsurface scattering, studio softbox rim light, super cute chunky chibi hands and big expressive eyes.
+<!-- template:gnm-sticker-style-spec-chibi-3d:end -->
+
+<!-- template:gnm-sticker-style-spec-crayon-doodle:start -->
+Healing Xiaohongshu-viral hand-drawn oil-pastel and soft colored-pencil crayon doodle illustration: organic grainy crayon outlines, warm rosy cheeks, inviting storybook watercolor-and-pastel tactile coloring.
+<!-- template:gnm-sticker-style-spec-crayon-doodle:end -->
+
+<!-- template:gnm-sticker-style-spec-retro-pixel:start -->
+Crisp 32-bit retro pixel-art indie game character portrait: sharp grid-aligned pixel clusters, bold clean dark-ink pixel outline, vibrant nostalgic GBA/SNES arcade color palette with readable pixel eye and mouth highlights.
+<!-- template:gnm-sticker-style-spec-retro-pixel:end -->
+
+<!-- template:gnm-sticker-style-spec-plush-felt:start -->
+Adorable Xiaohongshu-viral handmade needle-felted merino wool-felt plush doll aesthetic: visible soft fuzzy wool micro-fibers, warm macro studio lighting, cute shiny glass-bead or embroidered sparkle eyes, rosy felted cheeks and miniature felt props.
+<!-- template:gnm-sticker-style-spec-plush-felt:end -->
+
+<!-- template:gnm-sticker-style-spec-ink-meme:start -->
+Iconic Chinese WeChat viral expressive black-ink caricature and humorous comic doodle illustration: varied bold-to-thin black brush pen linework, ultra-clean white fill with playful rosy-pink cheek blush accent and stark ink comic shading.
+<!-- template:gnm-sticker-style-spec-ink-meme:end -->
+
+### D-2. 离线 3D 骨相角度引导模板（Pose-Guide · 锁定 3D 头骨转角，全新演绎生动微表情）
+
+<!-- template:gnm-sticker-pose-guide-solo:start -->
+Expressive social media sticker portrait of the EXACT person from <Picture 1> on a clean solid pure white studio backdrop (#FFFFFF) for crisp die-cut sticker cutout.
+3D SKULL CONTOUR & HEAD ANGLE LOCK (HIGHEST PRIORITY): Strictly LOCK the exact 3D skull contour, cranial proportions, head turn angle (yaw {{YAW_DEG}}°, pitch {{PITCH_DEG}}°, roll {{ROLL_DEG}}°), and camera perspective from the 3D angle clay guide <Picture 2> and grayscale depth map <Picture 3>.
+FRESH VIVID FACIAL EXPRESSION OVERRIDE (CRITICAL): Render the VIVID facial expression ({{EXPRESSION_DESC}}) and lively eye gaze freshly on <Picture 1>'s face — do NOT copy a neutral closed mouth or blank stare from <Picture 2>; let the eyebrows, eyelids, cheeks, and mouth express the full comedic energy naturally while keeping <Picture 2>'s exact 3D head orientation!
+CAMERA PERSPECTIVE & FRAMING: {{CAMERA_ANGLE_NOTE}}.
+HAND GESTURE & PROP ACTION: {{GESTURE_PROP_NOTE}}.
+VISUAL STYLE: {{STYLE_SPEC}}
+COMPOSITION & DIE-CUT MARGIN: Comfortable generous solid pure white margin (#FFFFFF) around hair, hands, shoulders, and props for clean die-cut sticker extraction, unmistakable emotion matching "{{CAPTION_TEXT}}". Strictly NO text, NO Chinese characters, NO letters, NO speech bubbles, NO watermarks inside the image itself.
+<!-- template:gnm-sticker-pose-guide-solo:end -->
+
+<!-- template:gnm-sticker-pose-guide-duo:start -->
+Expressive dual-character social media sticker portrait featuring TWO distinct people together on a clean solid pure white backdrop (#FFFFFF) for a single unified die-cut sticker cutout.
+DUAL IDENTITY LOCK (HIGHEST PRIORITY):
+- Person A on the LEFT side MUST faithfully preserve the exact facial identity, features, and hairstyle of <Picture 1>.
+- Person B on the RIGHT side MUST faithfully preserve the exact facial identity, features, and hairstyle of <Picture 2>.
+- Strictly ZERO face-swapping, merging, or blending between <Picture 1> and <Picture 2>.
+3D ANGLE LOCK + FRESH EXPRESSION OVERRIDE (CRITICAL): For Person A on the left, strictly LOCK the exact 3D skull contour and head turn angle (yaw {{YAW_DEG}}°, pitch {{PITCH_DEG}}°, roll {{ROLL_DEG}}°) from the 3D clay angle guide <Picture 3>, while rendering Person A's VIVID facial expression ({{EXPRESSION_DESC}}) and eye gaze freshly — do NOT copy a neutral closed mouth from <Picture 3>! Person B on the right reacts with lively natural complementary expression and eye contact.
+DUO INTERACTION & BLOCKING: {{DUO_INTERACTION_NOTE}}.
+CAMERA PERSPECTIVE & FRAMING: {{CAMERA_ANGLE_NOTE}}.
+HAND GESTURE & PROP ACTION: {{GESTURE_PROP_NOTE}}.
+VISUAL STYLE: {{STYLE_SPEC}}
+COMPOSITION & DIE-CUT MARGIN: Both characters posed closely side-by-side as one compact cohesive duo sticker silhouette with generous solid pure white margin (#FFFFFF) around BOTH characters, hair, hands, and props, vivid chemistry matching "{{CAPTION_TEXT}}". Strictly NO text, NO Chinese characters, NO letters, NO speech bubbles, NO watermarks inside the image itself.
+<!-- template:gnm-sticker-pose-guide-duo:end -->
+
+### D-3. 纯图直出模板（Direct No-Mold · 零 3D 模具直接锁定人设、转角与戏精微表情）
+
+<!-- template:gnm-sticker-direct-solo:start -->
+Expressive social media sticker portrait of the EXACT person from <Picture 1> on a clean solid pure white backdrop (#FFFFFF) for crisp die-cut sticker extraction.
+IDENTITY & POSE DIRECTION (HIGHEST PRIORITY): Faithfully preserve <Picture 1>'s exact facial identity, recognizable features, and signature hairstyle while posing the head explicitly at yaw {{YAW_DEG}}° (negative = turned left, positive = turned right), pitch {{PITCH_DEG}}° (positive = chin down / high-angle look, negative = chin up / low-angle look), roll {{ROLL_DEG}}° head tilt, with a vivid unmistakable facial expression ({{EXPRESSION_DESC}}) and matching eye gaze.
+CAMERA PERSPECTIVE & FRAMING: {{CAMERA_ANGLE_NOTE}}.
+HAND GESTURE & PROP ACTION: {{GESTURE_PROP_NOTE}}.
+VISUAL STYLE: {{STYLE_SPEC}}
+COMPOSITION & DIE-CUT MARGIN: Comfortable generous solid pure white margin (#FFFFFF) around hair, hands, shoulders, and props so die-cut cutout works cleanly, expressive vibe matching "{{CAPTION_TEXT}}". Strictly NO text, NO Chinese characters, NO letters, NO speech bubbles, NO watermarks inside the image itself.
+<!-- template:gnm-sticker-direct-solo:end -->
+
+<!-- template:gnm-sticker-direct-duo:start -->
+Expressive dual-character social media sticker portrait featuring TWO distinct people together on a clean solid pure white backdrop (#FFFFFF) for a single unified die-cut sticker cutout.
+DUAL IDENTITY LOCK (HIGHEST PRIORITY):
+- Person A on the LEFT side MUST faithfully preserve the exact facial identity, features, and hairstyle of <Picture 1>.
+- Person B on the RIGHT side MUST faithfully preserve the exact facial identity, features, and hairstyle of <Picture 2>.
+- Strictly ZERO face-swapping, merging, or blending between <Picture 1> and <Picture 2>.
+POSE & EXPRESSION DIRECTION: Pose Person A on the left explicitly at head yaw {{YAW_DEG}}°, pitch {{PITCH_DEG}}°, roll {{ROLL_DEG}}° with vivid facial expression ({{EXPRESSION_DESC}}), while Person B on the right responds with lively complementary facial expression and chemistry.
+DUO INTERACTION & BLOCKING: {{DUO_INTERACTION_NOTE}}.
+CAMERA PERSPECTIVE & FRAMING: {{CAMERA_ANGLE_NOTE}}.
+HAND GESTURE & PROP ACTION: {{GESTURE_PROP_NOTE}}.
+VISUAL STYLE: {{STYLE_SPEC}}
+COMPOSITION & DIE-CUT MARGIN: Both characters grouped closely side-by-side into one compact cohesive duo sticker silhouette with generous solid pure white margin (#FFFFFF) around BOTH characters, hair, hands, and props, vivid chemistry matching "{{CAPTION_TEXT}}". Strictly NO text, NO Chinese characters, NO letters, NO speech bubbles, NO watermarks inside the image itself.
+<!-- template:gnm-sticker-direct-duo:end -->
