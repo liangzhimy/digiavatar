@@ -14193,7 +14193,9 @@ button {
 }
 
 .ps-tool-btn.accent.active,
-.ps-tool-btn.active {
+.ps-tool-btn.active,
+.ps-tool-btn.accent.active:hover:not(:disabled),
+.ps-tool-btn.active:hover:not(:disabled) {
   background: var(--btn-primary-bg);
   color: var(--btn-primary-ink);
   border-color: var(--btn-primary-bg);
