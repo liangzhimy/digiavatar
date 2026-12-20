@@ -41,6 +41,7 @@ import {
   StickerMemeStealModal,
   type StickerMemeStealSubmitPayload,
 } from './StickerMemeStealModal.js';
+import { StickerOfflineAssetsModal } from './StickerOfflineAssetsModal.js';
 import {
   CAPTION_STYLE_OPTIONS,
   CUTOUT_SHAPE_OPTIONS,
@@ -389,6 +390,9 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   const [memeStealOpen, setMemeStealOpen] = useState(false);
   const [stealingMeme, setStealingMeme] = useState(false);
 
+  // 离线 3D 资产中心弹窗状态
+  const [offlineAssetsModalOpen, setOfflineAssetsModalOpen] = useState(false);
+
   // AI 一句话定制剧本状态
   const [customIdea, setCustomIdea] = useState('');
   const [planningScript, setPlanningScript] = useState(false);
@@ -517,6 +521,19 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
       setErrorMsg(err instanceof Error ? err.message : '加载表情包工厂状态失败');
     } finally {
       setLoadingInit(false);
+    }
+  }, []);
+
+  const refreshEngineOverview = useCallback(async () => {
+    try {
+      const [labOv, prodOv] = await Promise.all([
+        api.getGnmLabOverview(),
+        api.getGnmProductsOverview(),
+      ]);
+      setHealth(labOv.health);
+      setProductsData(prodOv);
+    } catch {
+      // 静默刷新失败不打断当前创作态
     }
   }, []);
 
@@ -1760,14 +1777,19 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
           </div>
         </div>
 
-        <div
-          className={`gnm-lab-status-pill ${engineStatusPill.className}`}
+        <button
+          type="button"
+          className={`gnm-lab-status-pill gnm-status-pill-btn ${engineStatusPill.className}`}
           data-testid="sticker-engine-status-pill"
-          title={offlineEngine?.activeTierLabel || engineStatusPill.label}
+          title="点击管理本地 3D 离线资产与一键拉取 21 表情基"
+          onClick={() => setOfflineAssetsModalOpen(true)}
         >
           <span className="gnm-lab-dot" />
-          {engineStatusPill.label}
-        </div>
+          <span>{engineStatusPill.label}</span>
+          <span className="gnm-status-pill-cue" aria-hidden="true">
+            ⚙ 管理
+          </span>
+        </button>
       </header>
 
       <div className="gnm-lab-scroll">
@@ -2359,12 +2381,22 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                         远程 L4 实时算力{!isOnline ? '（当前未连接）' : ''}
                       </option>
                     </select>
-                    <div
-                      className="gnm-mold-mode-hint"
-                      data-testid="sticker-offline-engine-hint"
-                    >
-                      本地 3D 骨相 {personaObjCount} 个 · 离线表情基 {rigExpressionCount}/21 · 静态模具{' '}
-                      {staticMoldCount} 组
+                    <div className="gnm-mold-mode-hint-row">
+                      <div
+                        className="gnm-mold-mode-hint"
+                        data-testid="sticker-offline-engine-hint"
+                      >
+                        本地 3D 骨相 {personaObjCount} 个 · 离线表情基 {rigExpressionCount}/21 · 静态模具{' '}
+                        {staticMoldCount} 组
+                      </div>
+                      <button
+                        type="button"
+                        className="gnm-text-link gnm-offline-manage-link"
+                        onClick={() => setOfflineAssetsModalOpen(true)}
+                        data-testid="sticker-open-offline-modal-btn"
+                      >
+                        管理 / 一键拉取资产 →
+                      </button>
                     </div>
                   </div>
 
@@ -3958,6 +3990,16 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
           if (!stealingMeme) setMemeStealOpen(false);
         }}
         onSubmit={handleStealMemeSubmit}
+      />
+      <StickerOfflineAssetsModal
+        open={offlineAssetsModalOpen}
+        personaId={sourceMode === 'persona' ? persona?.id : undefined}
+        personaName={subjectDisplayName}
+        health={health}
+        offlineEngine={offlineEngine}
+        onClose={() => setOfflineAssetsModalOpen(false)}
+        onAssetsUpdated={refreshEngineOverview}
+        onNotify={onNotify}
       />
     </main>
   );

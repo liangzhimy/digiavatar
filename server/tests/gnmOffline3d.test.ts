@@ -21,6 +21,14 @@ import {
   normalizeGnmMoldMode,
   resolveOfflineFirstMoldPrior,
 } from '../gnmLab/gnmOfflineMoldHub.js';
+import {
+  cancelOfflineBakeJob,
+  EXPECTED_GNM_VERTEX_COUNT,
+  getOfflineBakeStatus,
+  GNM_REMOTE_UNREACHABLE_ERROR,
+  startOfflineMoldsBakeJob,
+  startOfflineRigBakeJob,
+} from '../gnmLab/gnmOfflineBakeService.js';
 import { registerGnmLabRoutes } from '../gnmLab/gnmLabRoutes.js';
 import { renderGnmLabPromptFromDisk } from '../gnmLab/gnmPromptOverlay.js';
 import {
@@ -32,6 +40,7 @@ import {
 } from '../gnmLab/gnmProductsService.js';
 import { GNM_ALLOWED_EXPRESSIONS } from '../gnmLab/stickerScriptPlanner.js';
 import type { GnmLabDeps } from '../gnmLab/gnmLabService.js';
+import type { callGnmRenderPrior, GnmRenderPriorRequest } from '../gnmLab/gnmWorkerClient.js';
 import type { AppStoreData, PersonaEntity, ProviderSettings } from '../types.js';
 
 const TINY_PNG_B64 =
@@ -736,6 +745,327 @@ test('Offline 3D 门禁 4：全离线端到端表情包工厂（Solo / Duo / 单
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * Generates a lightweight 17,821-vertex Wavefront .obj string for testing the exact
+ * GNM topology verification (`EXPECTED_GNM_VERTEX_COUNT === 17_821`) and blendshape deltas.
+ */
+function buildSynthetic17821ObjText(yOffset = 0): string {
+  const lines: string[] = new Array(EXPECTED_GNM_VERTEX_COUNT + 101);
+  let idx = 0;
+  for (let i = 0; i < EXPECTED_GNM_VERTEX_COUNT; i += 1) {
+    const x = ((i % 133) - 66) * 0.0015;
+    const y = 0.08 + Math.floor(i / 133) * 0.0024 + (i < 600 ? yOffset : 0);
+    const z = 0.02 + Math.sin(i * 0.01) * 0.06;
+    lines[idx++] = `v ${x.toFixed(5)} ${y.toFixed(5)} ${z.toFixed(5)}`;
+  }
+  for (let f = 0; f < 100; f += 1) {
+    const a = f * 3 + 1;
+    lines[idx++] = `f ${a} ${a + 1} ${a + 2}`;
+  }
+  return lines.slice(0, idx).join('\n') + '\n';
+}
+
+async function waitForCondition(
+  predicate: () => boolean,
+  timeoutMs = 15_000,
+  intervalMs = 15
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  throw new Error(`waitForCondition timed out after ${timeoutMs}ms`);
+}
+
+test('Offline 3D 门禁 5：Web 一键烘焙 20 款表情骨架（异步增量保存、并发去重、断点续烘、断网中文报错）', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-gnm-web-bake-rig-'));
+  const labDir = path.join(tmpDir, 'gnm-lab');
+  fs.mkdirSync(labDir, { recursive: true });
+
+  try {
+    const neutralObj = buildSynthetic17821ObjText(0);
+    const exprObjCache = new Map<string, string>();
+    const calledPresets: string[] = [];
+
+    const mockRenderPrior: typeof callGnmRenderPrior = async (payload: GnmRenderPriorRequest) => {
+      const preset = String(payload.expressionPreset || 'NEUTRAL').toUpperCase();
+      calledPresets.push(preset);
+      assert.equal(payload.includeObj, true);
+      assert.equal(payload.yawDeg, 0);
+      assert.equal(payload.pitchDeg, 0);
+      assert.equal(payload.rollDeg, 0);
+
+      let objText = neutralObj;
+      if (preset !== 'NEUTRAL') {
+        if (!exprObjCache.has(preset)) {
+          const offset = 0.004 + (calledPresets.length % 7) * 0.001;
+          exprObjCache.set(preset, buildSynthetic17821ObjText(offset));
+        }
+        objText = exprObjCache.get(preset)!;
+      }
+
+      // Small async yield so concurrent dedupe check observes running state
+      await new Promise((r) => setTimeout(r, 2));
+      return {
+        clayPngBase64: TINY_PNG_B64,
+        depthPngBase64: TINY_PNG_B64,
+        normalPngBase64: TINY_PNG_B64,
+        effectiveIdentity: [],
+        openxr: { top: [], weights68: [] },
+        objText,
+        timingSec: 0.01,
+      };
+    };
+
+    assert.equal(inspectOfflineEngineStatus(labDir, false).rigReady, false);
+
+    // 1. Start non-blocking rig bake job & verify concurrent call returns same running job
+    const job1 = startOfflineRigBakeJob({ resume: true }, { labDir, renderPriorFn: mockRenderPrior });
+    assert.equal(job1.kind, 'rig');
+    assert.equal(job1.status, 'running');
+    assert.equal(job1.total, 20);
+
+    const jobDup = startOfflineRigBakeJob(
+      { resume: true },
+      { labDir, renderPriorFn: mockRenderPrior }
+    );
+    assert.equal(jobDup.status, 'running');
+    assert.equal(jobDup.startedAt, job1.startedAt, '并发重复触发应复用同一个运行中任务');
+
+    await waitForCondition(() => getOfflineBakeStatus({ labDir }).rigJob.status !== 'running');
+
+    const finalStatus = getOfflineBakeStatus({ labDir });
+    assert.equal(finalStatus.rigJob.status, 'completed', `期望完成，实际 error=${finalStatus.rigJob.error}`);
+    assert.equal(finalStatus.rigJob.completed, 20);
+    assert.equal(finalStatus.rigJob.skipped, 0);
+    assert.equal(finalStatus.offlineEngine.rigReady, true);
+    assert.equal(finalStatus.offlineEngine.rigExpressionCount, 20);
+    assert.equal(inspectOfflineEngineStatus(labDir, false).rigReady, true);
+
+    // Verify exact binary format on disk
+    const loadedRig = loadOfflineExpressionRig(labDir);
+    assert.ok(loadedRig, '应能从磁盘加载烘焙好的二进制离线骨架');
+    assert.equal(loadedRig.manifest.vertexCount, EXPECTED_GNM_VERTEX_COUNT);
+    assert.equal(loadedRig.deltas.size, 20);
+    const happyDelta = loadedRig.deltas.get('HAPPY');
+    assert.ok(happyDelta && happyDelta.length === EXPECTED_GNM_VERTEX_COUNT * 3);
+    assert.ok(Math.abs(happyDelta[1]!) > 0.001, '表情 Delta 应为非零形变向量');
+
+    // 2. Resume run skips all 20 cached expressions with zero remote calls
+    const callCountBeforeResume = calledPresets.length;
+    startOfflineRigBakeJob({ resume: true }, { labDir, renderPriorFn: mockRenderPrior });
+    await waitForCondition(() => getOfflineBakeStatus({ labDir }).rigJob.status !== 'running');
+    const resumeStatus = getOfflineBakeStatus({ labDir });
+    assert.equal(resumeStatus.rigJob.status, 'completed');
+    assert.equal(resumeStatus.rigJob.skipped, 20);
+    assert.equal(calledPresets.length, callCountBeforeResume, '全部命中缓存时不应再调用远端渲染');
+
+    // 3. Remote worker unreachable produces exact friendly Chinese error message
+    const deadFetch = (async () => {
+      throw new Error('ECONNREFUSED');
+    }) as unknown as typeof fetch;
+    startOfflineRigBakeJob(
+      { force: true, baseUrl: 'http://127.0.0.1:19999' },
+      { labDir, fetchFn: deadFetch }
+    );
+    await waitForCondition(() => getOfflineBakeStatus({ labDir }).rigJob.status !== 'running');
+    const errStatus = getOfflineBakeStatus({ labDir });
+    assert.equal(errStatus.rigJob.status, 'error');
+    assert.equal(errStatus.rigJob.error, GNM_REMOTE_UNREACHABLE_ERROR);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Offline 3D 门禁 6：Web 一键烘焙 100 枚静态模具库（增量落盘、随时取消、断点续烘）', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-gnm-web-bake-molds-'));
+  const labDir = path.join(tmpDir, 'gnm-lab');
+  fs.mkdirSync(labDir, { recursive: true });
+
+  try {
+    let callCount = 0;
+    const mockRenderPrior: typeof callGnmRenderPrior = async (payload: GnmRenderPriorRequest) => {
+      callCount += 1;
+      assert.equal(payload.includeObj, false);
+      await new Promise((r) => setTimeout(r, 4));
+      return {
+        clayPngBase64: TINY_PNG_B64,
+        depthPngBase64: TINY_PNG_B64,
+        normalPngBase64: TINY_PNG_B64,
+        effectiveIdentity: [],
+        openxr: { top: [], weights68: [] },
+        timingSec: 0.01,
+      };
+    };
+
+    const started = startOfflineMoldsBakeJob(
+      { resume: true },
+      { labDir, renderPriorFn: mockRenderPrior }
+    );
+    assert.equal(started.kind, 'molds');
+    assert.equal(started.status, 'running');
+    assert.equal(started.total, 100);
+
+    // Wait until at least 4 molds are persisted incrementally, then cancel cleanly
+    await waitForCondition(() => getOfflineBakeStatus({ labDir }).moldsJob.completed >= 4);
+    const cancelledJob = cancelOfflineBakeJob('molds');
+    assert.equal(cancelledJob.status, 'cancelled');
+
+    // Give any in-flight mock call a brief moment to settle and verify it stays stopped
+    await new Promise((r) => setTimeout(r, 30));
+    const countAfterCancel = callCount;
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(callCount, countAfterCancel, '取消后不应继续调用远端渲染');
+
+    const preservedCount = inspectOfflineEngineStatus(labDir, false).staticMoldCount;
+    assert.ok(preservedCount >= 4 && preservedCount < 100, `应保留已烘焙的模具，实际=${preservedCount}`);
+
+    // Fast resume to finish remaining molds
+    let resumeCalls = 0;
+    const fastMockRenderPrior = (async () => {
+      resumeCalls += 1;
+      return {
+        clayPngBase64: TINY_PNG_B64,
+        depthPngBase64: TINY_PNG_B64,
+        normalPngBase64: TINY_PNG_B64,
+        effectiveIdentity: [],
+        openxr: { top: [], weights68: [] },
+        timingSec: 0.01,
+      };
+    }) as unknown as typeof import('../gnmLab/gnmWorkerClient.js').callGnmRenderPrior;
+
+    startOfflineMoldsBakeJob({ resume: true }, { labDir, renderPriorFn: fastMockRenderPrior });
+    await waitForCondition(() => getOfflineBakeStatus({ labDir }).moldsJob.status !== 'running');
+
+    const doneStatus = getOfflineBakeStatus({ labDir });
+    assert.equal(doneStatus.moldsJob.status, 'completed');
+    assert.equal(doneStatus.moldsJob.completed, 100);
+    assert.equal(doneStatus.moldsJob.skipped, preservedCount);
+    assert.equal(resumeCalls, 100 - preservedCount, '续烘应只渲染剩余未完成的模具');
+    assert.equal(doneStatus.offlineEngine.staticMoldCount, 100);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Offline 3D 门禁 7：Web 烘焙 HTTP 路由（bake-status / bake-rig / bake-molds / bake-cancel）', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-gnm-web-bake-http-'));
+  const labDir = path.join(tmpDir, 'gnm-lab');
+  fs.mkdirSync(labDir, { recursive: true });
+
+  const neutralObj = buildSynthetic17821ObjText(0);
+  const deformedObj = buildSynthetic17821ObjText(0.008);
+
+  const mockRenderPrior: typeof callGnmRenderPrior = async (payload: GnmRenderPriorRequest) => {
+    await new Promise((r) => setTimeout(r, 8));
+    const isNeutral = String(payload.expressionPreset || 'NEUTRAL').toUpperCase() === 'NEUTRAL';
+    return {
+      clayPngBase64: TINY_PNG_B64,
+      depthPngBase64: TINY_PNG_B64,
+      normalPngBase64: TINY_PNG_B64,
+      effectiveIdentity: [],
+      openxr: { top: [], weights68: [] },
+      objText: payload.includeObj ? (isNeutral ? neutralObj : deformedObj) : undefined,
+      timingSec: 0.01,
+    };
+  };
+
+  const app = express();
+  app.use(express.json());
+  registerGnmLabRoutes(app, { labDir, renderPriorFn: mockRenderPrior });
+
+  const server = await new Promise<http.Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+
+  try {
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    // 1. GET /api/labs/gnm/offline/bake-status
+    const statusResp = await fetch(`${base}/api/labs/gnm/offline/bake-status`);
+    assert.equal(statusResp.status, 200);
+    const statusBody = (await statusResp.json()) as {
+      offlineEngine: { ready: boolean; rigReady: boolean };
+      rigJob: { kind: string; status: string };
+      moldsJob: { kind: string; status: string };
+    };
+    assert.equal(statusBody.offlineEngine.ready, true);
+    assert.equal(statusBody.rigJob.kind, 'rig');
+    assert.equal(statusBody.moldsJob.kind, 'molds');
+
+    // 2. POST /api/labs/gnm/offline/bake-rig
+    const startResp = await fetch(`${base}/api/labs/gnm/offline/bake-rig`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ resume: true }),
+    });
+    assert.equal(startResp.status, 200);
+    const startBody = (await startResp.json()) as {
+      job: { kind: string; status: string; total: number };
+      offlineEngine: { ready: boolean };
+    };
+    assert.equal(startBody.job.kind, 'rig');
+    assert.equal(startBody.job.status, 'running');
+    assert.equal(startBody.job.total, 20);
+    assert.equal(startBody.offlineEngine.ready, true);
+
+    // 3. POST /api/labs/gnm/offline/bake-cancel (valid & invalid kind)
+    const badCancelResp = await fetch(`${base}/api/labs/gnm/offline/bake-cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'invalid' }),
+    });
+    assert.equal(badCancelResp.status, 400);
+
+    const cancelResp = await fetch(`${base}/api/labs/gnm/offline/bake-cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'rig' }),
+    });
+    assert.equal(cancelResp.status, 200);
+    const cancelBody = (await cancelResp.json()) as {
+      job: { kind: string; status: string };
+    };
+    assert.equal(cancelBody.job.kind, 'rig');
+    assert.equal(cancelBody.job.status, 'cancelled');
+
+    // 4. POST /api/labs/gnm/offline/bake-molds + cancel
+    const moldsStartResp = await fetch(`${base}/api/labs/gnm/offline/bake-molds`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ resume: true }),
+    });
+    assert.equal(moldsStartResp.status, 200);
+    const moldsStartBody = (await moldsStartResp.json()) as {
+      job: { kind: string; status: string; total: number };
+      offlineEngine: { ready: boolean };
+    };
+    assert.equal(moldsStartBody.job.kind, 'molds');
+    assert.equal(moldsStartBody.job.status, 'running');
+    assert.equal(moldsStartBody.job.total, 100);
+
+    const moldsCancelResp = await fetch(`${base}/api/labs/gnm/offline/bake-cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'molds' }),
+    });
+    assert.equal(moldsCancelResp.status, 200);
+    const moldsCancelBody = (await moldsCancelResp.json()) as {
+      job: { kind: string; status: string };
+    };
+    assert.equal(moldsCancelBody.job.status, 'cancelled');
+
+    // Allow background task promises to exit cleanly before rmSync
+    await new Promise((r) => setTimeout(r, 30));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

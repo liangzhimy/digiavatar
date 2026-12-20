@@ -5,13 +5,24 @@ import express, { type Express } from 'express';
 import { GNM_LAB_DIR } from '../paths.js';
 import {
   findPersonaLocalObjPath,
+  inspectOfflineEngineStatus,
   normalizeGnmMoldMode,
 } from './gnmOfflineMoldHub.js';
+import {
+  cancelOfflineBakeJob,
+  getOfflineBakeStatus,
+  startOfflineMoldsBakeJob,
+  startOfflineRigBakeJob,
+} from './gnmOfflineBakeService.js';
 import {
   loadOfflineExpressionRig,
   parseObjFile,
   renderOfflineGnmPrior,
 } from './gnmOfflineRenderer.js';
+import {
+  getLastKnownGnmRemoteOnline,
+  probeGnmWorkerHealth,
+} from './gnmWorkerClient.js';
 import {
   applyGnmCastingToPersona,
   fitPersonaGnmIdentity,
@@ -973,6 +984,78 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : '本地 3D 离线渲染预览失败',
+      });
+    }
+  });
+
+  // ===== Web 一键离线 3D 资产烘焙 API（20 款表情骨架 + 100 枚静态模具库） =====
+  app.get('/api/labs/gnm/offline/bake-status', async (req, res) => {
+    try {
+      let remoteOnline = getLastKnownGnmRemoteOnline();
+      if (req.query?.probe === '1' || req.query?.probe === 'true') {
+        const health = await probeGnmWorkerHealth({
+          fetchFn: deps.fetchFn,
+          tunnelFile: deps.tunnelFile,
+        });
+        remoteOnline = health.reachable;
+      }
+      const status = getOfflineBakeStatus({ labDir, remoteOnline });
+      res.json(status);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : '获取离线 3D 烘焙状态失败',
+      });
+    }
+  });
+
+  app.post('/api/labs/gnm/offline/bake-rig', (req, res) => {
+    try {
+      const force = Boolean(req.body?.force);
+      const resume = typeof req.body?.resume === 'boolean' ? req.body.resume : !force;
+      const baseUrl =
+        typeof req.body?.baseUrl === 'string' && req.body.baseUrl.trim()
+          ? req.body.baseUrl.trim()
+          : undefined;
+      const job = startOfflineRigBakeJob({ resume, force, baseUrl }, deps);
+      const offlineEngine = inspectOfflineEngineStatus(labDir, getLastKnownGnmRemoteOnline());
+      res.json({ job, offlineEngine });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : '启动离线 3D 表情骨架烘焙任务失败',
+      });
+    }
+  });
+
+  app.post('/api/labs/gnm/offline/bake-molds', (req, res) => {
+    try {
+      const force = Boolean(req.body?.force);
+      const resume = typeof req.body?.resume === 'boolean' ? req.body.resume : !force;
+      const baseUrl =
+        typeof req.body?.baseUrl === 'string' && req.body.baseUrl.trim()
+          ? req.body.baseUrl.trim()
+          : undefined;
+      const job = startOfflineMoldsBakeJob({ resume, force, baseUrl }, deps);
+      const offlineEngine = inspectOfflineEngineStatus(labDir, getLastKnownGnmRemoteOnline());
+      res.json({ job, offlineEngine });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : '启动离线静态模具库烘焙任务失败',
+      });
+    }
+  });
+
+  app.post('/api/labs/gnm/offline/bake-cancel', (req, res) => {
+    try {
+      const kind = req.body?.kind;
+      if (kind !== 'rig' && kind !== 'molds') {
+        res.status(400).json({ error: '请指定有效的烘焙任务类型 kind（rig | molds）' });
+        return;
+      }
+      const job = cancelOfflineBakeJob(kind);
+      res.json({ job });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : '取消离线烘焙任务失败',
       });
     }
   });
