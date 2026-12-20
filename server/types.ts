@@ -254,6 +254,72 @@ export interface PhotoSceneTemplatePublic {
   tags: string[];
 }
 
+export type PhotoLookbookCategory = 'cafe' | 'street' | 'travel' | 'home' | 'outdoor';
+
+/** 实拍灵感图墙（Skill-First .md 驱动，脱敏返回客户端，剥离 filePath 与 contentHash） */
+export interface PhotoLookbookItemPublic {
+  id: string;
+  title: string;
+  category: PhotoLookbookCategory;
+  tagline: string;
+  imageUrl: string;
+  recommendedRatio: AspectRatio;
+  defaultFusionMode: PhotoReferenceFusionMode;
+  vibeTags: string[];
+  lightingHint: string;
+  cameraHint: string;
+  sampleIdea: string;
+  outfitHint: string;
+  sourceCredit: string;
+  order: number;
+  atmosphereNotes?: string;
+}
+
+export interface PhotoLookbookItemMetadata extends PhotoLookbookItemPublic {
+  filePath: string;
+  contentHash: string;
+}
+
+export type PhotoReferenceSourceType = 'upload' | 'url' | 'web' | 'lookbook';
+
+/** 用户个人参考图灵感夹条目 */
+export interface PhotoReferenceItem {
+  id: string;
+  title: string;
+  imageUrl: string;
+  sourceType: PhotoReferenceSourceType;
+  sourceUrl?: string;
+  sourceCredit?: string;
+  category?: string;
+  tags: string[];
+  dna?: PhotoReferenceDna;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WebLookbookPhotoItem {
+  id: string;
+  title: string;
+  imageUrl: string;
+  sourceUrl: string;
+  pageUrl?: string;
+  width?: number;
+  height?: number;
+  sourceCredit: string;
+  source: 'wikimedia' | 'local_fallback';
+  category?: string;
+  tagline?: string;
+  recommendedRatio?: AspectRatio;
+  defaultFusionMode?: PhotoReferenceFusionMode;
+}
+
+export interface WebLookbookSearchResult {
+  items: WebLookbookPhotoItem[];
+  source: 'wikimedia' | 'local_fallback';
+  query: string;
+  expandedQuery: string;
+}
+
 /** Agent 策划的单个镜头分镜草稿（创作者可读，不含底层工程提示词） */
 export interface PhotoCampaignShotDraft {
   id: string;
@@ -380,6 +446,8 @@ export interface IpPhotoShootEntity {
   starred?: boolean;
   generationStatus: 'idle' | 'generating' | 'ready' | 'error';
   generationError?: string;
+  /** 仅服务端内部防重复退费记账字段 */
+  refundedShotCount?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -577,6 +645,8 @@ export interface PersonaVariant {
   candidates: CandidateImage[];
   generationStatus: 'idle' | 'generating' | 'ready' | 'error';
   generationError?: string;
+  /** 仅服务端内部防重复退费记账字段 */
+  refundedShotCount?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -980,6 +1050,7 @@ export interface AppStoreData {
   avatarStages?: AvatarStageEntity[];
   photoShoots?: IpPhotoShootEntity[];
   photoCampaigns?: PhotoCampaignIdea[];
+  photoReferences?: PhotoReferenceItem[];
   ipPosts?: IpPostEntity[];
   favoriteYoliokuIds: string[];
   settings: Partial<ProviderSettings>;

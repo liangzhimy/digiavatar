@@ -19,20 +19,25 @@ import type {
 import {
   IconAlert,
   IconCheck,
+  IconChevronDown,
   IconClose,
   IconDownload,
   IconFilm,
   IconImagePlus,
   IconLock,
+  IconOutfit,
   IconPlus,
+  IconSettings,
   IconSparkles,
   IconSunMoon,
   IconTrash,
   IconUpload,
 } from './Icons.js';
 import { LanguageSwitcher } from './LanguageSwitcher.js';
+import { LookbookPanel, type ActiveReferenceMeta } from './LookbookPanel.js';
 import { PersonaSwitcher } from './PersonaSwitcher.js';
 import {
+  REALISM_SKILL_NONE_ID,
   RealismSkillPicker,
   resolveDefaultRealismSkillId,
 } from './RealismSkillPicker.js';
@@ -70,7 +75,7 @@ const IDEA_STARTERS = [
   '下班后的松弛居家生活：做晚餐、窗边听黑胶、阳台晚风',
 ];
 
-type StudioRailTab = 'campaigns' | 'idea';
+type StudioRailTab = 'lookbook' | 'idea' | 'campaigns';
 
 interface PhotoShootViewProps {
   persona: PersonaEntity | null;
@@ -120,8 +125,12 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     [shoots, persona]
   );
 
-  // 模式切换：Agent 视觉运营企划台 vs 自由想法裂变
-  const [railTab, setRailTab] = useState<StudioRailTab>('campaigns');
+  // 三合一创作 Tab（默认选中「灵感仿拍」首屏图墙）
+  const [railTab, setRailTab] = useState<StudioRailTab>('lookbook');
+
+  // 顶部「拍摄画质设置抽屉」折叠态 + 底部统一「穿搭与商品」折叠态
+  const [settingsDrawerOpen, setSettingsDrawerOpen] = useState(false);
+  const [outfitStripOpen, setOutfitStripOpen] = useState(false);
 
   // 共用参数
   const [selectedPlatformId, setSelectedPlatformId] = useState<string>('');
@@ -129,7 +138,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>(DEFAULT_PHOTO_SHOOT_ASPECT_RATIO);
   const [outfitVariantId, setOutfitVariantId] = useState<string>('');
   const [outfitNote, setOutfitNote] = useState<string>('');
-  const [styleReferenceImageUrl, setStyleReferenceImageUrl] = useState<string | undefined>(undefined);
+  const [activeRef, setActiveRef] = useState<ActiveReferenceMeta | null>(null);
   const [styleReferenceMode, setStyleReferenceMode] = useState<PhotoReferenceFusionMode>('original');
   const [colabStatus, setColabStatus] = useState<ColabPhotoRefinerStatus | null>(null);
   const [checkingColab, setCheckingColab] = useState(false);
@@ -140,7 +149,28 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   const [productName, setProductName] = useState<string>('');
   const productPasteZoneRef = useRef<HTMLDivElement | null>(null);
 
-  // 模式 A：Agent 运营企划状态
+  const styleReferenceImageUrl = activeRef?.imageUrl;
+
+  // 模式 1：灵感仿拍状态
+  const [lookbookTweakNote, setLookbookTweakNote] = useState<string>('');
+  const [lookbookShotCount, setLookbookShotCount] = useState<2 | 4 | 6>(4);
+  const [lookbookPreviewSeriesTitle, setLookbookPreviewSeriesTitle] = useState('');
+  const [lookbookPreviewSummary, setLookbookPreviewSummary] = useState('');
+  const [lookbookPreviewShots, setLookbookPreviewShots] = useState<PhotoCampaignShotDraft[]>([]);
+  const [splittingLookbook, setSplittingLookbook] = useState(false);
+
+  // 模式 2：自由开拍状态
+  const [ideaBrief, setIdeaBrief] = useState<string>('');
+  const [ideaShotCount, setIdeaShotCount] = useState<2 | 4 | 6>(4);
+  const [selectedSceneId, setSelectedSceneId] = useState<string>('');
+  const [classicSeedOpen, setClassicSeedOpen] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState<'all' | PhotoSceneCategory>('all');
+  const [previewSeriesTitle, setPreviewSeriesTitle] = useState('');
+  const [previewSummary, setPreviewSummary] = useState('');
+  const [previewShots, setPreviewShots] = useState<PhotoCampaignShotDraft[]>([]);
+  const [splittingIdea, setSplittingIdea] = useState(false);
+
+  // 模式 3：AI 企划状态
   const [campaigns, setCampaigns] = useState<PhotoCampaignIdea[]>([]);
   const [loadingCampaigns, setLoadingCampaigns] = useState(false);
   const [planningCampaigns, setPlanningCampaigns] = useState(false);
@@ -153,21 +183,11 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     Record<string, PhotoCampaignShotDraft[]>
   >({});
 
-  // 模式 B：自由想法裂变状态
-  const [ideaBrief, setIdeaBrief] = useState<string>('');
-  const [ideaShotCount, setIdeaShotCount] = useState<2 | 4 | 6>(4);
-  const [selectedSceneId, setSelectedSceneId] = useState<string>('');
-  const [classicSeedOpen, setClassicSeedOpen] = useState(false);
-  const [categoryFilter, setCategoryFilter] = useState<'all' | PhotoSceneCategory>('all');
-  const [previewSeriesTitle, setPreviewSeriesTitle] = useState('');
-  const [previewSummary, setPreviewSummary] = useState('');
-  const [previewShots, setPreviewShots] = useState<PhotoCampaignShotDraft[]>([]);
-  const [splittingIdea, setSplittingIdea] = useState(false);
-
   // 右侧画布状态
   const [activeShootId, setActiveShootId] = useState<string>('');
   const [activeCandidateId, setActiveCandidateId] = useState<string>('');
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
+  const [cancellingShootId, setCancellingShootId] = useState<string | null>(null);
   const [retryingQaIds, setRetryingQaIds] = useState<Record<string, boolean>>({});
   const [sendingToPost, setSendingToPost] = useState(false);
   const [qaPopoverOpen, setQaPopoverOpen] = useState(false);
@@ -217,6 +237,9 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     setPreviewShots([]);
     setPreviewSeriesTitle('');
     setPreviewSummary('');
+    setLookbookPreviewShots([]);
+    setLookbookPreviewSeriesTitle('');
+    setLookbookPreviewSummary('');
     setActiveShootId('');
     setActiveCandidateId('');
     setQaPopoverOpen(false);
@@ -341,10 +364,16 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
             const dataUrl = String(reader.result || '');
             if (isProductZone) {
               setProductImageUrl(dataUrl);
+              setOutfitStripOpen(true);
               onNotify('已粘贴同框商品 / 道具图');
             } else {
-              setStyleReferenceImageUrl(dataUrl);
-              onNotify('已粘贴实拍氛围参考图（将结合数字人重构新图）');
+              setActiveRef({
+                imageUrl: dataUrl,
+                title: file.name ? file.name.replace(/\.[a-z0-9]{2,5}$/i, '') : '剪贴板实拍参考图',
+                sourceType: 'upload',
+              });
+              setLookbookPreviewShots([]);
+              onNotify('已粘贴实拍氛围参考图，正在 0 消耗拆解摄影基因…');
             }
           };
           reader.readAsDataURL(file);
@@ -362,7 +391,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         <div className="ip-empty-state">
           <h2 className="champagne-serif-title">先创建你的个人 IP</h2>
           <p className="champagne-sub">
-            有了锁脸数字人后，Agent 就能为你源源不断策划多背景、多场景生活照，并一键批量拍出整组大片。
+            有了锁脸数字人后，即可在视觉灵感图墙一键仿拍，或让 Agent 自动策划多场景生活照。
           </p>
           <button type="button" className="btn-flat primary" onClick={onCreateIp}>
             <IconSparkles size={14} /> 新建个人 IP
@@ -380,6 +409,33 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   );
   const filteredScenes =
     categoryFilter === 'all' ? scenes : scenes.filter((s) => s.category === categoryFilter);
+
+  const activePlatform = platforms.find((p) => p.id === selectedPlatformId) || null;
+  const activeRealismSkill =
+    selectedRealismSkillId === REALISM_SKILL_NONE_ID
+      ? null
+      : realismSkills.find((s) => s.id === selectedRealismSkillId) ||
+        realismSkills.find((s) => s.isDefault) ||
+        realismSkills[0] ||
+        null;
+  const showColabPresetPill = Boolean(colabStatus?.ready || colabRefinerStrength !== 'off');
+
+  const activeOutfitVariant = outfitVariants.find((v) => v.id === outfitVariantId) || null;
+  const hasOutfitOrProduct = Boolean(
+    activeOutfitVariant || outfitNote.trim() || productImageUrl
+  );
+  const outfitSummaryParts = [
+    activeOutfitVariant ? `衣橱·${activeOutfitVariant.variantLabel}` : null,
+    outfitNote.trim() ? `穿搭·${outfitNote.trim()}` : null,
+    productImageUrl ? `商品·${productName.trim() || '已附图'}` : null,
+  ].filter(Boolean) as string[];
+
+  const handleClearOutfitAndProduct = () => {
+    setOutfitVariantId('');
+    setOutfitNote('');
+    setProductImageUrl(undefined);
+    setProductName('');
+  };
 
   const handleSelectPlatform = (plat: IpPlatformCardPublic) => {
     if (selectedPlatformId === plat.id) {
@@ -403,25 +459,117 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     if (!file.type.startsWith('image/')) return;
     const reader = new FileReader();
     reader.onload = () => {
-      setStyleReferenceImageUrl(String(reader.result || ''));
-      onNotify('已载入实拍氛围参考图（将借光影与质感结合数字人重构新图）');
+      const cleanName = file.name
+        ? file.name.replace(/\.[a-z0-9]{2,5}$/i, '').slice(0, 48)
+        : '本地实拍参考图';
+      setActiveRef({
+        imageUrl: String(reader.result || ''),
+        title: cleanName || '本地实拍参考图',
+        sourceType: 'upload',
+      });
+      setLookbookPreviewShots([]);
+      onNotify('已载入实拍氛围参考图（借光影与质感结合数字人重构新图）');
     };
     reader.readAsDataURL(file);
   };
 
-  const handleStyleRefFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) readFileAsStyleRef(file);
-    e.target.value = '';
+  const handleSelectLookbookRef = (
+    meta: ActiveReferenceMeta,
+    options?: { defaultFusionMode?: PhotoReferenceFusionMode }
+  ) => {
+    const changedImage = activeRef?.imageUrl !== meta.imageUrl;
+    setActiveRef(meta);
+    if (changedImage) {
+      setLookbookPreviewShots([]);
+      setLookbookPreviewSeriesTitle('');
+      setLookbookPreviewSummary('');
+      if (options?.defaultFusionMode) {
+        setStyleReferenceMode(options.defaultFusionMode);
+      }
+    }
   };
 
-  const handleStyleRefDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const file = e.dataTransfer?.files?.[0];
-    if (file) readFileAsStyleRef(file);
+  const handleClearActiveRef = () => {
+    setActiveRef(null);
+    setLookbookPreviewShots([]);
+    setLookbookPreviewSeriesTitle('');
+    setLookbookPreviewSummary('');
   };
 
-  // ==================== 模式 A：Agent 运营企划操作 ====================
+  // ==================== 模式 1：灵感仿拍操作 ====================
+  const handlePreviewLookbookShots = async () => {
+    if (!activeRef || splittingLookbook) return;
+    setSplittingLookbook(true);
+    try {
+      const effectiveIdea =
+        lookbookTweakNote.trim() ||
+        activeRef.lookbookItem?.sampleIdea ||
+        `参照「${activeRef.title || '实拍参考图'}」的真实光影与氛围拍摄多机位写真`;
+      const res = await api.previewPhotoIdeaShots({
+        personaId: persona.id,
+        ideaBrief: effectiveIdea,
+        platformId: selectedPlatformId || undefined,
+        aspectRatio,
+        outfitNote: outfitNote.trim() || undefined,
+        shotCount: lookbookShotCount,
+        realismSkillId: selectedRealismSkillId || undefined,
+        styleReferenceImageUrl: activeRef.imageUrl,
+        styleReferenceMode,
+      });
+      setLookbookPreviewSeriesTitle(res.preview.seriesTitle);
+      setLookbookPreviewSummary(res.preview.directorSummary);
+      setLookbookPreviewShots(res.preview.shots);
+      onNotify(`已拆解 ${res.preview.shots.length} 镜仿拍分镜，可微调后一键全拍`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '拆解仿拍分镜失败');
+    } finally {
+      setSplittingLookbook(false);
+    }
+  };
+
+  const handleGenerateFromLookbook = async () => {
+    if (!activeRef || busyLabel) return;
+    const effectiveCount =
+      lookbookPreviewShots.length > 0
+        ? Math.max(1, Math.min(6, lookbookPreviewShots.length))
+        : lookbookShotCount;
+    setBusyLabel(`正在按「${activeRef.title || '实拍参考'}」仿拍 ${effectiveCount} 张写真…`);
+    setQaPopoverOpen(false);
+    try {
+      const res = await api.createPhotoShoot({
+        personaId: persona.id,
+        campaignTitle: lookbookPreviewSeriesTitle.trim() || activeRef.title || undefined,
+        platformId: selectedPlatformId || undefined,
+        aspectRatio,
+        outfitVariantId: outfitVariantId || undefined,
+        outfitNote: outfitNote.trim() || undefined,
+        customPromptNote: lookbookTweakNote.trim() || undefined,
+        plannedShots: lookbookPreviewShots.length > 0 ? lookbookPreviewShots : undefined,
+        productImageUrl,
+        productName: productName.trim() || undefined,
+        styleReferenceImageUrl: activeRef.imageUrl,
+        styleReferenceMode,
+        realismSkillId: selectedRealismSkillId || undefined,
+        colabRefinerStrength: colabRefinerStrength !== 'off' ? colabRefinerStrength : undefined,
+        batchCount: effectiveCount,
+        async: true,
+      });
+      onShootUpserted(res.shoot);
+      setActiveShootId(res.shoot.id);
+      setActiveCandidateId('');
+      if (res.user) onAccountUpdated(res.user);
+      onNotify(`已启动 ${effectiveCount} 张实拍仿拍写真，完成后将逐张实时刷出`);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'QUOTA_EXCEEDED') {
+        onOpenMemberCenter();
+      }
+      onNotify(err instanceof Error ? err.message : '启动仿拍失败');
+    } finally {
+      setBusyLabel(null);
+    }
+  };
+
+  // ==================== 模式 3：Agent 运营企划操作 ====================
   const handleGenerateCampaigns = async (replaceExisting = false) => {
     if (planningCampaigns) return;
     setPlanningCampaigns(true);
@@ -610,7 +758,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     setPreviewShots(shots);
     setIdeaShotCount(shots.length >= 6 ? 6 : shots.length <= 2 ? 2 : 4);
     setSelectedSceneId('');
-    onNotify(`已将「${camp.title}」带入自由裂变区，可自由改字或增删分镜`);
+    onNotify(`已将「${camp.title}」带入自由开拍区，可自由改字或增删分镜`);
   };
 
   const handleDeleteCampaign = async (campaignId: string) => {
@@ -629,7 +777,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     );
   };
 
-  // ==================== 模式 B：自由想法多图裂变操作 ====================
+  // ==================== 模式 2：自由开拍操作 ====================
   const handlePreviewIdeaShots = async () => {
     if ((!ideaBrief.trim() && !selectedSceneId && !styleReferenceImageUrl) || splittingIdea) return;
     setSplittingIdea(true);
@@ -701,7 +849,28 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     }
   };
 
-  // ==================== 右侧成片操作 ====================
+  // ==================== 右侧成片与中止操作 ====================
+  const handleCancelActiveShoot = async () => {
+    if (!activeShoot || activeShoot.generationStatus !== 'generating' || cancellingShootId) return;
+    setCancellingShootId(activeShoot.id);
+    try {
+      const res = await api.cancelPhotoShoot(activeShoot.id);
+      onShootUpserted(res.shoot);
+      if (res.user) onAccountUpdated(res.user);
+      if (res.refundedCredits > 0) {
+        onNotify(`已中止拍摄，未生成的 ${res.refundedCredits} 张额度已退回`);
+      } else if (res.cancelled) {
+        onNotify('已中止剩余拍摄，已生成成片已保留');
+      } else {
+        onNotify('当前拍摄已完成或已停止');
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '中止拍摄失败，请稍后重试');
+    } finally {
+      setCancellingShootId(null);
+    }
+  };
+
   const handleSpinMoreFromShoot = async (shoot: IpPhotoShootEntity) => {
     if (busyLabel) return;
     setBusyLabel('正在以同主题裂变 4 张全新视角…');
@@ -917,532 +1086,300 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
       </header>
 
       <div className="ps-workspace-grid">
-        {/* 左侧：Agent 运营企划台 + 自由想法裂变 */}
+        {/* 左侧：超紧凑配置条 + 三合一创作工作台 + 统一穿搭商品条 + 底部操作栏 */}
         <section className="ps-control-rail">
-          {/* 顶部模式切换 */}
-          <div className="ps-mode-tabs">
+          {/* 1. 顶部超紧凑「拍摄配置胶囊条」 */}
+          <div className={`ps-preset-bar ${settingsDrawerOpen ? 'open' : ''}`}>
+            <div className="ps-preset-pills">
+              <button
+                type="button"
+                className="ps-preset-pill"
+                title="点击展开修改目标平台与画幅比例"
+                onClick={() => setSettingsDrawerOpen((v) => !v)}
+              >
+                <span>{activePlatform?.shortLabel || '通用平台'}</span>
+                <span className="ps-preset-sep">·</span>
+                <span className="ps-preset-mono">{aspectRatio}</span>
+              </button>
+
+              <button
+                type="button"
+                className="ps-preset-pill"
+                title={
+                  activeRealismSkill
+                    ? `去 AI 感摄影包：${activeRealismSkill.name}`
+                    : '去 AI 感规则已关闭（原生对比）'
+                }
+                onClick={() => setSettingsDrawerOpen((v) => !v)}
+              >
+                <span>{activeRealismSkill ? activeRealismSkill.shortLabel : '去AI关'}</span>
+              </button>
+
+              {showColabPresetPill && (
+                <button
+                  type="button"
+                  className={`ps-preset-pill flux ${colabStatus?.ready ? 'ready' : 'pending'}`}
+                  title={
+                    colabStatus?.ready
+                      ? `Colab FLUX 二阶段真拍重绘已就绪（当前档位：${colabRefinerStrength}）`
+                      : '已选择 FLUX 真拍重绘，当前 Colab 未在线'
+                  }
+                  onClick={() => setSettingsDrawerOpen((v) => !v)}
+                >
+                  <span className="ps-preset-flux-dot" />
+                  <span>FLUX</span>
+                </button>
+              )}
+            </div>
+
             <button
               type="button"
-              className={`ps-mode-tab ${railTab === 'campaigns' ? 'active' : ''}`}
-              onClick={() => setRailTab('campaigns')}
+              className={`ps-preset-toggle ${settingsDrawerOpen ? 'active' : ''}`}
+              aria-expanded={settingsDrawerOpen}
+              data-testid="photo-settings-toggle"
+              onClick={() => setSettingsDrawerOpen((v) => !v)}
             >
-              <IconSparkles size={13} />
-              <span>Agent 运营企划</span>
-              {campaigns.length > 0 && <span className="ps-tab-count">{campaigns.length}</span>}
+              <IconSettings size={12} />
+              <span>{settingsDrawerOpen ? '收起' : '设置'}</span>
+              <IconChevronDown
+                size={11}
+                className={`ps-preset-chevron ${settingsDrawerOpen ? 'rotated' : ''}`}
+              />
+            </button>
+          </div>
+
+          {/* 可展开「拍摄画质设置抽屉」（全 3 个 Tab 共享，不再挤占首屏） */}
+          {settingsDrawerOpen && (
+            <div className="ps-settings-drawer" data-testid="photo-settings-drawer">
+              <div className="ps-drawer-section">
+                <div className="ps-card-head">
+                  <span className="ps-card-title">目标平台与画幅</span>
+                  <span className="ps-ratio-badge">{aspectRatio}</span>
+                </div>
+                <div className="ps-chip-group">
+                  {platforms.map((plat) => {
+                    const active = selectedPlatformId === plat.id;
+                    const isPrimary = persona.profile.ipStrategy?.primaryPlatforms?.includes(
+                      plat.id
+                    );
+                    return (
+                      <button
+                        key={plat.id}
+                        type="button"
+                        className={`option-pill ${active ? 'active' : ''}`}
+                        title={plat.tagline}
+                        onClick={() => handleSelectPlatform(plat)}
+                      >
+                        {isPrimary ? '★ ' : ''}
+                        {plat.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="ps-ratio-row">
+                  {PHOTO_SHOOT_RATIO_OPTIONS.map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      className={`ps-ratio-pill ${aspectRatio === r.id ? 'active' : ''}`}
+                      onClick={() => setAspectRatio(r.id)}
+                    >
+                      {r.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="ps-drawer-section">
+                <RealismSkillPicker
+                  skills={realismSkills}
+                  finishScope="photo-shoot"
+                  value={selectedRealismSkillId}
+                  onChange={setSelectedRealismSkillId}
+                  disabled={Boolean(busyLabel)}
+                />
+              </div>
+
+              <div className="ps-drawer-section">
+                <div
+                  className={`ps-card ps-colab-refiner-card ${
+                    colabRefinerStrength !== 'off' ? 'active' : ''
+                  }`}
+                >
+                  <div className="ps-card-head">
+                    <span className="ps-card-title">Colab FLUX 真拍洗 AI</span>
+                    <div className="ps-colab-status-right">
+                      <span
+                        className={`ps-colab-pill ${
+                          colabStatus?.ready
+                            ? 'online'
+                            : colabStatus?.online
+                              ? 'warn'
+                              : 'offline'
+                        }`}
+                        title={
+                          colabStatus?.ready
+                            ? `${colabStatus.gpuName || 'Colab GPU'} · ${colabStatus.checkpointName || ''} · LoRA: ${colabStatus.availableLoras.join(', ') || '无'}`
+                            : colabStatus?.error || '未检测到在线的 Colab ComfyUI 隧道'
+                        }
+                      >
+                        <span className="ps-colab-dot" />
+                        {colabStatus?.ready
+                          ? `已就绪${colabStatus.vramGb ? ` · ${Math.round(colabStatus.vramGb)}G` : ''}`
+                          : colabStatus?.online
+                            ? '缺模型'
+                            : '未连接'}
+                      </span>
+                      <button
+                        type="button"
+                        className="wizard-link-btn"
+                        disabled={checkingColab}
+                        onClick={() => void refreshColabStatus(true)}
+                      >
+                        {checkingColab ? '检测中' : '刷新'}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="ps-colab-strength-row">
+                    {(
+                      [
+                        { id: 'off', label: '关闭', tip: '仅第一阶段生图，不走 Colab 二次重绘' },
+                        { id: 'light', label: '轻度', tip: 'denoise 0.28 · 保脸最强，去塑料磨皮' },
+                        {
+                          id: 'standard',
+                          label: '标准真拍',
+                          tip: 'denoise 0.36 · 推荐手机真拍质感',
+                        },
+                        {
+                          id: 'deep',
+                          label: '深度洗AI',
+                          tip: 'denoise 0.44 · 强力重构皮肤与光影',
+                        },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`ps-mini-pill ${colabRefinerStrength === opt.id ? 'active' : ''}`}
+                        title={opt.tip}
+                        disabled={Boolean(busyLabel)}
+                        onClick={() => {
+                          colabStrengthTouchedRef.current = true;
+                          setColabRefinerStrength(opt.id);
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="ip-muted-note" style={{ fontSize: 11.5, lineHeight: 1.45 }}>
+                    {colabRefinerStrength === 'off'
+                      ? colabStatus?.ready
+                        ? 'Colab GPU 已在线：开启后每张出图将自动经 FLUX + Amateur LoRA 潜空间洗去 AI 味（0 额外扣费）'
+                        : '启动 Colab ComfyUI 后可一键将写真重绘为手机实拍质感；离线时自动保留原图'
+                      : colabStatus?.ready
+                        ? `出图后自动走 FLUX.1 Dev + ${colabStatus.availableLoras[0] || 'Amateur LoRA'} 低幅度真拍重绘（${
+                            colabStatus.presets.find((p) => p.id === colabRefinerStrength)
+                              ?.tagline || '洗掉塑料感，保住五官与构图'
+                          }）`
+                        : '已选二阶段精修，但当前 Colab 未在线（拍摄时将自动保留一阶段成片，上线后可点右侧按钮补洗）'}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 2. 三合一创作 Tab（默认选中「灵感仿拍」） */}
+          <div className="ps-mode-tabs ps-mode-tabs-3">
+            <button
+              type="button"
+              className={`ps-mode-tab ${railTab === 'lookbook' ? 'active' : ''}`}
+              onClick={() => setRailTab('lookbook')}
+            >
+              <IconImagePlus size={13} />
+              <span>灵感仿拍</span>
             </button>
             <button
               type="button"
               className={`ps-mode-tab ${railTab === 'idea' ? 'active' : ''}`}
               onClick={() => setRailTab('idea')}
             >
-              <IconImagePlus size={13} />
-              <span>自由想法裂变</span>
+              <IconSparkles size={13} />
+              <span>自由开拍</span>
+            </button>
+            <button
+              type="button"
+              className={`ps-mode-tab ${railTab === 'campaigns' ? 'active' : ''}`}
+              onClick={() => setRailTab('campaigns')}
+            >
+              <IconFilm size={13} />
+              <span>AI 企划</span>
+              {campaigns.length > 0 && <span className="ps-tab-count">{campaigns.length}</span>}
             </button>
           </div>
 
+          {/* 3. 主创作滚动区 */}
           <div className="ps-control-scroll">
-            {/* 共用精简栏：目标平台 */}
-            <div className="ps-card">
-              <div className="ps-card-head">
-                <span className="ps-card-title">目标平台</span>
-                <span className="ps-ratio-badge">{aspectRatio}</span>
-              </div>
-              <div className="ps-chip-group">
-                {platforms.map((plat) => {
-                  const active = selectedPlatformId === plat.id;
-                  const isPrimary = persona.profile.ipStrategy?.primaryPlatforms?.includes(plat.id);
-                  return (
-                    <button
-                      key={plat.id}
-                      type="button"
-                      className={`option-pill ${active ? 'active' : ''}`}
-                      title={plat.tagline}
-                      onClick={() => handleSelectPlatform(plat)}
-                    >
-                      {isPrimary ? '★ ' : ''}
-                      {plat.shortLabel}
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="ps-ratio-row">
-                {PHOTO_SHOOT_RATIO_OPTIONS.map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    className={`ps-ratio-pill ${aspectRatio === r.id ? 'active' : ''}`}
-                    onClick={() => setAspectRatio(r.id)}
-                  >
-                    {r.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* 共用精简栏：去 AI 感摄影 Skill（由服务端下发场景写真实际生效处理方式，前端只展示） */}
-            <RealismSkillPicker
-              skills={realismSkills}
-              finishScope="photo-shoot"
-              value={selectedRealismSkillId}
-              onChange={setSelectedRealismSkillId}
-              disabled={Boolean(busyLabel)}
-            />
-
-            {/* 共用精简栏：实拍氛围参考图（双图重构融图去 AI 感，可选） */}
-            <div
-              className={`ps-card ps-style-ref-card ${styleReferenceImageUrl ? 'has-ref' : ''}`}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={handleStyleRefDrop}
-            >
-              <div className="ps-card-head">
-                <span className="ps-card-title">实拍氛围参考图（去 AI 感融图）</span>
-                {styleReferenceImageUrl ? (
-                  <span className="ps-ref-active-tag">
-                    {styleReferenceMode === 'close_vibe' ? '贴近氛围' : '原创重构'}
-                  </span>
-                ) : (
-                  <span className="ip-muted-note">可选</span>
-                )}
-              </div>
-
-              {styleReferenceImageUrl ? (
-                <div className="ps-style-ref-body">
-                  <img
-                    src={styleReferenceImageUrl}
-                    alt="实拍氛围参考图"
-                    className="ps-style-ref-thumb"
-                  />
-                  <div className="ps-style-ref-controls">
-                    <div className="ps-style-ref-modes">
-                      <button
-                        type="button"
-                        className={`ps-mini-pill ${styleReferenceMode === 'original' ? 'active' : ''}`}
-                        title="仅借真实光线、色温与镜头质感，换穿搭并微调构图，原创度高更安全"
-                        disabled={Boolean(busyLabel)}
-                        onClick={() => setStyleReferenceMode('original')}
-                      >
-                        原创重构
-                      </button>
-                      <button
-                        type="button"
-                        className={`ps-mini-pill ${styleReferenceMode === 'close_vibe' ? 'active' : ''}`}
-                        title="换数字人并微调细节，更贴近参考图的场景氛围、机位与光线节奏"
-                        disabled={Boolean(busyLabel)}
-                        onClick={() => setStyleReferenceMode('close_vibe')}
-                      >
-                        贴近氛围
-                      </button>
-                    </div>
-                    <div className="ps-style-ref-actions">
-                      <label className="wizard-link-btn" style={{ cursor: 'pointer' }}>
-                        更换参考图
-                        <input
-                          type="file"
-                          accept="image/*"
-                          style={{ display: 'none' }}
-                          onChange={handleStyleRefFileChange}
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        className="wizard-link-btn"
-                        disabled={Boolean(busyLabel)}
-                        onClick={() => setStyleReferenceImageUrl(undefined)}
-                      >
-                        移除
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="ps-style-ref-empty">
-                  <label className="btn-flat" style={{ cursor: 'pointer', height: 30, fontSize: 12 }}>
-                    <IconUpload size={13} /> 上传实拍图
-                    <input
-                      type="file"
-                      accept="image/*"
-                      style={{ display: 'none' }}
-                      onChange={handleStyleRefFileChange}
-                    />
-                  </label>
-                  <span className="ip-muted-note">
-                    或从小红书/抖音截图直接 ⌘V 粘贴/拖入，借真拍光影重构新图
-                  </span>
-                </div>
-              )}
-            </div>
-
-            {/* 共用精简栏：Colab FLUX 二阶段真拍重绘（彻底洗掉商业 AI 味） */}
-            <div
-              className={`ps-card ps-colab-refiner-card ${
-                colabRefinerStrength !== 'off' ? 'active' : ''
-              }`}
-            >
-              <div className="ps-card-head">
-                <span className="ps-card-title">Colab FLUX 真拍洗 AI</span>
-                <div className="ps-colab-status-right">
-                  <span
-                    className={`ps-colab-pill ${
-                      colabStatus?.ready
-                        ? 'online'
-                        : colabStatus?.online
-                          ? 'warn'
-                          : 'offline'
-                    }`}
-                    title={
-                      colabStatus?.ready
-                        ? `${colabStatus.gpuName || 'Colab GPU'} · ${colabStatus.checkpointName || ''} · LoRA: ${colabStatus.availableLoras.join(', ') || '无'}`
-                        : colabStatus?.error || '未检测到在线的 Colab ComfyUI 隧道'
-                    }
-                  >
-                    <span className="ps-colab-dot" />
-                    {colabStatus?.ready
-                      ? `已就绪${colabStatus.vramGb ? ` · ${Math.round(colabStatus.vramGb)}G` : ''}`
-                      : colabStatus?.online
-                        ? '缺模型'
-                        : '未连接'}
-                  </span>
-                  <button
-                    type="button"
-                    className="wizard-link-btn"
-                    disabled={checkingColab}
-                    onClick={() => void refreshColabStatus(true)}
-                  >
-                    {checkingColab ? '检测中' : '刷新'}
-                  </button>
-                </div>
-              </div>
-              <div className="ps-colab-strength-row">
-                {(
-                  [
-                    { id: 'off', label: '关闭', tip: '仅第一阶段生图，不走 Colab 二次重绘' },
-                    { id: 'light', label: '轻度', tip: 'denoise 0.28 · 保脸最强，去塑料磨皮' },
-                    { id: 'standard', label: '标准真拍', tip: 'denoise 0.36 · 推荐手机真拍质感' },
-                    { id: 'deep', label: '深度洗AI', tip: 'denoise 0.44 · 强力重构皮肤与光影' },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    className={`ps-mini-pill ${colabRefinerStrength === opt.id ? 'active' : ''}`}
-                    title={opt.tip}
-                    disabled={Boolean(busyLabel)}
-                    onClick={() => {
-                      colabStrengthTouchedRef.current = true;
-                      setColabRefinerStrength(opt.id);
-                    }}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-              <div className="ip-muted-note" style={{ fontSize: 11.5, lineHeight: 1.45 }}>
-                {colabRefinerStrength === 'off'
-                  ? colabStatus?.ready
-                    ? 'Colab GPU 已在线：开启后每张出图将自动经 FLUX + Amateur LoRA 潜空间洗去 AI 味（0 额外扣费）'
-                    : '启动 Colab ComfyUI 后可一键将写真重绘为手机实拍质感；离线时自动保留原图'
-                  : colabStatus?.ready
-                    ? `出图后自动走 FLUX.1 Dev + ${colabStatus.availableLoras[0] || 'Amateur LoRA'} 低幅度真拍重绘（${
-                        colabStatus.presets.find((p) => p.id === colabRefinerStrength)?.tagline ||
-                        '洗掉塑料感，保住五官与构图'
-                      }）`
-                    : '已选二阶段精修，但当前 Colab 未在线（拍摄时将自动保留一阶段成片，上线后可点右侧按钮补洗）'}
-              </div>
-            </div>
-
-            {railTab === 'campaigns' ? (
+            {railTab === 'lookbook' ? (
+              <LookbookPanel
+                activeRef={activeRef}
+                fusionMode={styleReferenceMode}
+                tweakNote={lookbookTweakNote}
+                disabled={Boolean(busyLabel)}
+                previewSummary={lookbookPreviewSummary}
+                previewShots={lookbookPreviewShots}
+                onSelectRef={handleSelectLookbookRef}
+                onClearRef={handleClearActiveRef}
+                onFusionModeChange={setStyleReferenceMode}
+                onTweakNoteChange={(note) => {
+                  setLookbookTweakNote(note);
+                  if (lookbookPreviewShots.length > 0) setLookbookPreviewShots([]);
+                }}
+                onPreviewShotsChange={setLookbookPreviewShots}
+                onClearPreviewShots={() => {
+                  setLookbookPreviewShots([]);
+                  setLookbookPreviewSummary('');
+                  setLookbookPreviewSeriesTitle('');
+                }}
+                onUploadFile={readFileAsStyleRef}
+                onNotify={onNotify}
+              />
+            ) : railTab === 'idea' ? (
               <>
-                {/* 策划方向输入与触发栏 */}
-                <div className="ps-card">
-                  <div className="ps-card-head">
-                    <span className="ps-card-title">Agent 灵感方向（可选）</span>
-                    <div className="ps-inline-pills">
-                      <span className="ip-muted-note">每套</span>
-                      {SHOT_COUNT_OPTIONS.map((n) => (
-                        <button
-                          key={n}
-                          type="button"
-                          className={`ps-mini-pill ${campaignShotsPerSet === n ? 'active' : ''}`}
-                          onClick={() => setCampaignShotsPerSet(n)}
-                        >
-                          {n}镜
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="ps-direction-row">
-                    <input
-                      className="studio-input"
-                      value={directionHint}
-                      maxLength={120}
-                      onChange={(e) => setDirectionHint(e.target.value)}
-                      placeholder="留空则按 IP 人设全网发散，或输如：秋季通勤 / 旅行感 / 周末生活"
+                {/* 若已挂载仿拍参考图，顶部显式展示紧凑状态条，杜绝隐性串扰 */}
+                {activeRef && (
+                  <div className="ps-mounted-ref-bar">
+                    <img
+                      src={activeRef.imageUrl}
+                      alt={activeRef.title}
+                      className="ps-mounted-ref-thumb"
                     />
-                  </div>
-                  <div className="ps-hint-chips">
-                    {DIRECTION_HINTS.map((hint) => (
-                      <button
-                        key={hint}
-                        type="button"
-                        className={`ps-hint-chip ${directionHint === hint ? 'active' : ''}`}
-                        onClick={() => setDirectionHint(directionHint === hint ? '' : hint)}
-                      >
-                        {hint}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="ps-campaign-trigger-row">
-                    <button
-                      type="button"
-                      className="btn-flat primary"
-                      style={{ flex: 1, justifyContent: 'center', height: 36 }}
-                      disabled={planningCampaigns}
-                      onClick={() => void handleGenerateCampaigns(false)}
-                    >
-                      <IconSparkles size={13} />
-                      {planningCampaigns
-                        ? 'Agent 正在构思多背景企划（0 消耗）…'
-                        : campaigns.length > 0
-                          ? '再策划 5 套新灵感（0 消耗）'
-                          : `让 Agent 为「${persona.name}」策划 5 套多场景企划`}
-                    </button>
-                    {campaigns.length > 0 && (
-                      <button
-                        type="button"
-                        className="btn-flat"
-                        style={{ height: 36, fontSize: 12 }}
-                        disabled={planningCampaigns}
-                        title="清空旧提案，全部换新一批"
-                        onClick={() => void handleGenerateCampaigns(true)}
-                      >
-                        全换一批
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* 企划卡片列表 */}
-                {loadingCampaigns ? (
-                  <div className="ps-empty-campaigns">正在读取已保存的运营企划…</div>
-                ) : campaigns.length === 0 ? (
-                  <div className="ps-empty-campaigns">
-                    <div className="ps-empty-campaigns-title">告别只选几个固定场景</div>
-                    <p className="ps-empty-campaigns-desc">
-                      点上方按钮，Agent 会结合「{persona.name}」的人设赛道、主攻平台与历史已拍记录（自动避重），一次产出 5 套不同背景、不同光线与 4 镜分镜的拍摄企划，可直接参考微调、单套一键拍整组，或勾选多套一键全自动批量拍。
-                    </p>
-                  </div>
-                ) : (
-                  <div className="ps-campaign-list">
-                    <div className="ps-campaign-list-bar">
-                      <span className="ip-muted-note">
-                        共 {campaigns.length} 套差异化企划（勾选可批量拍）
+                    <div className="ps-mounted-ref-text">
+                      <span className="ps-mounted-ref-label">已挂载仿拍参考图</span>
+                      <span className="ps-mounted-ref-title">
+                        {activeRef.title} ·{' '}
+                        {styleReferenceMode === 'close_vibe' ? '贴近氛围' : '原创重构'}
                       </span>
-                      <button
-                        type="button"
-                        className="wizard-link-btn"
-                        onClick={() =>
-                          setSelectedCampaignIds((prev) =>
-                            prev.length === Math.min(campaigns.length, 4)
-                              ? []
-                              : campaigns.slice(0, 4).map((c) => c.id)
-                          )
-                        }
-                      >
-                        {selectedCampaignIds.length > 0 ? '取消全选' : '勾选前 4 套批量拍'}
-                      </button>
                     </div>
-
-                    {campaigns.map((camp) => {
-                      const checked = selectedCampaignIds.includes(camp.id);
-                      const expanded = expandedCampaignId === camp.id;
-                      const shots = getCampaignShots(camp);
-                      const linkedShoot = camp.generatedShootId
-                        ? personaShoots.find((s) => s.id === camp.generatedShootId)
-                        : null;
-
-                      return (
-                        <div
-                          key={camp.id}
-                          className={`ps-campaign-card ${checked ? 'selected' : ''}`}
-                        >
-                          <div className="ps-campaign-head">
-                            <button
-                              type="button"
-                              className={`ps-check-box ${checked ? 'checked' : ''}`}
-                              aria-label="勾选加入批量拍摄"
-                              onClick={() => toggleSelectCampaign(camp.id)}
-                            >
-                              {checked && <IconCheck size={10} />}
-                            </button>
-                            <div
-                              className="ps-campaign-title-wrap"
-                              onClick={() =>
-                                setExpandedCampaignId(expanded ? '' : camp.id)
-                              }
-                            >
-                              <div className="ps-campaign-title-row">
-                                <span className="ps-campaign-title">{camp.title}</span>
-                                <span className="ps-cat-badge">{camp.categoryLabel}</span>
-                                <span
-                                  className="ps-ratio-mini"
-                                  title="按上方当前选中画幅拍摄，可随时切换比例"
-                                >
-                                  {resolveCampaignShootAspectRatio(aspectRatio, camp.recommendedAspectRatio)}
-                                </span>
-                              </div>
-                              <div className="ps-campaign-hook">{camp.hookReason}</div>
-                            </div>
-                            <button
-                              type="button"
-                              className="ps-campaign-del"
-                              title="移除该企划"
-                              onClick={() => void handleDeleteCampaign(camp.id)}
-                            >
-                              <IconClose size={11} />
-                            </button>
-                          </div>
-
-                          <div className="ps-campaign-meta-grid">
-                            <div>
-                              <span className="ps-meta-key">场景</span>
-                              <span>{camp.sceneSetting}</span>
-                            </div>
-                            <div>
-                              <span className="ps-meta-key">穿搭</span>
-                              <span>{camp.outfitSuggestion}</span>
-                            </div>
-                            <div>
-                              <span className="ps-meta-key">光影</span>
-                              <span>{camp.lightingMood}</span>
-                            </div>
-                          </div>
-
-                          {/* 分镜摘要条 / 展开可微调 */}
-                          <div className="ps-shots-strip-bar">
-                            <button
-                              type="button"
-                              className="wizard-link-btn"
-                              onClick={() => setExpandedCampaignId(expanded ? '' : camp.id)}
-                            >
-                              {expanded
-                                ? `收起 ${shots.length} 镜分镜脚本`
-                                : `查看/微调 ${shots.length} 镜不同机位：${shots
-                                    .slice(0, 3)
-                                    .map((s) => s.shotTitle)
-                                    .join(' · ')}…`}
-                            </button>
-                          </div>
-
-                          {expanded && (
-                            <div className="ps-shots-editor">
-                              {shots.map((sh, idx) => (
-                                <div key={sh.id} className="ps-shot-edit-item">
-                                  <div className="ps-shot-edit-top">
-                                    <span className="ps-shot-idx">镜 {idx + 1}</span>
-                                    <input
-                                      className="ps-shot-inline-input title"
-                                      value={sh.shotTitle}
-                                      onChange={(e) =>
-                                        updateCampaignShotField(camp, sh.id, 'shotTitle', e.target.value)
-                                      }
-                                      placeholder="镜头标题"
-                                    />
-                                    <input
-                                      className="ps-shot-inline-input type"
-                                      value={sh.shotType}
-                                      onChange={(e) =>
-                                        updateCampaignShotField(camp, sh.id, 'shotType', e.target.value)
-                                      }
-                                      placeholder="景别"
-                                    />
-                                    {shots.length > 1 && (
-                                      <button
-                                        type="button"
-                                        className="ps-shot-rm"
-                                        title="删除此镜"
-                                        onClick={() => removeCampaignShot(camp, sh.id)}
-                                      >
-                                        <IconClose size={10} />
-                                      </button>
-                                    )}
-                                  </div>
-                                  <textarea
-                                    className="ps-shot-detail-input"
-                                    rows={2}
-                                    value={sh.sceneDetail}
-                                    onChange={(e) =>
-                                      updateCampaignShotField(camp, sh.id, 'sceneDetail', e.target.value)
-                                    }
-                                    placeholder="画面背景、机位与环境细节"
-                                  />
-                                  <input
-                                    className="ps-shot-inline-input mood"
-                                    value={sh.poseAndMood}
-                                    onChange={(e) =>
-                                      updateCampaignShotField(camp, sh.id, 'poseAndMood', e.target.value)
-                                    }
-                                    placeholder="动作与表情"
-                                  />
-                                </div>
-                              ))}
-                              {shots.length < 6 && (
-                                <button
-                                  type="button"
-                                  className="btn-flat"
-                                  style={{ height: 28, fontSize: 11.5, justifyContent: 'center' }}
-                                  onClick={() => addCampaignShot(camp)}
-                                >
-                                  <IconPlus size={11} /> 增加一个新机位（最多 6 镜）
-                                </button>
-                              )}
-                            </div>
-                          )}
-
-                          <div className="ps-campaign-actions">
-                            <button
-                              type="button"
-                              className="btn-flat"
-                              style={{ height: 30, fontSize: 11.5 }}
-                              onClick={() => handleLoadCampaignToIdea(camp)}
-                            >
-                              带去自由区
-                            </button>
-                            {linkedShoot && (
-                              <button
-                                type="button"
-                                className="btn-flat"
-                                style={{ height: 30, fontSize: 11.5 }}
-                                onClick={() => {
-                                  setActiveShootId(linkedShoot.id);
-                                  setActiveCandidateId(
-                                    linkedShoot.selectedCandidateId ||
-                                      linkedShoot.candidates[0]?.id ||
-                                      ''
-                                  );
-                                }}
-                              >
-                                查看成片 ({linkedShoot.candidates.length})
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="btn-flat primary"
-                              style={{ height: 30, fontSize: 12, marginLeft: 'auto' }}
-                              disabled={Boolean(busyLabel)}
-                              onClick={() => void handleShootSingleCampaign(camp)}
-                            >
-                              <IconSparkles size={12} /> 一键拍整组（{shots.length} 张）
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
+                    <button
+                      type="button"
+                      className="wizard-link-btn"
+                      onClick={() => setRailTab('lookbook')}
+                    >
+                      调整
+                    </button>
+                    <button
+                      type="button"
+                      className="lb-icon-close"
+                      title="移除参考图"
+                      onClick={handleClearActiveRef}
+                    >
+                      <IconClose size={11} />
+                    </button>
                   </div>
                 )}
-              </>
-            ) : (
-              <>
-                {/* 模式 B：自由想法裂变 */}
+
+                {/* 自由想法输入 */}
                 <div className="ps-card">
                   <div className="ps-card-head">
                     <span className="ps-card-title">输入任何拍摄想法，AI 裂变多张大片</span>
@@ -1584,90 +1521,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                   </div>
                 )}
 
-                {/* 穿搭与同框道具（可选） */}
-                <div className="ps-card">
-                  <div className="ps-card-head">
-                    <span className="ps-card-title">穿搭与同框商品（可选）</span>
-                  </div>
-
-                  {outfitVariants.length > 0 && (
-                    <div className="field-group">
-                      <label className="field-label">复用该 IP 的衣橱造型</label>
-                      <div className="ps-chip-group">
-                        <button
-                          type="button"
-                          className={`option-pill ${outfitVariantId === '' ? 'active' : ''}`}
-                          onClick={() => setOutfitVariantId('')}
-                        >
-                          由 Agent 按场景搭
-                        </button>
-                        {outfitVariants.map((v) => (
-                          <button
-                            key={v.id}
-                            type="button"
-                            className={`option-pill ${outfitVariantId === v.id ? 'active' : ''}`}
-                            onClick={() => setOutfitVariantId(v.id)}
-                          >
-                            {v.variantLabel}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="field-group">
-                    <label className="field-label">穿搭 / 氛围补充</label>
-                    <input
-                      className="studio-input"
-                      value={outfitNote}
-                      maxLength={200}
-                      onChange={(e) => setOutfitNote(e.target.value)}
-                      placeholder="留空则由 Agent 按场景自然搭配，如：燕麦色羊绒开衫 + 墨镜"
-                    />
-                  </div>
-
-                  <div className="field-group" ref={productPasteZoneRef}>
-                    <label className="field-label">同框商品 / 道具图（上传或在下方输入框内 ⌘V 粘贴）</label>
-                    <div className="ps-product-row">
-                      <label className="btn-flat" style={{ cursor: 'pointer', height: 32, fontSize: 12 }}>
-                        <IconUpload size={13} /> {productImageUrl ? '更换商品图' : '上传商品图'}
-                        <input
-                          type="file"
-                          accept="image/*"
-                          style={{ display: 'none' }}
-                          onChange={handleProductFileChange}
-                        />
-                      </label>
-                      {productImageUrl && (
-                        <>
-                          <img src={productImageUrl} alt="同框商品" className="ps-product-thumb" />
-                          <input
-                            className="studio-input"
-                            style={{ flex: 1, height: 32 }}
-                            value={productName}
-                            maxLength={60}
-                            onChange={(e) => setProductName(e.target.value)}
-                            placeholder="商品名称（如：精华液 / 咖啡杯）"
-                          />
-                          <button
-                            type="button"
-                            className="icon-pill-btn"
-                            style={{ width: 28, height: 28 }}
-                            title="移除商品图"
-                            onClick={() => {
-                              setProductImageUrl(undefined);
-                              setProductName('');
-                            }}
-                          >
-                            <IconClose size={12} />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {/* 折叠的经典场景灵感种子（保留热插拔模板，不限制想象力） */}
+                {/* 折叠的经典场景灵感种子 */}
                 <div className="ps-card">
                   <div className="ps-card-head">
                     <span className="ps-card-title">
@@ -1727,12 +1581,541 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                   )}
                 </div>
               </>
+            ) : (
+              <>
+                {/* AI 企划 Tab：若挂载参考图亦显式提示 */}
+                {activeRef && (
+                  <div className="ps-mounted-ref-bar">
+                    <img
+                      src={activeRef.imageUrl}
+                      alt={activeRef.title}
+                      className="ps-mounted-ref-thumb"
+                    />
+                    <div className="ps-mounted-ref-text">
+                      <span className="ps-mounted-ref-label">拍摄将叠加实拍参考光影</span>
+                      <span className="ps-mounted-ref-title">
+                        {activeRef.title} ·{' '}
+                        {styleReferenceMode === 'close_vibe' ? '贴近氛围' : '原创重构'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="lb-icon-close"
+                      title="移除参考图"
+                      onClick={handleClearActiveRef}
+                    >
+                      <IconClose size={11} />
+                    </button>
+                  </div>
+                )}
+
+                {/* 策划方向输入与触发栏 */}
+                <div className="ps-card">
+                  <div className="ps-card-head">
+                    <span className="ps-card-title">Agent 灵感方向（可选）</span>
+                    <div className="ps-inline-pills">
+                      <span className="ip-muted-note">每套</span>
+                      {SHOT_COUNT_OPTIONS.map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          className={`ps-mini-pill ${campaignShotsPerSet === n ? 'active' : ''}`}
+                          onClick={() => setCampaignShotsPerSet(n)}
+                        >
+                          {n}镜
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="ps-direction-row">
+                    <input
+                      className="studio-input"
+                      value={directionHint}
+                      maxLength={120}
+                      onChange={(e) => setDirectionHint(e.target.value)}
+                      placeholder="留空则按 IP 人设全网发散，或输如：秋季通勤 / 旅行感 / 周末生活"
+                    />
+                  </div>
+                  <div className="ps-hint-chips">
+                    {DIRECTION_HINTS.map((hint) => (
+                      <button
+                        key={hint}
+                        type="button"
+                        className={`ps-hint-chip ${directionHint === hint ? 'active' : ''}`}
+                        onClick={() => setDirectionHint(directionHint === hint ? '' : hint)}
+                      >
+                        {hint}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="ps-campaign-trigger-row">
+                    <button
+                      type="button"
+                      className="btn-flat primary"
+                      style={{ flex: 1, justifyContent: 'center', height: 36 }}
+                      disabled={planningCampaigns}
+                      onClick={() => void handleGenerateCampaigns(false)}
+                    >
+                      <IconSparkles size={13} />
+                      {planningCampaigns
+                        ? 'Agent 正在构思多背景企划（0 消耗）…'
+                        : campaigns.length > 0
+                          ? '再策划 5 套新灵感（0 消耗）'
+                          : `让 Agent 为「${persona.name}」策划 5 套多场景企划`}
+                    </button>
+                    {campaigns.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn-flat"
+                        style={{ height: 36, fontSize: 12 }}
+                        disabled={planningCampaigns}
+                        title="清空旧提案，全部换新一批"
+                        onClick={() => void handleGenerateCampaigns(true)}
+                      >
+                        全换一批
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 企划卡片列表 */}
+                {loadingCampaigns ? (
+                  <div className="ps-empty-campaigns">正在读取已保存的运营企划…</div>
+                ) : campaigns.length === 0 ? (
+                  <div className="ps-empty-campaigns">
+                    <div className="ps-empty-campaigns-title">让 Agent 替你策划一整周选题</div>
+                    <p className="ps-empty-campaigns-desc">
+                      点上方按钮，Agent 会结合「{persona.name}」的人设赛道、主攻平台与历史已拍记录（自动避重），一次产出 5 套不同背景、不同光线与 4 镜分镜的拍摄企划，支持单套一键拍或勾选多套批量拍。
+                    </p>
+                  </div>
+                ) : (
+                  <div className="ps-campaign-list">
+                    <div className="ps-campaign-list-bar">
+                      <span className="ip-muted-note">
+                        共 {campaigns.length} 套差异化企划（勾选可批量拍）
+                      </span>
+                      <button
+                        type="button"
+                        className="wizard-link-btn"
+                        onClick={() =>
+                          setSelectedCampaignIds((prev) =>
+                            prev.length === Math.min(campaigns.length, 4)
+                              ? []
+                              : campaigns.slice(0, 4).map((c) => c.id)
+                          )
+                        }
+                      >
+                        {selectedCampaignIds.length > 0 ? '取消全选' : '勾选前 4 套批量拍'}
+                      </button>
+                    </div>
+
+                    {campaigns.map((camp) => {
+                      const checked = selectedCampaignIds.includes(camp.id);
+                      const expanded = expandedCampaignId === camp.id;
+                      const shots = getCampaignShots(camp);
+                      const linkedShoot = camp.generatedShootId
+                        ? personaShoots.find((s) => s.id === camp.generatedShootId)
+                        : null;
+
+                      return (
+                        <div
+                          key={camp.id}
+                          className={`ps-campaign-card ${checked ? 'selected' : ''}`}
+                        >
+                          <div className="ps-campaign-head">
+                            <button
+                              type="button"
+                              className={`ps-check-box ${checked ? 'checked' : ''}`}
+                              aria-label="勾选加入批量拍摄"
+                              onClick={() => toggleSelectCampaign(camp.id)}
+                            >
+                              {checked && <IconCheck size={10} />}
+                            </button>
+                            <div
+                              className="ps-campaign-title-wrap"
+                              onClick={() => setExpandedCampaignId(expanded ? '' : camp.id)}
+                            >
+                              <div className="ps-campaign-title-row">
+                                <span className="ps-campaign-title">{camp.title}</span>
+                                <span className="ps-cat-badge">{camp.categoryLabel}</span>
+                                <span
+                                  className="ps-ratio-mini"
+                                  title="按顶部当前选中画幅拍摄，可随时在设置中切换比例"
+                                >
+                                  {resolveCampaignShootAspectRatio(
+                                    aspectRatio,
+                                    camp.recommendedAspectRatio
+                                  )}
+                                </span>
+                              </div>
+                              <div className="ps-campaign-hook">{camp.hookReason}</div>
+                            </div>
+                            <button
+                              type="button"
+                              className="ps-campaign-del"
+                              title="移除该企划"
+                              onClick={() => void handleDeleteCampaign(camp.id)}
+                            >
+                              <IconClose size={11} />
+                            </button>
+                          </div>
+
+                          <div className="ps-campaign-meta-grid">
+                            <div>
+                              <span className="ps-meta-key">场景</span>
+                              <span>{camp.sceneSetting}</span>
+                            </div>
+                            <div>
+                              <span className="ps-meta-key">穿搭</span>
+                              <span>{camp.outfitSuggestion}</span>
+                            </div>
+                            <div>
+                              <span className="ps-meta-key">光影</span>
+                              <span>{camp.lightingMood}</span>
+                            </div>
+                          </div>
+
+                          {/* 分镜摘要条 / 展开可微调 */}
+                          <div className="ps-shots-strip-bar">
+                            <button
+                              type="button"
+                              className="wizard-link-btn"
+                              onClick={() => setExpandedCampaignId(expanded ? '' : camp.id)}
+                            >
+                              {expanded
+                                ? `收起 ${shots.length} 镜分镜脚本`
+                                : `查看/微调 ${shots.length} 镜不同机位：${shots
+                                    .slice(0, 3)
+                                    .map((s) => s.shotTitle)
+                                    .join(' · ')}…`}
+                            </button>
+                          </div>
+
+                          {expanded && (
+                            <div className="ps-shots-editor">
+                              {shots.map((sh, idx) => (
+                                <div key={sh.id} className="ps-shot-edit-item">
+                                  <div className="ps-shot-edit-top">
+                                    <span className="ps-shot-idx">镜 {idx + 1}</span>
+                                    <input
+                                      className="ps-shot-inline-input title"
+                                      value={sh.shotTitle}
+                                      onChange={(e) =>
+                                        updateCampaignShotField(
+                                          camp,
+                                          sh.id,
+                                          'shotTitle',
+                                          e.target.value
+                                        )
+                                      }
+                                      placeholder="镜头标题"
+                                    />
+                                    <input
+                                      className="ps-shot-inline-input type"
+                                      value={sh.shotType}
+                                      onChange={(e) =>
+                                        updateCampaignShotField(
+                                          camp,
+                                          sh.id,
+                                          'shotType',
+                                          e.target.value
+                                        )
+                                      }
+                                      placeholder="景别"
+                                    />
+                                    {shots.length > 1 && (
+                                      <button
+                                        type="button"
+                                        className="ps-shot-rm"
+                                        title="删除此镜"
+                                        onClick={() => removeCampaignShot(camp, sh.id)}
+                                      >
+                                        <IconClose size={10} />
+                                      </button>
+                                    )}
+                                  </div>
+                                  <textarea
+                                    className="ps-shot-detail-input"
+                                    rows={2}
+                                    value={sh.sceneDetail}
+                                    onChange={(e) =>
+                                      updateCampaignShotField(
+                                        camp,
+                                        sh.id,
+                                        'sceneDetail',
+                                        e.target.value
+                                      )
+                                    }
+                                    placeholder="画面背景、机位与环境细节"
+                                  />
+                                  <input
+                                    className="ps-shot-inline-input mood"
+                                    value={sh.poseAndMood}
+                                    onChange={(e) =>
+                                      updateCampaignShotField(
+                                        camp,
+                                        sh.id,
+                                        'poseAndMood',
+                                        e.target.value
+                                      )
+                                    }
+                                    placeholder="动作与表情"
+                                  />
+                                </div>
+                              ))}
+                              {shots.length < 6 && (
+                                <button
+                                  type="button"
+                                  className="btn-flat"
+                                  style={{ height: 28, fontSize: 11.5, justifyContent: 'center' }}
+                                  onClick={() => addCampaignShot(camp)}
+                                >
+                                  <IconPlus size={11} /> 增加一个新机位（最多 6 镜）
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          <div className="ps-campaign-actions">
+                            <button
+                              type="button"
+                              className="btn-flat"
+                              style={{ height: 30, fontSize: 11.5 }}
+                              onClick={() => handleLoadCampaignToIdea(camp)}
+                            >
+                              带去自由区
+                            </button>
+                            {linkedShoot && (
+                              <button
+                                type="button"
+                                className="btn-flat"
+                                style={{ height: 30, fontSize: 11.5 }}
+                                onClick={() => {
+                                  setActiveShootId(linkedShoot.id);
+                                  setActiveCandidateId(
+                                    linkedShoot.selectedCandidateId ||
+                                      linkedShoot.candidates[0]?.id ||
+                                      ''
+                                  );
+                                }}
+                              >
+                                查看成片 ({linkedShoot.candidates.length})
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn-flat primary"
+                              style={{ height: 30, fontSize: 12, marginLeft: 'auto' }}
+                              disabled={Boolean(busyLabel)}
+                              onClick={() => void handleShootSingleCampaign(camp)}
+                            >
+                              <IconSparkles size={12} /> 一键拍整组（{shots.length} 张）
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
             )}
           </div>
 
-          {/* 底部固定操作栏 */}
+          {/* 4. 跨 3 个 Tab 统一的「穿搭与同框商品」紧凑状态条（彻底消灭隐性串扰） */}
+          <div
+            className={`ps-outfit-strip ${hasOutfitOrProduct ? 'has-config' : ''} ${
+              outfitStripOpen ? 'open' : ''
+            }`}
+            data-testid="photo-outfit-strip"
+          >
+            <div className="ps-outfit-strip-bar">
+              <button
+                type="button"
+                className="ps-outfit-strip-main"
+                onClick={() => setOutfitStripOpen((v) => !v)}
+              >
+                <IconOutfit size={13} className="ps-outfit-icon" />
+                {productImageUrl && (
+                  <img
+                    src={productImageUrl}
+                    alt="同框商品"
+                    className="ps-outfit-strip-thumb"
+                  />
+                )}
+                {hasOutfitOrProduct ? (
+                  <span className="ps-outfit-summary" title={outfitSummaryParts.join(' · ')}>
+                    {outfitSummaryParts.join(' · ')}
+                  </span>
+                ) : (
+                  <span className="ps-outfit-placeholder">
+                    穿搭 / 商品：由 Agent 按场景自然搭
+                  </span>
+                )}
+              </button>
+
+              <div className="ps-outfit-strip-actions">
+                {hasOutfitOrProduct && (
+                  <button
+                    type="button"
+                    className="ps-outfit-clear-btn"
+                    title="一键清空已选穿搭与商品图"
+                    onClick={handleClearOutfitAndProduct}
+                  >
+                    清空
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="ps-outfit-edit-btn"
+                  onClick={() => setOutfitStripOpen((v) => !v)}
+                >
+                  {outfitStripOpen ? '收起' : hasOutfitOrProduct ? '编辑' : '展开设置'}
+                </button>
+              </div>
+            </div>
+
+            {outfitStripOpen && (
+              <div className="ps-outfit-drawer">
+                {outfitVariants.length > 0 && (
+                  <div className="field-group">
+                    <label className="field-label">复用该 IP 的衣橱造型</label>
+                    <div className="ps-chip-group">
+                      <button
+                        type="button"
+                        className={`option-pill ${outfitVariantId === '' ? 'active' : ''}`}
+                        onClick={() => setOutfitVariantId('')}
+                      >
+                        由 Agent 按场景搭
+                      </button>
+                      {outfitVariants.map((v) => (
+                        <button
+                          key={v.id}
+                          type="button"
+                          className={`option-pill ${outfitVariantId === v.id ? 'active' : ''}`}
+                          onClick={() => setOutfitVariantId(v.id)}
+                        >
+                          {v.variantLabel}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="field-group">
+                  <label className="field-label">穿搭 / 氛围补充</label>
+                  <input
+                    className="studio-input"
+                    value={outfitNote}
+                    maxLength={200}
+                    onChange={(e) => setOutfitNote(e.target.value)}
+                    placeholder="留空则由 Agent 按场景自然搭配，如：燕麦色羊绒开衫 + 墨镜"
+                  />
+                </div>
+
+                <div className="field-group" ref={productPasteZoneRef}>
+                  <label className="field-label">
+                    同框商品 / 道具图（上传或在下方输入框内 ⌘V 粘贴）
+                  </label>
+                  <div className="ps-product-row">
+                    <label
+                      className="btn-flat"
+                      style={{ cursor: 'pointer', height: 30, fontSize: 12 }}
+                    >
+                      <IconUpload size={12} /> {productImageUrl ? '更换商品图' : '上传商品图'}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        style={{ display: 'none' }}
+                        onChange={handleProductFileChange}
+                      />
+                    </label>
+                    {productImageUrl && (
+                      <>
+                        <img src={productImageUrl} alt="同框商品" className="ps-product-thumb" />
+                        <input
+                          className="studio-input"
+                          style={{ flex: 1, height: 30 }}
+                          value={productName}
+                          maxLength={60}
+                          onChange={(e) => setProductName(e.target.value)}
+                          placeholder="商品名称（如：精华液 / 咖啡杯）"
+                        />
+                        <button
+                          type="button"
+                          className="icon-pill-btn"
+                          style={{ width: 26, height: 26 }}
+                          title="移除商品图"
+                          onClick={() => {
+                            setProductImageUrl(undefined);
+                            setProductName('');
+                          }}
+                        >
+                          <IconClose size={11} />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 5. 底部固定操作栏 */}
           <div className="ps-control-footer">
-            {railTab === 'campaigns' ? (
+            {railTab === 'lookbook' ? (
+              <>
+                <div className="ps-batch-row">
+                  <span className="ip-muted-note">
+                    {activeRef
+                      ? `仿拍组图张数（${styleReferenceMode === 'close_vibe' ? '贴近氛围' : '原创重构'}）`
+                      : '先在上方点选一张实拍图或 ⌘V 粘贴截图'}
+                  </span>
+                  <div className="ps-batch-pills">
+                    {SHOT_COUNT_OPTIONS.map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        className={`ps-ratio-pill ${lookbookShotCount === n ? 'active' : ''}`}
+                        onClick={() => {
+                          setLookbookShotCount(n);
+                          if (lookbookPreviewShots.length > 0) setLookbookPreviewShots([]);
+                        }}
+                      >
+                        {n} 张
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="ps-idea-footer-btns">
+                  <button
+                    type="button"
+                    className="btn-flat"
+                    style={{ height: 38, fontSize: 12 }}
+                    disabled={!activeRef || splittingLookbook || Boolean(busyLabel)}
+                    onClick={() => void handlePreviewLookbookShots()}
+                  >
+                    {splittingLookbook ? '拆解中…' : '先看拆解分镜 (0耗)'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-flat primary"
+                    style={{ flex: 1, height: 38, justifyContent: 'center' }}
+                    disabled={!activeRef || Boolean(busyLabel)}
+                    onClick={() => void handleGenerateFromLookbook()}
+                  >
+                    <IconSparkles size={14} />
+                    {busyLabel ||
+                      (activeRef
+                        ? `一键仿拍 ${
+                            lookbookPreviewShots.length > 0
+                              ? lookbookPreviewShots.length
+                              : lookbookShotCount
+                          } 张`
+                        : '请先选一张参考图')}
+                  </button>
+                </div>
+              </>
+            ) : railTab === 'campaigns' ? (
               selectedCampaignIds.length > 0 ? (
                 <>
                   <div className="ps-batch-row">
@@ -1768,16 +2151,14 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                   <span className="ip-muted-note">
                     {campaigns.length > 0
                       ? '点企划卡「一键拍整组」，或勾选多套一次批量拍完'
-                      : '点击上方按钮让 Agent 自动策划多场景写真，或切换到自由想法裂变'}
+                      : '点击上方按钮让 Agent 自动策划多场景写真，或切换到灵感仿拍'}
                   </span>
                 </div>
               )
             ) : (
               <>
                 <div className="ps-batch-row">
-                  <span className="ip-muted-note">
-                    多镜差异化张数（每张独立背景/机位）
-                  </span>
+                  <span className="ip-muted-note">多镜差异化张数（每张独立背景/机位）</span>
                   <div className="ps-batch-pills">
                     {SHOT_COUNT_OPTIONS.map((n) => (
                       <button
@@ -1830,7 +2211,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
           </div>
         </section>
 
-        {/* 右侧：逐张实时刷出画布 + 异步 QA 黄牌 + 一键带去图文/视频 + 相册历史 */}
+        {/* 右侧：逐张实时刷出画布 + 中止拍摄 + 异步 QA 黄牌 + 一键带去图文/视频 + 相册历史 */}
         <section className="ps-gallery-stage">
           <div className="ps-preview-area">
             <div
@@ -1852,31 +2233,45 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                     <span className="black-dot-icon">
                       <IconSparkles size={13} />
                     </span>
-                    <span>Agent 视觉运营 · 多场景差异化大片</span>
+                    <span>所见即所拍 · 实拍灵感图墙 × 一图仿拍</span>
                   </div>
                   <div className="champagne-hero-copy">
                     <h2 className="champagne-serif-title">
-                      让 Agent 替「{persona.name}」自动策划并拍完多组生活照
+                      选一张喜欢的实拍氛围，立刻替「{persona.name}」拍出整组大片
                     </h2>
                     <p className="champagne-sub">
-                      不再局限于几个静态模板，也不再只出 1 张或同图抽卡。左侧可让 Agent 一次产出 5 套不同背景/场景的运营企划，或输入任意一句话自动裂变 4~6 张不同机位大片，成片将逐张实时刷出。
+                      左侧直接浏览精选实拍图墙、全网搜 CC0 摄影图，或按 ⌘V 粘贴小红书/抖音截图——0 消耗拆解光线与镜头基因，一键仿拍 2~6 张差异化生活照，成片逐张实时刷出。
                     </p>
                   </div>
                 </div>
               )}
 
-              {/* 右上角实时进度、状态与 QA 黄牌 */}
+              {/* 右上角实时进度、中止拍摄按钮、状态与 QA 黄牌 */}
               {activeShoot && (activeCandidate || isActiveShootGenerating) && (
                 <div className="corner-badges">
                   {isActiveShootGenerating && (
-                    <span className="micro-pill ps-live-pill">
-                      <span className="ps-live-dot" />
-                      正在拍摄 {completedCount} / {plannedCount} 张…
-                    </span>
+                    <>
+                      <span className="micro-pill ps-live-pill">
+                        <span className="ps-live-dot" />
+                        正在拍摄 {completedCount} / {plannedCount} 张…
+                      </span>
+                      <button
+                        type="button"
+                        className="micro-pill ps-cancel-pill"
+                        data-testid="photo-shoot-cancel-btn"
+                        disabled={cancellingShootId === activeShoot.id}
+                        title="中止尚未开始生成的剩余写真，并自动退回未生成额度"
+                        onClick={() => void handleCancelActiveShoot()}
+                      >
+                        <IconClose size={11} />
+                        {cancellingShootId === activeShoot.id ? '中止中…' : '中止拍摄'}
+                      </button>
+                    </>
                   )}
                   {activeCandidate && (
                     <span className="micro-pill">
-                      {activeCandidate.shotTitle || activeShoot.sceneName} · {activeCandidate.aspectRatio}
+                      {activeCandidate.shotTitle || activeShoot.sceneName} ·{' '}
+                      {activeCandidate.aspectRatio}
                     </span>
                   )}
                   {activeShoot.realismSkillName && (
@@ -2051,7 +2446,9 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                           disabled={Boolean(retryingQaIds[activeCandidate.id])}
                           onClick={() => void handleRetryQa()}
                         >
-                          {retryingQaIds[activeCandidate.id] ? '正在重新质检…' : '重新质检（不扣费）'}
+                          {retryingQaIds[activeCandidate.id]
+                            ? '正在重新质检…'
+                            : '重新质检（不扣费）'}
                         </button>
                       )}
                     </>
@@ -2121,6 +2518,19 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                       activeShoot?.directorSummary ||
                       `AI 导演正在策划并并发拍摄 ${plannedCount} 张不同场景写真…`}
                   </span>
+                  {isActiveShootGenerating && activeShoot && !busyLabel && (
+                    <button
+                      type="button"
+                      className="btn-flat ps-veil-cancel-btn"
+                      disabled={cancellingShootId === activeShoot.id}
+                      onClick={() => void handleCancelActiveShoot()}
+                    >
+                      <IconClose size={12} />
+                      {cancellingShootId === activeShoot.id
+                        ? '正在中止拍摄…'
+                        : '中止拍摄（退回未生成额度）'}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -2272,7 +2682,11 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                   );
                 })}
                 {Array.from({ length: remainingSkeletons }, (_, i) => (
-                  <div key={`skel-${i}`} className="film-chip ps-film-skeleton" title="正在拍摄中…">
+                  <div
+                    key={`skel-${i}`}
+                    className="film-chip ps-film-skeleton"
+                    title="正在拍摄中…"
+                  >
                     <span className="ps-skel-pulse" />
                   </div>
                 ))}

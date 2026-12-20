@@ -1,8 +1,8 @@
 ---
 id: photo-realism-photoreal-realness
-name: 崩す破完美 · 原生人感实拍
-displayName: 崩す破完美 · 东亚原生人感
-shortLabel: 崩す破完美
+name: 破完美抓拍 · 原生人感实拍
+displayName: 破完美抓拍 · 东亚原生人感
+shortLabel: 破完美抓拍
 tagline: 源自 X 爆款“主动破坏完美而非堆美化”四阶破塑料模块，专治东亚/小红书式过度磨皮网红脸
 sourceLabel: nanbada/muse-creative-skills (photoreal-realness)
 sourceUrl: https://github.com/nanbada/muse-creative-skills
@@ -16,7 +16,7 @@ appliesTo: ["photoreal-realness"]
 enabled: true
 ---
 
-# 崩す破完美（Photoreal Realness）· 本地调度补充
+# 破完美抓拍（Photoreal Realness）· 本地调度补充
 
 1. **必须翻阅 `references/realness-blocks.md`**：从中精准抽取适用模块，**严禁一次堆满全部 20 条**（过多模块会互相稀释）。
 2. **默认精选组合（克制高信噪比）**：

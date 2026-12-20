@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
-import { MEDIA_DIR, YOLIOKU_MEDIA_DIR } from '../paths.js';
+import { LOOKBOOK_PUBLIC_DIR, MEDIA_DIR, YOLIOKU_MEDIA_DIR } from '../paths.js';
 import type {
   AspectRatio,
   ImageChannelConfig,
@@ -422,6 +422,31 @@ export async function saveDataUrlToMedia(
   return saveBufferToMedia(buf, ext, prefix);
 }
 
+/**
+ * 安全解析本地 `/lookbook/<filename>` 静态图路径（严格拦截路径穿越与非单段路径）。
+ */
+export function resolveLookbookImagePath(rawUrl?: string): string | null {
+  const clean = (rawUrl || '').trim().split('?')[0] || '';
+  if (!clean.startsWith('/lookbook/')) return null;
+  const encodedRel = clean.slice('/lookbook/'.length);
+  if (!encodedRel) return null;
+  let rel: string;
+  try {
+    rel = decodeURIComponent(encodedRel);
+  } catch {
+    return null;
+  }
+  if (!rel || rel.includes('..') || rel.includes('/') || rel.includes('\\') || rel.includes('\0')) {
+    return null;
+  }
+  const base = path.basename(rel);
+  if (!base || base !== rel || base.startsWith('.')) return null;
+  const resolved = path.resolve(LOOKBOOK_PUBLIC_DIR, base);
+  const rootPrefix = path.resolve(LOOKBOOK_PUBLIC_DIR) + path.sep;
+  if (!resolved.startsWith(rootPrefix)) return null;
+  return resolved;
+}
+
 export async function loadImageUrlAsBuffer(imageUrl: string): Promise<Buffer | null> {
   const clean = (imageUrl || '').trim();
   if (!clean) return null;
@@ -432,7 +457,8 @@ export async function loadImageUrlAsBuffer(imageUrl: string): Promise<Buffer | n
   }
 
   if (clean.startsWith('/media/')) {
-    const rel = clean.slice('/media/'.length).replace(/^\/+/, '');
+    const cleanNoQuery = clean.split('?')[0] || '';
+    const rel = cleanNoQuery.slice('/media/'.length).replace(/^\/+/, '');
     if (!rel || rel.includes('..') || rel.includes('/') || rel.includes('\\')) return null;
     try {
       return await fs.readFile(path.join(MEDIA_DIR, rel));
@@ -441,8 +467,19 @@ export async function loadImageUrlAsBuffer(imageUrl: string): Promise<Buffer | n
     }
   }
 
+  if (clean.startsWith('/lookbook/')) {
+    const absPath = resolveLookbookImagePath(clean);
+    if (!absPath) return null;
+    try {
+      return await fs.readFile(absPath);
+    } catch {
+      return null;
+    }
+  }
+
   if (clean.startsWith('/yolioku-media/')) {
-    const rel = clean.slice('/yolioku-media/'.length).replace(/^\/+/, '');
+    const cleanNoQuery = clean.split('?')[0] || '';
+    const rel = cleanNoQuery.slice('/yolioku-media/'.length).replace(/^\/+/, '');
     if (!rel || rel.includes('..') || rel.includes('/') || rel.includes('\\')) return null;
     try {
       return await fs.readFile(path.join(YOLIOKU_MEDIA_DIR, rel));

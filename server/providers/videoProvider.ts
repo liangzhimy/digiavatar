@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import { MEDIA_DIR, PROJECT_ROOT, YOLIOKU_MEDIA_DIR } from '../paths.js';
+import { resolveLookbookImagePath } from './imageProvider.js';
 import type {
   ProviderSettings,
   VideoAspectRatio,
@@ -169,13 +170,22 @@ async function resolveImageToUriOrDataUri(rawUrl?: string): Promise<string | und
   if (/^data:image\//i.test(clean)) return clean;
   if (/^(?:https?|asset):\/\//i.test(clean)) return clean;
 
-  if (clean.startsWith('/media/') || clean.startsWith('/yolioku-media/')) {
+  if (
+    clean.startsWith('/media/') ||
+    clean.startsWith('/yolioku-media/') ||
+    clean.startsWith('/lookbook/')
+  ) {
     const publicBase = resolvePublicMediaBaseUrl();
     if (publicBase && clean.startsWith('/media/')) {
       return `${publicBase}${clean.split('?')[0]}`;
     }
-    const baseDir = clean.startsWith('/yolioku-media/') ? YOLIOKU_MEDIA_DIR : MEDIA_DIR;
-    const fp = path.join(baseDir, path.basename(clean.split('?')[0]!));
+    const fp = clean.startsWith('/lookbook/')
+      ? resolveLookbookImagePath(clean)
+      : path.join(
+          clean.startsWith('/yolioku-media/') ? YOLIOKU_MEDIA_DIR : MEDIA_DIR,
+          path.basename(clean.split('?')[0]!)
+        );
+    if (!fp) return undefined;
     try {
       const rawBuf = await fs.readFile(fp);
       // 自动将大图压为高画质 JPEG（<= 1280px），将首尾帧双图 base64 请求体从 ~10MB 降至 ~300KB，彻底避免网关 400 body size limit

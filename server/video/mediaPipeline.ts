@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { MEDIA_DIR, YOLIOKU_MEDIA_DIR } from '../paths.js';
+import { resolveLookbookImagePath } from '../providers/imageProvider.js';
 import type { VideoAspectRatio } from '../types.js';
 import {
   extractVideoFrameToMedia,
@@ -39,6 +40,9 @@ export function resolveLocalMediaFilePath(rawUrl?: string): string | null {
     const base = path.basename(clean);
     if (!base || base.includes('..')) return null;
     return path.join(MEDIA_DIR, base);
+  }
+  if (clean.startsWith('/lookbook/')) {
+    return resolveLookbookImagePath(clean);
   }
   if (clean.startsWith('/yolioku-media/')) {
     const base = path.basename(clean);

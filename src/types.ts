@@ -490,6 +490,74 @@ export interface PhotoIdeaPreview {
 
 export type PhotoReferenceFusionMode = 'original' | 'close_vibe';
 
+export interface PhotoReferenceDna {
+  lightingAndColor: string;
+  cameraAndLens: string;
+  environmentTexture: string;
+  poseAndMood: string;
+  sourceRealismRisk?: 'real_candid' | 'polished' | 'ai_or_heavy_filter';
+  sourceRiskNote?: string;
+}
+
+export type PhotoLookbookCategory = 'cafe' | 'street' | 'travel' | 'home' | 'outdoor';
+
+export interface PhotoLookbookItemPublic {
+  id: string;
+  title: string;
+  category: PhotoLookbookCategory;
+  tagline: string;
+  imageUrl: string;
+  recommendedRatio: AspectRatio;
+  defaultFusionMode: PhotoReferenceFusionMode;
+  vibeTags: string[];
+  lightingHint: string;
+  cameraHint: string;
+  sampleIdea: string;
+  outfitHint: string;
+  sourceCredit: string;
+  order: number;
+  atmosphereNotes?: string;
+}
+
+export type PhotoReferenceSourceType = 'upload' | 'url' | 'web' | 'lookbook';
+
+export interface PhotoReferenceItem {
+  id: string;
+  title: string;
+  imageUrl: string;
+  sourceType: PhotoReferenceSourceType;
+  sourceUrl?: string;
+  sourceCredit?: string;
+  category?: string;
+  tags: string[];
+  dna?: PhotoReferenceDna;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WebLookbookPhotoItem {
+  id: string;
+  title: string;
+  imageUrl: string;
+  sourceUrl: string;
+  pageUrl?: string;
+  width?: number;
+  height?: number;
+  sourceCredit: string;
+  source: 'wikimedia' | 'local_fallback';
+  category?: string;
+  tagline?: string;
+  recommendedRatio?: AspectRatio;
+  defaultFusionMode?: PhotoReferenceFusionMode;
+}
+
+export interface WebLookbookSearchResult {
+  items: WebLookbookPhotoItem[];
+  source: 'wikimedia' | 'local_fallback';
+  query: string;
+  expandedQuery: string;
+}
+
 export interface IpPhotoShootEntity {
   id: string;
   personaId: string;

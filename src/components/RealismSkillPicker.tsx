@@ -59,7 +59,7 @@ export const RealismSkillPicker: React.FC<RealismSkillPickerProps> = ({
                 type="button"
                 disabled={disabled}
                 className={`ps-mini-pill ${active ? 'active' : ''}`}
-                title={`${sk.name} · ${sk.tagline}（来源：${sk.sourceLabel}${sk.packageFormat === 'directory' ? ` · 多页渐进翻阅` : ''}${effPreset && effPreset !== 'off' ? ` · 真实微降质` : ''}）`}
+                title={`${sk.name} · ${sk.tagline}${effPreset && effPreset !== 'off' ? ' · 真实微降质' : ''}`}
                 onClick={() => onChange(sk.id)}
               >
                 {sk.shortLabel}
@@ -85,8 +85,8 @@ export const RealismSkillPicker: React.FC<RealismSkillPickerProps> = ({
     <div className="ps-card realism-picker-card" data-testid="realism-skill-card-picker">
       <div className="ps-card-head">
         <span className="ps-card-title">{title}</span>
-        <span className="realism-source-badge" title={activeSkill?.sourceUrl || ''}>
-          {activeSkill ? activeSkill.sourceLabel : '已关闭（原生对比）'}
+        <span className="realism-source-badge">
+          {activeSkill ? activeSkill.shortLabel : '已关闭（原生对比）'}
         </span>
       </div>
       <div className="ps-chip-group">
@@ -123,9 +123,6 @@ export const RealismSkillPicker: React.FC<RealismSkillPickerProps> = ({
             {activeSkill.recommendedFor.length > 0 && (
               <span className="realism-picker-tags">
                 适用：{activeSkill.recommendedFor.slice(0, 4).join(' / ')}
-                {activeSkill.packageFormat === 'directory' && (activeSkill.subfileCount || 0) > 0
-                  ? ` · 按需翻阅 ${activeSkill.subfileCount} 份参考页`
-                  : ''}
                 {(() => {
                   const effPreset = getEffectiveDegradePreset(activeSkill, finishScope);
                   return effPreset && effPreset !== 'off' ? ' · 物理成像微降质' : '';

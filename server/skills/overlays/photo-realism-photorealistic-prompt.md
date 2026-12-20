@@ -11,6 +11,7 @@ order: 1
 isDefault: true
 degradePreset: phone
 degradeStrength: 0.55
+photoShootDegradePreset: off
 stage: photo-realism
 scope: generation
 appliesTo: ["photorealistic-prompt"]

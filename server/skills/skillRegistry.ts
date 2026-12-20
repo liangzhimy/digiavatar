@@ -7,6 +7,7 @@ import {
   LIBRARY_SKILLS_DIR,
   OPERATIONS_SKILLS_DIR,
   OVERLAYS_DIR,
+  PHOTO_LOOKBOOK_DIR,
   PHOTO_REALISM_DIR,
   PHOTO_SCENES_DIR,
   SKILLS_ROOT_DIR,
@@ -22,9 +23,13 @@ import type {
   IpPlatformCardPublic,
   OverlayMetadata,
   PhotoDegradePreset,
+  PhotoLookbookCategory,
+  PhotoLookbookItemMetadata,
+  PhotoLookbookItemPublic,
   PhotoRealismRefinerStrength,
   PhotoRealismSkillMetadata,
   PhotoRealismSkillPublic,
+  PhotoReferenceFusionMode,
   PhotoSceneCategory,
   PhotoSceneTemplateMetadata,
   PhotoSceneTemplatePublic,
@@ -60,6 +65,7 @@ const IGNORED_DROPIN_DIRS = new Set([
   'stage-templates',
   'ip-platforms',
   'photo-scenes',
+  'photo-lookbook',
   'photo-realism',
   'operations',
 ]);
@@ -980,6 +986,160 @@ export function listPublicPhotoSceneTemplates(customDir?: string): PhotoSceneTem
   }));
 }
 
+// ==================== 实拍灵感图墙（server/skills/photo-lookbook/*.md 零白名单热插拔） ====================
+
+const VALID_PHOTO_LOOKBOOK_CATEGORIES = new Set<PhotoLookbookCategory>([
+  'cafe',
+  'street',
+  'travel',
+  'home',
+  'outdoor',
+]);
+
+/**
+ * 动态扫描实拍灵感图墙目录（零文件名白名单热插拔）：
+ * 拖入任意新 .md 卡片即可自动加载生效，无需改代码。
+ */
+export function loadPhotoLookbookItems(customDir?: string): PhotoLookbookItemMetadata[] {
+  const dir = customDir || PHOTO_LOOKBOOK_DIR;
+  if (!fs.existsSync(dir)) return [];
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const out: PhotoLookbookItemMetadata[] = [];
+  for (const ent of entries) {
+    if (!ent.isFile() || ent.name.startsWith('.') || !ent.name.endsWith('.md')) continue;
+    const fp = path.join(dir, ent.name);
+    let raw = '';
+    try {
+      raw = fs.readFileSync(fp, 'utf8');
+    } catch {
+      continue;
+    }
+    const { fields, body } = parseMarkdownFrontmatter(raw);
+    if (fields.enabled === false) continue;
+
+    const id =
+      typeof fields.id === 'string' && fields.id.trim()
+        ? fields.id.trim()
+        : ent.name.replace(/\.md$/i, '');
+    const title =
+      typeof fields.title === 'string' && fields.title.trim() ? fields.title.trim() : id;
+    const rawCat = String(fields.category || 'cafe').trim().toLowerCase() as PhotoLookbookCategory;
+    const category: PhotoLookbookCategory = VALID_PHOTO_LOOKBOOK_CATEGORIES.has(rawCat)
+      ? rawCat
+      : 'cafe';
+    const tagline =
+      typeof fields.tagline === 'string' && fields.tagline.trim() ? fields.tagline.trim() : '';
+    const imageUrl =
+      typeof fields.imageUrl === 'string' && fields.imageUrl.trim() ? fields.imageUrl.trim() : '';
+    const rawRatio = typeof fields.recommendedRatio === 'string' ? fields.recommendedRatio.trim() : '';
+    const recommendedRatio: AspectRatio = VALID_ASPECT_RATIOS.has(rawRatio as AspectRatio)
+      ? (rawRatio as AspectRatio)
+      : '9:16';
+    const rawFusionMode =
+      typeof fields.defaultFusionMode === 'string' ? fields.defaultFusionMode.trim() : '';
+    const defaultFusionMode: PhotoReferenceFusionMode =
+      rawFusionMode === 'close_vibe' ? 'close_vibe' : 'original';
+    const vibeTags = toStringList(fields.vibeTags);
+    const lightingHint =
+      typeof fields.lightingHint === 'string' && fields.lightingHint.trim()
+        ? fields.lightingHint.trim()
+        : '';
+    const cameraHint =
+      typeof fields.cameraHint === 'string' && fields.cameraHint.trim()
+        ? fields.cameraHint.trim()
+        : '';
+    const sampleIdea =
+      typeof fields.sampleIdea === 'string' && fields.sampleIdea.trim()
+        ? fields.sampleIdea.trim()
+        : '';
+    const outfitHint =
+      typeof fields.outfitHint === 'string' && fields.outfitHint.trim()
+        ? fields.outfitHint.trim()
+        : '';
+    const sourceCredit =
+      typeof fields.sourceCredit === 'string' && fields.sourceCredit.trim()
+        ? fields.sourceCredit.trim()
+        : 'Unsplash CC0';
+    const parsedOrder = Number(fields.order);
+    const order = Number.isFinite(parsedOrder) ? parsedOrder : 100;
+
+    out.push({
+      id,
+      title,
+      category,
+      tagline,
+      imageUrl,
+      recommendedRatio,
+      defaultFusionMode,
+      vibeTags,
+      lightingHint,
+      cameraHint,
+      sampleIdea,
+      outfitHint,
+      sourceCredit,
+      order,
+      atmosphereNotes: body || undefined,
+      filePath: fp,
+      contentHash: hashFileList([fp]),
+    });
+  }
+
+  return out.sort((a, b) => {
+    if (a.order !== b.order) return a.order - b.order;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+export function getPhotoLookbookItem(
+  id: string,
+  customDir?: string
+): PhotoLookbookItemMetadata | null {
+  const clean = (id || '').trim();
+  if (!clean) return null;
+  const all = loadPhotoLookbookItems(customDir);
+  return (
+    all.find((item) => item.id === clean) ||
+    all.find((item) => item.id.toLowerCase() === clean.toLowerCase()) ||
+    null
+  );
+}
+
+/** 面向前端的脱敏灵感图墙目录：严格剥离 filePath 与 contentHash */
+export function getPhotoLookbookCatalogForClient(opts?: {
+  category?: string;
+  customDir?: string;
+}): PhotoLookbookItemPublic[] {
+  const cleanCat = (opts?.category || '').trim().toLowerCase();
+  const items = loadPhotoLookbookItems(opts?.customDir);
+  const filtered =
+    cleanCat && cleanCat !== 'all'
+      ? items.filter((item) => item.category === cleanCat)
+      : items;
+  return filtered.map((item) => ({
+    id: item.id,
+    title: item.title,
+    category: item.category,
+    tagline: item.tagline,
+    imageUrl: item.imageUrl,
+    recommendedRatio: item.recommendedRatio,
+    defaultFusionMode: item.defaultFusionMode,
+    vibeTags: item.vibeTags,
+    lightingHint: item.lightingHint,
+    cameraHint: item.cameraHint,
+    sampleIdea: item.sampleIdea,
+    outfitHint: item.outfitHint,
+    sourceCredit: item.sourceCredit,
+    order: item.order,
+    atmosphereNotes: item.atmosphereNotes,
+  }));
+}
+
 // ==================== 去 AI 感摄影 Skill 库（server/skills/photo-realism 零白名单热插拔 · 支持目录包 + 单文件 + 外带 Overlay） ====================
 
 export const PHOTO_REALISM_NONE_ID = 'none';
@@ -1155,6 +1315,25 @@ function buildPhotoRealismSkillEntry(params: {
     degradePreset
   );
 
+  const rawPhotoShootDegradePreset =
+    specificMeta.photoShootDegradePreset !== undefined
+      ? specificMeta.photoShootDegradePreset
+      : fields.photoShootDegradePreset;
+  const photoShootDegradePreset =
+    rawPhotoShootDegradePreset !== undefined
+      ? normalizeDegradePreset(rawPhotoShootDegradePreset)
+      : degradePreset;
+  const rawPhotoShootDegradeStrength =
+    specificMeta.photoShootDegradeStrength !== undefined
+      ? specificMeta.photoShootDegradeStrength
+      : fields.photoShootDegradeStrength;
+  const photoShootDegradeStrength =
+    photoShootDegradePreset === 'off'
+      ? 0
+      : rawPhotoShootDegradeStrength !== undefined
+        ? normalizeDegradeStrength(rawPhotoShootDegradeStrength, photoShootDegradePreset)
+        : degradeStrength;
+
   const filesForHash: string[] = [
     filePath,
     ...(packageDir ? availableSubfiles.map((sf) => path.join(packageDir, sf)) : []),
@@ -1181,6 +1360,8 @@ function buildPhotoRealismSkillEntry(params: {
     availableSubfiles,
     degradePreset,
     degradeStrength,
+    photoShootDegradePreset,
+    photoShootDegradeStrength,
     filePath,
     contentHash: hashFileList(filesForHash),
     content: body,
@@ -1357,12 +1538,17 @@ export function resolvePhotoRealismSkill(
 }
 
 /**
- * 统一解析场景写真工坊实际生效的后处理方式（唯一真相源：服务端计算并下发，前端只展示）。
- * - 旗舰 `photorealistic-prompt` 在场景写真默认保留模型原图，跳过额外加噪与 JPEG 往返；
+ * 统一解析场景写真工坊实际生效的后处理方式（唯一真相源：由磁盘 .md frontmatter `photoShootDegradePreset` 驱动，缺省回退 `degradePreset`）。
  * - 图文工坊（ipPostService）与非写实画风继续沿用各自原有逻辑，不受此函数影响。
  */
 export function resolvePhotoShootEffectiveFinish(
-  skill: Pick<PhotoRealismSkillMetadata, 'id' | 'degradePreset' | 'degradeStrength'> | null | undefined
+  skill:
+    | Pick<
+        PhotoRealismSkillMetadata,
+        'degradePreset' | 'degradeStrength' | 'photoShootDegradePreset' | 'photoShootDegradeStrength'
+      >
+    | null
+    | undefined
 ): {
   mode: 'original' | 'degrade';
   degradePreset: PhotoDegradePreset;
@@ -1372,19 +1558,33 @@ export function resolvePhotoShootEffectiveFinish(
     strength?: number;
   };
 } {
-  if (!skill || skill.id === 'photorealistic-prompt' || skill.degradePreset === 'off') {
+  if (!skill) {
     return {
       mode: 'original',
       degradePreset: 'off',
     };
   }
+  const effectivePreset =
+    skill.photoShootDegradePreset !== undefined
+      ? skill.photoShootDegradePreset
+      : skill.degradePreset;
+  if (effectivePreset === 'off') {
+    return {
+      mode: 'original',
+      degradePreset: 'off',
+    };
+  }
+  const effectiveStrength =
+    skill.photoShootDegradeStrength !== undefined
+      ? skill.photoShootDegradeStrength
+      : skill.degradeStrength;
   return {
     mode: 'degrade',
-    degradePreset: skill.degradePreset,
-    degradeStrength: skill.degradeStrength,
+    degradePreset: effectivePreset,
+    degradeStrength: effectiveStrength,
     realismDegrade: {
-      preset: skill.degradePreset,
-      strength: skill.degradeStrength,
+      preset: effectivePreset,
+      strength: effectiveStrength,
     },
   };
 }
