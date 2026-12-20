@@ -69,6 +69,8 @@ import {
   searchWebLookbookPhotos,
 } from './ip/photoReferenceService.js';
 import {
+  findSimilarRealPhotosByImage,
+  getDailyPhotoPicksForPersona,
   getPhotoFeedChannelsForPersona,
   proxyFeedImage,
   ProxyFeedImageError,
@@ -431,8 +433,10 @@ export function sanitizePhotoShootForClient(shoot: IpPhotoShootEntity) {
     productImageUrl: shoot.productImageUrl,
     productName: shoot.productName,
     styleReferenceImageUrl: shoot.styleReferenceImageUrl,
+    extraStyleReferenceUrls: shoot.extraStyleReferenceUrls,
     styleReferenceMode: shoot.styleReferenceMode,
     styleReferenceSummary: shoot.styleReferenceSummary,
+    storylineMode: shoot.storylineMode,
     visualStyle: shoot.visualStyle,
     realismSkillId: shoot.realismSkillId,
     realismSkillName: shoot.realismSkillName,
@@ -706,6 +710,47 @@ app.get('/api/photo-feed/channels', (req, res) => {
   res.json(getPhotoFeedChannelsForPersona(persona));
 });
 
+app.get('/api/photo-feed/daily-picks', async (req, res) => {
+  const personaId = typeof req.query.personaId === 'string' ? req.query.personaId.trim() : '';
+  const persona = personaId
+    ? loadStore().personas.find((p) => p.id === personaId) || null
+    : null;
+  try {
+    const result = await getDailyPhotoPicksForPersona(persona);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : '获取今日灵感精选失败',
+    });
+  }
+});
+
+app.post('/api/photo-feed/similar-by-image', async (req, res) => {
+  const body = req.body || {};
+  const imageUrl = typeof body.imageUrl === 'string' ? body.imageUrl.trim() : '';
+  if (!imageUrl) {
+    res.status(400).json({ error: '缺少 imageUrl 参数' });
+    return;
+  }
+  const personaId = typeof body.personaId === 'string' ? body.personaId.trim() : '';
+  const rawLimit = typeof body.limit === 'number' ? body.limit : Number(body.limit);
+  const persona = personaId
+    ? loadStore().personas.find((p) => p.id === personaId) || null
+    : null;
+  try {
+    const result = await findSimilarRealPhotosByImage({
+      imageUrl,
+      persona,
+      limit: Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 24,
+    });
+    res.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '以图反搜全网同类真拍失败';
+    const isClientError = /缺少|无效的图片链接|安全拦截|非安全协议/.test(msg);
+    res.status(isClientError ? 400 : 500).json({ error: msg });
+  }
+});
+
 app.get('/api/photo-feed/search', async (req, res) => {
   const personaId = typeof req.query.personaId === 'string' ? req.query.personaId.trim() : '';
   const channelId = typeof req.query.channelId === 'string' ? req.query.channelId.trim() : undefined;
@@ -898,10 +943,16 @@ app.post('/api/photo-shoots/preview-idea', async (req, res) => {
       realismSkillId: typeof body.realismSkillId === 'string' ? body.realismSkillId : undefined,
       styleReferenceImageUrl:
         typeof body.styleReferenceImageUrl === 'string' ? body.styleReferenceImageUrl : undefined,
+      extraStyleReferenceUrls: Array.isArray(body.extraStyleReferenceUrls)
+        ? body.extraStyleReferenceUrls
+            .filter((u: unknown): u is string => typeof u === 'string' && Boolean(u.trim()))
+            .slice(0, 2)
+        : undefined,
       styleReferenceMode:
         body.styleReferenceMode === 'close_vibe' || body.styleReferenceMode === 'original'
           ? (body.styleReferenceMode as PhotoReferenceFusionMode)
           : undefined,
+      storylineMode: typeof body.storylineMode === 'boolean' ? body.storylineMode : undefined,
       useGnm3dGuidance:
         typeof body.useGnm3dGuidance === 'boolean' ? body.useGnm3dGuidance : undefined,
       candidStoryMode:
@@ -1081,10 +1132,16 @@ app.post('/api/photo-shoots', async (req, res) => {
       productName: typeof body.productName === 'string' ? body.productName : undefined,
       styleReferenceImageUrl:
         typeof body.styleReferenceImageUrl === 'string' ? body.styleReferenceImageUrl : undefined,
+      extraStyleReferenceUrls: Array.isArray(body.extraStyleReferenceUrls)
+        ? body.extraStyleReferenceUrls
+            .filter((u: unknown): u is string => typeof u === 'string' && Boolean(u.trim()))
+            .slice(0, 2)
+        : undefined,
       styleReferenceMode:
         body.styleReferenceMode === 'close_vibe' || body.styleReferenceMode === 'original'
           ? (body.styleReferenceMode as PhotoReferenceFusionMode)
           : undefined,
+      storylineMode: typeof body.storylineMode === 'boolean' ? body.storylineMode : undefined,
       realismSkillId: typeof body.realismSkillId === 'string' ? body.realismSkillId : undefined,
       directorStrategy:
         body.directorStrategy === 'structured_plan' || body.directorStrategy === 'legacy'

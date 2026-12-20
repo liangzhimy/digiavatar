@@ -47,7 +47,7 @@ import { PhotoShootSettingsDrawer } from './PhotoShootSettingsDrawer.js';
 import { PhotoSocialPreviewModal } from './PhotoSocialPreviewModal.js';
 import { PhotoTouchUpPopover } from './PhotoTouchUpPopover.js';
 import { QuickMimicModal, type MimicTargetPhoto } from './QuickMimicModal.js';
-import { RealPhotoFeedView } from './RealPhotoFeedView.js';
+import { RealPhotoFeedView, type SimilarSearchTrigger } from './RealPhotoFeedView.js';
 import { resolveDefaultRealismSkillId } from './RealismSkillPicker.js';
 import {
   DEFAULT_PHOTO_SHOOT_ASPECT_RATIO,
@@ -122,7 +122,9 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
 
   // 抽屉与弹层开关
   const [settingsDrawerOpen, setSettingsDrawerOpen] = useState(false);
-  const [mimicTarget, setMimicTarget] = useState<MimicTargetPhoto | null>(null);
+  const [mimicTargets, setMimicTargets] = useState<MimicTargetPhoto[]>([]);
+  const [similarSearchRequest, setSimilarSearchRequest] = useState<SimilarSearchTrigger | null>(null);
+  const [moodboardClearToken, setMoodboardClearToken] = useState(0);
   const [freeCreateOpen, setFreeCreateOpen] = useState(false);
   const [freeCreateInitialTab, setFreeCreateInitialTab] = useState<FreeCreateTab>('idea');
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -459,13 +461,15 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
               const cleanName = file.name
                 ? file.name.replace(/\.[a-z0-9]{2,5}$/i, '').slice(0, 48)
                 : '剪贴板实拍参考图';
-              setMimicTarget({
-                previewUrl: dataUrl,
-                sourceUrl: dataUrl,
-                isExternalRemote: false,
-                title: cleanName || '剪贴板实拍参考图',
-                sourceType: 'upload',
-              });
+              setMimicTargets([
+                {
+                  previewUrl: dataUrl,
+                  sourceUrl: dataUrl,
+                  isExternalRemote: false,
+                  title: cleanName || '剪贴板实拍参考图',
+                  sourceType: 'upload',
+                },
+              ]);
               onNotify('已粘贴截图，点击按钮即可换你的数字人拍同款');
             }
           };
@@ -549,13 +553,15 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
       const cleanName = file.name
         ? file.name.replace(/\.[a-z0-9]{2,5}$/i, '').slice(0, 48)
         : '本地实拍参考图';
-      setMimicTarget({
-        previewUrl: dataUrl,
-        sourceUrl: dataUrl,
-        isExternalRemote: false,
-        title: cleanName || '本地实拍参考图',
-        sourceType: 'upload',
-      });
+      setMimicTargets([
+        {
+          previewUrl: dataUrl,
+          sourceUrl: dataUrl,
+          isExternalRemote: false,
+          title: cleanName || '本地实拍参考图',
+          sourceType: 'upload',
+        },
+      ]);
     };
     reader.readAsDataURL(file);
   };
@@ -664,12 +670,14 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     }
   };
 
-  // ==================== 弹层 1：QuickMimicModal 一键拍同款 ====================
+  // ==================== 弹层 1：QuickMimicModal 一键拍同款 / 多图情绪板融合 ====================
   const handleShootFromQuickMimic = async (payload: {
     resolvedImageUrl: string;
+    extraResolvedImageUrls?: string[];
     title: string;
     tweakNote: string;
     shotCount: 2 | 4 | 6;
+    storylineMode: boolean;
     plannedShots?: PhotoCampaignShotDraft[];
     seriesTitle?: string;
   }) => {
@@ -678,7 +686,18 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
       payload.plannedShots && payload.plannedShots.length > 0
         ? Math.max(1, Math.min(6, payload.plannedShots.length))
         : payload.shotCount;
-    setBusyLabel(`正在启动「${payload.title}」（${effectiveCount} 张同款写真）…`);
+    const isMoodboardShoot = Boolean(
+      payload.extraResolvedImageUrls && payload.extraResolvedImageUrls.length > 0
+    );
+    setBusyLabel(
+      `正在启动「${payload.title}」（${effectiveCount} 张${
+        payload.storylineMode
+          ? '一日生活故事线'
+          : isMoodboardShoot
+            ? '情绪板融合写真'
+            : '同款写真'
+      }）…`
+    );
     setQaPopoverOpen(false);
     try {
       const res = await api.createPhotoShoot({
@@ -693,7 +712,9 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         productImageUrl,
         productName: productName.trim() || undefined,
         styleReferenceImageUrl: payload.resolvedImageUrl,
+        extraStyleReferenceUrls: payload.extraResolvedImageUrls,
         styleReferenceMode,
+        storylineMode: payload.storylineMode || undefined,
         realismSkillId: selectedRealismSkillId || undefined,
         colabRefinerStrength: colabRefinerStrength !== 'off' ? colabRefinerStrength : undefined,
         useGnm3dGuidance,
@@ -703,10 +724,21 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
       onShootUpserted(res.shoot);
       setActiveShootId(res.shoot.id);
       setActiveCandidateId('');
-      setMimicTarget(null);
+      setMimicTargets([]);
+      if (isMoodboardShoot) {
+        setMoodboardClearToken((t) => t + 1);
+      }
       setWorkspaceView('darkroom');
       if (res.user) onAccountUpdated(res.user);
-      onNotify(`已开始拍摄 ${effectiveCount} 张同款写真，成片将逐张实时刷出`);
+      onNotify(
+        `已开始拍摄 ${effectiveCount} 张${
+          payload.storylineMode
+            ? '一日生活故事线'
+            : isMoodboardShoot
+              ? '情绪板融合'
+              : '同款'
+        }写真，成片将逐张实时刷出`
+      );
     } catch (err) {
       if (err instanceof ApiError && err.code === 'QUOTA_EXCEEDED') {
         onOpenMemberCenter();
@@ -715,6 +747,15 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     } finally {
       setBusyLabel(null);
     }
+  };
+
+  const handleFindSimilarFromModal = (target: MimicTargetPhoto) => {
+    setMimicTargets([]);
+    setWorkspaceView('feed');
+    setSimilarSearchRequest({
+      id: Date.now(),
+      target,
+    });
   };
 
   // ==================== 弹层 2：自由写想法 + AI 企划操作 ====================
@@ -1348,13 +1389,15 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     shootTitle: string;
   }) => {
     setBestPicksOpen(false);
-    setMimicTarget({
-      previewUrl: item.imageUrl,
-      sourceUrl: item.imageUrl,
-      isExternalRemote: false,
-      title: `${item.shootTitle} · ${item.title}`,
-      sourceType: 'upload',
-    });
+    setMimicTargets([
+      {
+        previewUrl: item.imageUrl,
+        sourceUrl: item.imageUrl,
+        isExternalRemote: false,
+        title: `${item.shootTitle} · ${item.title}`,
+        sourceType: 'upload',
+      },
+    ]);
     onNotify('已将精选照片设为参考图，点击即可换同款氛围再拍一组');
   };
 
@@ -1401,14 +1444,25 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
 
     if (shoot.styleReferenceImageUrl) {
       setStyleReferenceMode(shoot.styleReferenceMode || 'original');
-      setMimicTarget({
-        previewUrl: shoot.styleReferenceImageUrl,
-        sourceUrl: shoot.styleReferenceImageUrl,
-        isExternalRemote: false,
-        title: shoot.title || '历史同款参考图',
-        sourceType: 'upload',
-        initialTweakNote: shoot.customPromptNote || '',
-      });
+      const refillItems: MimicTargetPhoto[] = [
+        {
+          previewUrl: shoot.styleReferenceImageUrl,
+          sourceUrl: shoot.styleReferenceImageUrl,
+          isExternalRemote: false,
+          title: shoot.title || '历史同款参考图',
+          sourceType: 'upload',
+          initialTweakNote: shoot.customPromptNote || '',
+          initialStorylineMode: Boolean(shoot.storylineMode),
+        },
+        ...(shoot.extraStyleReferenceUrls || []).slice(0, 2).map((u, idx) => ({
+          previewUrl: u,
+          sourceUrl: u,
+          isExternalRemote: false,
+          title: `情绪板参考 ${idx + 2}`,
+          sourceType: 'upload' as const,
+        })),
+      ];
+      setMimicTargets(refillItems);
       onNotify(`已载入「${shoot.title}」的参考图与设定，可直接再拍一组`);
     } else {
       setIdeaBrief(shoot.customPromptNote || shoot.title || '');
@@ -1461,8 +1515,10 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     activeCandidate &&
     (activeCandidate.aspectRatio === '3:4' || activeCandidate.aspectRatio === '9:16');
 
+  const primaryMimicTarget = mimicTargets[0] || null;
   const isMimicTargetSaved = Boolean(
-    mimicTarget && findSavedReference(mimicTarget.sourceUrl, mimicTarget.previewUrl)
+    primaryMimicTarget &&
+      findSavedReference(primaryMimicTarget.sourceUrl, primaryMimicTarget.previewUrl)
   );
 
   return (
@@ -1563,11 +1619,15 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         <RealPhotoFeedView
           persona={persona}
           references={references}
-          onSelectPhoto={(target) => setMimicTarget(target)}
+          similarSearchRequest={similarSearchRequest}
+          moodboardClearToken={moodboardClearToken}
+          onSelectPhoto={(target) => setMimicTargets([target])}
+          onOpenMoodboard={(targets) => setMimicTargets(targets.slice(0, 3))}
+          onClearSimilarSearchRequest={() => setSimilarSearchRequest(null)}
           onToggleSaveFeedItem={handleToggleSaveFeedItem}
           onDeleteReference={handleDeleteReference}
           onUploadFile={handleUploadLocalStyleRef}
-          onImportUrlReady={(target) => setMimicTarget(target)}
+          onImportUrlReady={(target) => setMimicTargets([target])}
           onOpenFreeCreate={() => {
             setFreeCreateInitialTab('idea');
             setFreeCreateOpen(true);
@@ -1721,6 +1781,9 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                             {activeCandidate.shotTitle || activeShoot.sceneName} ·{' '}
                             {activeCandidate.aspectRatio}
                           </span>
+                        )}
+                        {activeShoot.storylineMode && (
+                          <span className="micro-pill ps-storyline-badge-pill">故事线</span>
                         )}
                         {activeCandidate?.realismRefiner && (
                           <span className="micro-pill ps-colab-badge-pill">
@@ -2413,10 +2476,10 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         onNotify={onNotify}
       />
 
-      {/* 极简 2 步直达弹层：点图 → 1 按钮直接开拍 */}
+      {/* 极简 2 步直达弹层：点图 / 情绪板拼拍 → 1 按钮直接开拍 */}
       <QuickMimicModal
-        open={Boolean(mimicTarget)}
-        target={mimicTarget}
+        open={mimicTargets.length > 0}
+        targets={mimicTargets}
         persona={persona}
         aspectRatio={aspectRatio}
         selectedPlatformId={selectedPlatformId}
@@ -2431,7 +2494,11 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         isSaved={isMimicTargetSaved}
         savingFavorite={savingFavorite}
         busy={Boolean(busyLabel)}
-        onClose={() => setMimicTarget(null)}
+        onClose={() => setMimicTargets([])}
+        onRemoveTarget={(sourceUrl) =>
+          setMimicTargets((prev) => prev.filter((x) => x.sourceUrl !== sourceUrl))
+        }
+        onFindSimilarByImage={handleFindSimilarFromModal}
         onToggleFavorite={handleToggleSaveMimicTarget}
         onFusionModeChange={setStyleReferenceMode}
         onOutfitVariantChange={setOutfitVariantId}

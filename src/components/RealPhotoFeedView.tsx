@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/client.js';
 import type {
+  DailyPhotoPickCard,
   PersonaEntity,
   PhotoChannelPublic,
   PhotoReferenceItem,
   RealPhotoFeedItem,
 } from '../types.js';
 import {
+  IconCheck,
   IconClose,
   IconLink,
   IconRefresh,
@@ -18,11 +20,21 @@ import type { MimicTargetPhoto } from './QuickMimicModal.js';
 
 const COLLECTION_CHANNEL_ID = '__collection__';
 const PAGE_LIMIT = 24;
+const MAX_MOODBOARD_ITEMS = 3;
+
+export interface SimilarSearchTrigger {
+  id: number;
+  target: MimicTargetPhoto;
+}
 
 export interface RealPhotoFeedViewProps {
   persona: PersonaEntity;
   references: PhotoReferenceItem[];
+  similarSearchRequest?: SimilarSearchTrigger | null;
+  moodboardClearToken?: number;
   onSelectPhoto: (target: MimicTargetPhoto) => void;
+  onOpenMoodboard: (targets: MimicTargetPhoto[]) => void;
+  onClearSimilarSearchRequest?: () => void;
   onToggleSaveFeedItem: (item: RealPhotoFeedItem, channelId: string) => Promise<void>;
   onDeleteReference: (refItem: PhotoReferenceItem) => Promise<void>;
   onUploadFile: (file: File) => void;
@@ -67,7 +79,9 @@ interface FeedPhotoCardProps {
   alt: string;
   aspectRatio?: number;
   saved: boolean;
+  moodboardIndex: number; // -1 表示未选中，0..2 表示情绪板位次
   onSelect: () => void;
+  onToggleMoodboard: (e: React.MouseEvent) => void;
   onToggleStar: (e: React.MouseEvent) => void;
   onError?: () => void;
 }
@@ -77,11 +91,14 @@ const FeedPhotoCard: React.FC<FeedPhotoCardProps> = ({
   alt,
   aspectRatio,
   saved,
+  moodboardIndex,
   onSelect,
+  onToggleMoodboard,
   onToggleStar,
   onError,
 }) => {
   const [loaded, setLoaded] = useState(false);
+  const inMoodboard = moodboardIndex >= 0;
 
   const safeRatio =
     aspectRatio && Number.isFinite(aspectRatio) && aspectRatio >= 0.45 && aspectRatio <= 2.2
@@ -90,7 +107,9 @@ const FeedPhotoCard: React.FC<FeedPhotoCardProps> = ({
 
   return (
     <article
-      className={`ps-feed-card ${loaded ? 'is-loaded' : 'is-loading'}`}
+      className={`ps-feed-card ${loaded ? 'is-loaded' : 'is-loading'} ${
+        inMoodboard ? 'is-moodboard-selected' : ''
+      }`}
       style={safeRatio ? { aspectRatio: String(safeRatio) } : undefined}
       onClick={onSelect}
       role="button"
@@ -112,15 +131,28 @@ const FeedPhotoCard: React.FC<FeedPhotoCardProps> = ({
         onError={() => onError?.()}
       />
       <div className="ps-feed-card-overlay">
-        <button
-          type="button"
-          className={`ps-feed-star-btn ${saved ? 'saved' : ''}`}
-          aria-label={saved ? '移出我的灵感夹' : '收藏到我的灵感夹'}
-          title={saved ? '已收藏（点击移除）' : '收藏到我的灵感夹'}
-          onClick={onToggleStar}
-        >
-          {saved ? '★' : '☆'}
-        </button>
+        <div className="ps-feed-card-top">
+          <button
+            type="button"
+            className={`ps-feed-moodboard-check ${inMoodboard ? 'selected' : ''}`}
+            aria-label={inMoodboard ? '移出情绪板' : '加入多图情绪板（最多 3 张）'}
+            aria-pressed={inMoodboard}
+            title={inMoodboard ? `已在情绪板第 ${moodboardIndex + 1} 位（点击移出）` : '加入多图情绪板融合（最多 3 张）'}
+            onClick={onToggleMoodboard}
+          >
+            {inMoodboard ? <span>{moodboardIndex + 1}</span> : <IconCheck size={11} />}
+          </button>
+
+          <button
+            type="button"
+            className={`ps-feed-star-btn ${saved ? 'saved' : ''}`}
+            aria-label={saved ? '移出我的灵感夹' : '收藏到我的灵感夹'}
+            title={saved ? '已收藏（点击移除）' : '收藏到我的灵感夹'}
+            onClick={onToggleStar}
+          >
+            {saved ? '★' : '☆'}
+          </button>
+        </div>
         <div className="ps-feed-card-bottom">
           <span className="ps-feed-mimic-pill">
             <IconSparkles size={12} />
@@ -132,10 +164,22 @@ const FeedPhotoCard: React.FC<FeedPhotoCardProps> = ({
   );
 };
 
+interface SimilarByImageState {
+  sourcePreviewUrl: string;
+  sourceTitle: string;
+  derivedQuery: string;
+  dnaSummary?: string;
+  loading: boolean;
+}
+
 export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
   persona,
   references,
+  similarSearchRequest,
+  moodboardClearToken,
   onSelectPhoto,
+  onOpenMoodboard,
+  onClearSimilarSearchRequest,
   onToggleSaveFeedItem,
   onDeleteReference,
   onUploadFile,
@@ -148,6 +192,15 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
   const [activeTopicId, setActiveTopicId] = useState<string>('');
   const [searchInput, setSearchInput] = useState('');
   const [submittedQuery, setSubmittedQuery] = useState('');
+
+  // 今日推荐 3 灵感卡
+  const [dailyPicks, setDailyPicks] = useState<DailyPhotoPickCard[]>([]);
+
+  // 多图情绪板勾选列表（最多 3 张，未勾选时零首屏占位）
+  const [moodboardItems, setMoodboardItems] = useState<MimicTargetPhoto[]>([]);
+
+  // 以图反搜全网同类真拍状态
+  const [similarState, setSimilarState] = useState<SimilarByImageState | null>(null);
 
   const [items, setItems] = useState<RealPhotoFeedItem[]>([]);
   const [page, setPage] = useState(1);
@@ -209,6 +262,13 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
     return () => window.removeEventListener('mousedown', onDown);
   }, [uploadPopoverOpen]);
 
+  // 外部清空情绪板信号（开拍成功后自动清空）
+  useEffect(() => {
+    if (moodboardClearToken) {
+      setMoodboardItems([]);
+    }
+  }, [moodboardClearToken]);
+
   // 请求图流（支持首次替换或翻页追加）
   const fetchFeed = useCallback(
     async (opts: {
@@ -262,15 +322,27 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
     [persona.id, onNotify]
   );
 
-  // 切换人物时刷新专属频道与默认实拍流
+  // 切换人物时刷新专属频道、今日推荐 3 卡与默认实拍流
   useEffect(() => {
     let cancelled = false;
     setSearchInput('');
     setSubmittedQuery('');
+    setSimilarState(null);
+    setMoodboardItems([]);
+    setDailyPicks([]);
     setLoading(true);
     setItems([]);
     setFailedIds(new Set());
     gridHostRef.current?.scrollTo({ top: 0 });
+
+    void api
+      .getDailyPhotoPicks(persona.id)
+      .then((res) => {
+        if (!cancelled) setDailyPicks((res.picks || []).slice(0, 3));
+      })
+      .catch(() => {
+        if (!cancelled) setDailyPicks([]);
+      });
 
     void api
       .getPhotoFeedChannels(persona.id)
@@ -301,12 +373,77 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
     };
   }, [persona.id, fetchFeed]);
 
+  // 响应从 QuickMimicModal 发起的「以图反搜全网同类真拍」请求
+  const lastHandledSimilarIdRef = useRef<number>(0);
+  useEffect(() => {
+    if (!similarSearchRequest || similarSearchRequest.id === lastHandledSimilarIdRef.current) {
+      return;
+    }
+    lastHandledSimilarIdRef.current = similarSearchRequest.id;
+    const target = similarSearchRequest.target;
+    const seq = ++fetchSeqRef.current;
+
+    setSubmittedQuery('');
+    setSearchInput('');
+    setLoading(true);
+    setLoadingMore(false);
+    setFailedIds(new Set());
+    setHasMore(false);
+    setSimilarState({
+      sourcePreviewUrl: target.previewUrl,
+      sourceTitle: target.title || '参考图',
+      derivedQuery: '',
+      loading: true,
+    });
+    gridHostRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+
+    void api
+      .findSimilarPhotosByImage({
+        imageUrl: target.sourceUrl,
+        personaId: persona.id,
+        limit: PAGE_LIMIT,
+      })
+      .then((res) => {
+        if (seq !== fetchSeqRef.current) return;
+        setItems(res.items || []);
+        setPage(1);
+        setHasMore((res.items || []).length >= 12);
+        setSimilarState({
+          sourcePreviewUrl: target.previewUrl,
+          sourceTitle: target.title || '参考图',
+          derivedQuery: res.derivedQuery,
+          dnaSummary: res.dnaSummary,
+          loading: false,
+        });
+        onNotify(`已按此图氛围找到 ${res.items?.length || 0} 张全网同类真拍`);
+      })
+      .catch((err) => {
+        if (seq !== fetchSeqRef.current) return;
+        setSimilarState(null);
+        onClearSimilarSearchRequest?.();
+        onNotify(err instanceof Error ? err.message : '以图找同类真拍失败，请稍后重试');
+      })
+      .finally(() => {
+        if (seq === fetchSeqRef.current) {
+          setLoading(false);
+        }
+      });
+  }, [similarSearchRequest, persona.id, onClearSimilarSearchRequest, onNotify]);
+
   const activeChannel = useMemo(
     () => channels.find((c) => c.id === activeChannelId) || null,
     [channels, activeChannelId]
   );
 
-  const isCollectionTab = activeChannelId === COLLECTION_CHANNEL_ID && !submittedQuery;
+  const isCollectionTab =
+    activeChannelId === COLLECTION_CHANNEL_ID && !submittedQuery && !similarState;
+
+  const showDailyPicks =
+    activeChannelId === 'for-you' &&
+    !submittedQuery &&
+    !similarState &&
+    !isCollectionTab &&
+    dailyPicks.length > 0;
 
   const savedSourceUrls = useMemo(() => {
     const set = new Set<string>();
@@ -316,6 +453,31 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
     }
     return set;
   }, [references]);
+
+  const moodboardIndexByUrl = useMemo(() => {
+    const map = new Map<string, number>();
+    moodboardItems.forEach((it, idx) => {
+      map.set(it.sourceUrl, idx);
+    });
+    return map;
+  }, [moodboardItems]);
+
+  const toggleMoodboardItem = useCallback(
+    (target: MimicTargetPhoto) => {
+      setMoodboardItems((prev) => {
+        const exists = prev.some((x) => x.sourceUrl === target.sourceUrl);
+        if (exists) {
+          return prev.filter((x) => x.sourceUrl !== target.sourceUrl);
+        }
+        if (prev.length >= MAX_MOODBOARD_ITEMS) {
+          onNotify(`情绪板最多支持融合 ${MAX_MOODBOARD_ITEMS} 张参考图`);
+          return prev;
+        }
+        return [...prev, target];
+      });
+    },
+    [onNotify]
+  );
 
   const visibleFeedItems = useMemo(
     () => items.filter((item) => !failedIds.has(item.id)),
@@ -335,9 +497,37 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
     [references, colCount]
   );
 
+  const exitSimilarAndRestoreChannel = (overrideChId?: string, overrideTopicId?: string) => {
+    setSimilarState(null);
+    onClearSimilarSearchRequest?.();
+    const targetChId =
+      overrideChId ??
+      (activeChannelId && activeChannelId !== COLLECTION_CHANNEL_ID
+        ? activeChannelId
+        : channels[0]?.id || '');
+    const targetTopicId =
+      overrideTopicId ??
+      (targetChId === activeChannelId
+        ? activeTopicId
+        : channels.find((c) => c.id === targetChId)?.topics[0]?.id || '');
+    setActiveChannelId(targetChId);
+    setActiveTopicId(targetTopicId);
+    scrollFeedToTop();
+    if (targetChId && targetChId !== COLLECTION_CHANNEL_ID) {
+      void fetchFeed({
+        channelId: targetChId,
+        topicId: targetTopicId,
+        pageNum: 1,
+        append: false,
+      });
+    }
+  };
+
   const handleSelectChannel = (chId: string) => {
     setSubmittedQuery('');
     setSearchInput('');
+    setSimilarState(null);
+    onClearSimilarSearchRequest?.();
     setActiveChannelId(chId);
     scrollFeedToTop();
     if (chId === COLLECTION_CHANNEL_ID) {
@@ -357,6 +547,8 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
 
   const handleSelectTopic = (topicId: string) => {
     setSubmittedQuery('');
+    setSimilarState(null);
+    onClearSimilarSearchRequest?.();
     setActiveTopicId(topicId);
     scrollFeedToTop();
     void fetchFeed({
@@ -385,6 +577,8 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
       }
       return;
     }
+    setSimilarState(null);
+    onClearSimilarSearchRequest?.();
     setSubmittedQuery(q);
     scrollFeedToTop();
     void fetchFeed({
@@ -422,10 +616,11 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
     if (loading || loadingMore || isCollectionTab) return;
     scrollFeedToTop();
     const nextPage = page >= 6 ? 1 : page + 1;
+    const activeQ = similarState?.derivedQuery || submittedQuery || undefined;
     void fetchFeed({
-      channelId: submittedQuery ? undefined : activeChannelId,
-      topicId: submittedQuery ? undefined : activeTopicId,
-      q: submittedQuery || undefined,
+      channelId: activeQ ? undefined : activeChannelId,
+      topicId: activeQ ? undefined : activeTopicId,
+      q: activeQ,
       pageNum: nextPage,
       append: false,
     });
@@ -433,10 +628,11 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
 
   const handleLoadMore = () => {
     if (loading || loadingMore || !hasMore || isCollectionTab) return;
+    const activeQ = similarState?.derivedQuery || submittedQuery || undefined;
     void fetchFeed({
-      channelId: submittedQuery ? undefined : activeChannelId,
-      topicId: submittedQuery ? undefined : activeTopicId,
-      q: submittedQuery || undefined,
+      channelId: activeQ ? undefined : activeChannelId,
+      topicId: activeQ ? undefined : activeTopicId,
+      q: activeQ,
       pageNum: page + 1,
       append: true,
     });
@@ -479,6 +675,21 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
     if (file && file.type.startsWith('image/')) {
       onUploadFile(file);
     }
+  };
+
+  const handlePickDailyCard = (pick: DailyPhotoPickCard) => {
+    const isLocal = pick.sourceUrl.startsWith('/');
+    onSelectPhoto({
+      previewUrl: pick.previewUrl,
+      sourceUrl: pick.sourceUrl,
+      isExternalRemote: !isLocal,
+      title: pick.title,
+      sourceType: isLocal ? 'lookbook' : 'web',
+      category: 'for-you',
+      topicLabel: pick.topicLabel,
+      initialShotCount: pick.recommendedShots,
+      initialStorylineMode: pick.storylineMode,
+    });
   };
 
   return (
@@ -605,7 +816,7 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
       <div className="ps-feed-nav-zone">
         <div className="ps-feed-channels" role="tablist" aria-label="实拍频道">
           {channels.map((ch) => {
-            const active = !submittedQuery && activeChannelId === ch.id;
+            const active = !submittedQuery && !similarState && activeChannelId === ch.id;
             return (
               <button
                 key={ch.id}
@@ -631,7 +842,49 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
           </button>
         </div>
 
-        {submittedQuery ? (
+        {similarState ? (
+          <div className="ps-feed-similar-banner" data-testid="feed-similar-banner">
+            <img
+              src={similarState.sourcePreviewUrl}
+              alt={similarState.sourceTitle}
+              className="ps-feed-similar-thumb"
+            />
+            <div className="ps-feed-similar-text">
+              <div className="ps-feed-similar-main">
+                {similarState.loading ? (
+                  <span>正在解析参考图光影氛围，搜寻全网同类真拍…</span>
+                ) : (
+                  <span>
+                    已按此图氛围找到全网同类真拍 · 「<strong>{similarState.derivedQuery}</strong>」
+                  </span>
+                )}
+              </div>
+              {similarState.dnaSummary && !similarState.loading && (
+                <div className="ps-feed-similar-sub">{similarState.dnaSummary}</div>
+              )}
+            </div>
+            <div className="ps-feed-similar-actions">
+              {!similarState.loading && (
+                <button
+                  type="button"
+                  className="ps-feed-shuffle-btn"
+                  disabled={loading || loadingMore}
+                  onClick={handleShuffleBatch}
+                >
+                  <IconRefresh size={12} />
+                  <span>换一批</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="ps-feed-similar-back-btn"
+                onClick={() => exitSimilarAndRestoreChannel()}
+              >
+                返回原频道
+              </button>
+            </div>
+          </div>
+        ) : submittedQuery ? (
           <div className="ps-feed-topics-bar">
             <div className="ps-feed-search-status">
               <span>
@@ -686,7 +939,48 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
       </div>
 
       {/* 整屏多列呼吸感瀑布流 */}
-      <div className="ps-feed-scroll" ref={gridHostRef}>
+      <div
+        className={`ps-feed-scroll ${moodboardItems.length > 0 ? 'has-moodboard-dock' : ''}`}
+        ref={gridHostRef}
+      >
+        {/* 今日懒人 3 灵感卡（仅默认 for-you 频道、非搜索非反搜态展示） */}
+        {showDailyPicks && (
+          <div className="ps-daily-picks-row" data-testid="daily-photo-picks-row">
+            {dailyPicks.map((pick) => (
+              <div
+                key={pick.id}
+                role="button"
+                tabIndex={0}
+                className="ps-daily-pick-card"
+                onClick={() => handlePickDailyCard(pick)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    handlePickDailyCard(pick);
+                  }
+                }}
+              >
+                <img
+                  src={pick.previewUrl}
+                  alt={pick.title}
+                  className="ps-daily-pick-thumb"
+                  loading="lazy"
+                />
+                <div className="ps-daily-pick-info">
+                  <div className="ps-daily-pick-head">
+                    <span className="ps-daily-pick-title">{pick.title}</span>
+                    {pick.storylineMode && (
+                      <span className="ps-daily-pick-story-tag">故事线</span>
+                    )}
+                  </div>
+                  <span className="ps-daily-pick-tagline">{pick.tagline}</span>
+                </div>
+                <span className="ps-daily-pick-cta">一键拍</span>
+              </div>
+            ))}
+          </div>
+        )}
+
         {isCollectionTab ? (
           references.length === 0 ? (
             <div className="ps-feed-empty-box">
@@ -708,30 +1002,37 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
             <div className="ps-feed-masonry" style={{ '--feed-cols': colCount } as React.CSSProperties}>
               {collectionColumns.map((col, colIdx) => (
                 <div key={colIdx} className="ps-feed-masonry-col">
-                  {col.map((refItem) => (
-                    <FeedPhotoCard
-                      key={refItem.id}
-                      imageUrl={refItem.imageUrl}
-                      alt={refItem.title}
-                      saved
-                      onSelect={() =>
-                        onSelectPhoto({
-                          previewUrl: refItem.imageUrl,
-                          sourceUrl: refItem.imageUrl,
-                          isExternalRemote: false,
-                          title: refItem.title,
-                          sourceType: refItem.sourceType,
-                          sourceCredit: refItem.sourceCredit,
-                          category: refItem.category,
-                          tags: refItem.tags,
-                        })
-                      }
-                      onToggleStar={(e) => {
-                        e.stopPropagation();
-                        void onDeleteReference(refItem);
-                      }}
-                    />
-                  ))}
+                  {col.map((refItem) => {
+                    const targetObj: MimicTargetPhoto = {
+                      previewUrl: refItem.imageUrl,
+                      sourceUrl: refItem.imageUrl,
+                      isExternalRemote: false,
+                      title: refItem.title,
+                      sourceType: refItem.sourceType,
+                      sourceCredit: refItem.sourceCredit,
+                      category: refItem.category,
+                      tags: refItem.tags,
+                    };
+                    const mbIdx = moodboardIndexByUrl.get(refItem.imageUrl) ?? -1;
+                    return (
+                      <FeedPhotoCard
+                        key={refItem.id}
+                        imageUrl={refItem.imageUrl}
+                        alt={refItem.title}
+                        saved
+                        moodboardIndex={mbIdx}
+                        onSelect={() => onSelectPhoto(targetObj)}
+                        onToggleMoodboard={(e) => {
+                          e.stopPropagation();
+                          toggleMoodboardItem(targetObj);
+                        }}
+                        onToggleStar={(e) => {
+                          e.stopPropagation();
+                          void onDeleteReference(refItem);
+                        }}
+                      />
+                    );
+                  })}
                 </div>
               ))}
             </div>
@@ -771,6 +1072,16 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
                     const isLocal = item.sourceEngine === 'local';
                     const isSaved =
                       savedSourceUrls.has(item.sourceUrl) || savedSourceUrls.has(item.previewUrl);
+                    const mbIdx = moodboardIndexByUrl.get(item.sourceUrl) ?? -1;
+                    const targetObj: MimicTargetPhoto = {
+                      previewUrl: item.previewUrl,
+                      sourceUrl: item.sourceUrl,
+                      isExternalRemote: !isLocal,
+                      title: item.title || item.topicLabel || '真人实拍同款',
+                      sourceType: isLocal ? 'lookbook' : 'web',
+                      category: activeChannelId || undefined,
+                      topicLabel: item.topicLabel,
+                    };
                     return (
                       <FeedPhotoCard
                         key={item.id}
@@ -781,17 +1092,12 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
                           (item.width && item.height ? item.width / item.height : 0.75)
                         }
                         saved={isSaved}
-                        onSelect={() =>
-                          onSelectPhoto({
-                            previewUrl: item.previewUrl,
-                            sourceUrl: item.sourceUrl,
-                            isExternalRemote: !isLocal,
-                            title: item.title || item.topicLabel || '真人实拍同款',
-                            sourceType: isLocal ? 'lookbook' : 'web',
-                            category: activeChannelId || undefined,
-                            topicLabel: item.topicLabel,
-                          })
-                        }
+                        moodboardIndex={mbIdx}
+                        onSelect={() => onSelectPhoto(targetObj)}
+                        onToggleMoodboard={(e) => {
+                          e.stopPropagation();
+                          toggleMoodboardItem(targetObj);
+                        }}
                         onToggleStar={(e) => {
                           e.stopPropagation();
                           void onToggleSaveFeedItem(item, activeChannelId);
@@ -828,6 +1134,48 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
           </>
         )}
       </div>
+
+      {/* 多图情绪板底部居中悬浮条（仅勾选 ≥1 张时浮现，零首屏噪音） */}
+      {moodboardItems.length > 0 && (
+        <div className="ps-moodboard-dock" data-testid="moodboard-floating-dock">
+          <span className="ps-moodboard-dock-label">
+            情绪板已选 <strong>{moodboardItems.length}</strong>/{MAX_MOODBOARD_ITEMS} 张
+          </span>
+          <div className="ps-moodboard-dock-thumbs">
+            {moodboardItems.map((it, idx) => (
+              <div key={it.sourceUrl} className="ps-moodboard-dock-thumb">
+                <img src={it.previewUrl} alt={it.title || `情绪板 ${idx + 1}`} />
+                <button
+                  type="button"
+                  className="ps-moodboard-dock-rm"
+                  aria-label={`移除情绪板第 ${idx + 1} 张`}
+                  onClick={() =>
+                    setMoodboardItems((prev) => prev.filter((x) => x.sourceUrl !== it.sourceUrl))
+                  }
+                >
+                  <IconClose size={9} />
+                </button>
+              </div>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="ps-moodboard-dock-cta"
+            data-testid="moodboard-shoot-btn"
+            onClick={() => onOpenMoodboard(moodboardItems)}
+          >
+            <IconSparkles size={13} />
+            <span>{moodboardItems.length >= 2 ? '融合拍一组' : '拍同款'}</span>
+          </button>
+          <button
+            type="button"
+            className="ps-moodboard-dock-clear"
+            onClick={() => setMoodboardItems([])}
+          >
+            清空
+          </button>
+        </div>
+      )}
 
       {dragActive && (
         <div className="ps-feed-drop-veil">

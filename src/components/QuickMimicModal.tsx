@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/client.js';
 import type {
   AspectRatio,
@@ -13,6 +13,7 @@ import {
   IconChevronDown,
   IconClose,
   IconPlus,
+  IconSearch,
   IconSparkles,
   IconUpload,
 } from './Icons.js';
@@ -31,11 +32,15 @@ export interface MimicTargetPhoto {
   tags?: string[];
   topicLabel?: string;
   initialTweakNote?: string;
+  initialShotCount?: 2 | 4 | 6;
+  initialStorylineMode?: boolean;
 }
+
+export type QuickMimicTarget = MimicTargetPhoto;
 
 export interface QuickMimicModalProps {
   open: boolean;
-  target: MimicTargetPhoto | null;
+  targets: MimicTargetPhoto[];
   persona: PersonaEntity;
   aspectRatio: AspectRatio;
   selectedPlatformId: string;
@@ -51,6 +56,8 @@ export interface QuickMimicModalProps {
   savingFavorite: boolean;
   busy: boolean;
   onClose: () => void;
+  onRemoveTarget?: (sourceUrl: string) => void;
+  onFindSimilarByImage?: (target: MimicTargetPhoto) => void;
   onToggleFavorite: (target: MimicTargetPhoto) => Promise<void>;
   onFusionModeChange: (mode: PhotoReferenceFusionMode) => void;
   onOutfitVariantChange: (id: string) => void;
@@ -60,9 +67,11 @@ export interface QuickMimicModalProps {
   onClearProduct: () => void;
   onShoot: (payload: {
     resolvedImageUrl: string;
+    extraResolvedImageUrls?: string[];
     title: string;
     tweakNote: string;
     shotCount: 2 | 4 | 6;
+    storylineMode: boolean;
     plannedShots?: PhotoCampaignShotDraft[];
     seriesTitle?: string;
   }) => Promise<void>;
@@ -73,7 +82,7 @@ const SHOT_COUNT_CHOICES = [2, 4, 6] as const;
 
 export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
   open,
-  target,
+  targets,
   persona,
   aspectRatio,
   selectedPlatformId,
@@ -89,6 +98,8 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
   savingFavorite,
   busy,
   onClose,
+  onRemoveTarget,
+  onFindSimilarByImage,
   onToggleFavorite,
   onFusionModeChange,
   onOutfitVariantChange,
@@ -99,12 +110,18 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
   onShoot,
   onNotify,
 }) => {
+  const effectiveTargets = useMemo(() => targets.slice(0, 3), [targets]);
+  const primaryTarget = effectiveTargets[0] || null;
+  const isMoodboard = effectiveTargets.length >= 2;
+  const targetsKey = effectiveTargets.map((t) => t.sourceUrl).join('|');
+
   const [tweakNote, setTweakNote] = useState('');
   const [shotCount, setShotCount] = useState<2 | 4 | 6>(4);
+  const [storylineMode, setStorylineMode] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
-  // 本地已落盘后的 URL 缓存（避免在同一个弹层内重复 importReferenceFromUrl）
-  const [resolvedLocalUrl, setResolvedLocalUrl] = useState<string | null>(null);
+  // 已落盘后的 URL 缓存（sourceUrl -> localUrl，避免同弹层重复 importReferenceFromUrl）
+  const resolvedUrlCacheRef = useRef<Map<string, string>>(new Map());
   const [submitting, setSubmitting] = useState(false);
 
   // 可选：0 消耗光影基因
@@ -117,20 +134,30 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
   const [previewSummary, setPreviewSummary] = useState('');
   const [previewShots, setPreviewShots] = useState<PhotoCampaignShotDraft[]>([]);
 
+  const prevOpenRef = useRef(false);
   useEffect(() => {
-    if (!open || !target) return;
-    setTweakNote(target.initialTweakNote || '');
-    setShotCount(4);
-    setMoreOpen(false);
-    setResolvedLocalUrl(target.isExternalRemote ? null : target.sourceUrl);
-    setDna(null);
-    setAnalyzingDna(false);
-    setPreviewSeriesTitle('');
-    setPreviewSummary('');
-    setPreviewShots([]);
-    setSplittingShots(false);
-    setSubmitting(false);
-  }, [open, target?.sourceUrl, target?.previewUrl]);
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!open || !primaryTarget) return;
+
+    if (justOpened) {
+      setTweakNote(primaryTarget.initialTweakNote || '');
+      setShotCount(primaryTarget.initialShotCount || 4);
+      setStorylineMode(Boolean(primaryTarget.initialStorylineMode));
+      setMoreOpen(false);
+      resolvedUrlCacheRef.current = new Map();
+      setDna(null);
+      setAnalyzingDna(false);
+      setPreviewSeriesTitle('');
+      setPreviewSummary('');
+      setPreviewShots([]);
+      setSplittingShots(false);
+      setSubmitting(false);
+    } else {
+      // 在情绪板内移除某张图时清空旧分镜草稿
+      setPreviewShots([]);
+    }
+  }, [open, targetsKey, primaryTarget]);
 
   useEffect(() => {
     if (!open) return;
@@ -144,32 +171,51 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, submitting, busy, onClose]);
 
-  if (!open || !target) return null;
+  if (!open || !primaryTarget) return null;
 
-  const ensureLocalReferenceUrl = async (): Promise<string> => {
-    if (resolvedLocalUrl) return resolvedLocalUrl;
-    if (!target.isExternalRemote) {
-      setResolvedLocalUrl(target.sourceUrl);
-      return target.sourceUrl;
+  const ensureLocalUrlForItem = async (item: MimicTargetPhoto): Promise<string> => {
+    const cached = resolvedUrlCacheRef.current.get(item.sourceUrl);
+    if (cached) return cached;
+    if (!item.isExternalRemote) {
+      resolvedUrlCacheRef.current.set(item.sourceUrl, item.sourceUrl);
+      return item.sourceUrl;
     }
     const res = await api.importReferenceFromUrl({
-      url: target.sourceUrl,
-      title: target.title || '全网真人实拍灵感',
+      url: item.sourceUrl,
+      title: item.title || '全网真人实拍灵感',
       saveToCollection: false,
-      sourceType: target.sourceType || 'web',
-      sourceCredit: target.sourceCredit,
-      category: target.category,
-      tags: target.tags,
+      sourceType: item.sourceType || 'web',
+      sourceCredit: item.sourceCredit,
+      category: item.category,
+      tags: item.tags,
     });
-    setResolvedLocalUrl(res.imageUrl);
+    resolvedUrlCacheRef.current.set(item.sourceUrl, res.imageUrl);
     return res.imageUrl;
+  };
+
+  const ensureAllLocalReferenceUrls = async (): Promise<{
+    primaryUrl: string;
+    extraUrls: string[];
+  }> => {
+    const resolvedList = await Promise.all(
+      effectiveTargets.map((item) => ensureLocalUrlForItem(item))
+    );
+    const [primaryUrl, ...rest] = resolvedList;
+    const extraUrls = Array.from(new Set(rest.filter((u) => Boolean(u) && u !== primaryUrl))).slice(
+      0,
+      2
+    );
+    return {
+      primaryUrl: primaryUrl!,
+      extraUrls,
+    };
   };
 
   const handleAnalyzeDna = async () => {
     if (analyzingDna) return;
     setAnalyzingDna(true);
     try {
-      const localUrl = await ensureLocalReferenceUrl();
+      const localUrl = await ensureLocalUrlForItem(primaryTarget);
       const res = await api.analyzeReferenceDna(localUrl);
       if (res.dna) {
         setDna(res.dna);
@@ -187,10 +233,12 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
     if (splittingShots || submitting || busy) return;
     setSplittingShots(true);
     try {
-      const localUrl = await ensureLocalReferenceUrl();
+      const { primaryUrl, extraUrls } = await ensureAllLocalReferenceUrls();
       const effectiveIdea =
         tweakNote.trim() ||
-        `参照「${target.title || '实拍氛围图'}」的真实光影、镜头与氛围，拍摄多视角新写真`;
+        (isMoodboard
+          ? `有机融合这 ${effectiveTargets.length} 张情绪板参考图的光影、穿搭松弛感与空间构图，拍摄全新实拍写真`
+          : `参照「${primaryTarget.title || '实拍氛围图'}」的真实光影、镜头与氛围，拍摄多视角新写真`);
       const res = await api.previewPhotoIdeaShots({
         personaId: persona.id,
         ideaBrief: effectiveIdea,
@@ -199,8 +247,10 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
         outfitNote: outfitNote.trim() || undefined,
         shotCount,
         realismSkillId: selectedRealismSkillId || undefined,
-        styleReferenceImageUrl: localUrl,
+        styleReferenceImageUrl: primaryUrl,
+        extraStyleReferenceUrls: extraUrls.length > 0 ? extraUrls : undefined,
         styleReferenceMode: fusionMode,
+        storylineMode,
         useGnm3dGuidance,
       });
       setPreviewSeriesTitle(res.preview.seriesTitle);
@@ -218,16 +268,21 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
     if (submitting || busy) return;
     setSubmitting(true);
     try {
-      const localUrl = await ensureLocalReferenceUrl();
+      const { primaryUrl, extraUrls } = await ensureAllLocalReferenceUrls();
       const effectiveCount =
         previewShots.length > 0
           ? (Math.max(1, Math.min(6, previewShots.length)) as 2 | 4 | 6)
           : shotCount;
+      const defaultTitle = isMoodboard
+        ? `情绪板融合 · ${primaryTarget.title || '实拍大片'}`
+        : primaryTarget.title || '实拍同款写真';
       await onShoot({
-        resolvedImageUrl: localUrl,
-        title: previewSeriesTitle.trim() || target.title || '实拍同款写真',
+        resolvedImageUrl: primaryUrl,
+        extraResolvedImageUrls: extraUrls.length > 0 ? extraUrls : undefined,
+        title: previewSeriesTitle.trim() || defaultTitle,
         tweakNote: tweakNote.trim(),
         shotCount: effectiveCount,
+        storylineMode,
         plannedShots: previewShots.length > 0 ? previewShots : undefined,
         seriesTitle: previewSeriesTitle.trim() || undefined,
       });
@@ -246,7 +301,7 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
       className="ps-v3-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label={`换${persona.name}拍同款`}
+      aria-label={isMoodboard ? `融合情绪板换${persona.name}拍一组` : `换${persona.name}拍同款`}
       data-testid="quick-mimic-modal"
       onClick={() => {
         if (!isWorking) onClose();
@@ -263,29 +318,78 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
           <IconClose size={15} />
         </button>
 
-        {/* 左列：完整高清参考图预览 */}
+        {/* 左列：单图高清预览 或 2~3 图情绪板拼图 */}
         <div className="ps-v3-mimic-preview-col">
-          <div className="ps-v3-mimic-img-frame">
-            <img src={target.previewUrl} alt={target.title || '参考图'} />
-            <button
-              type="button"
-              className={`ps-v3-mimic-fav-btn ${isSaved ? 'saved' : ''}`}
-              disabled={savingFavorite}
-              onClick={() => void onToggleFavorite(target)}
+          {isMoodboard ? (
+            <div
+              className={`ps-v3-moodboard-grid count-${effectiveTargets.length}`}
+              data-testid="quick-mimic-moodboard-grid"
             >
-              <span>{isSaved ? '★' : '☆'}</span>
-              <span>{isSaved ? '已收藏灵感' : '收藏灵感'}</span>
-            </button>
-          </div>
+              {effectiveTargets.map((item, idx) => (
+                <div key={item.sourceUrl} className="ps-v3-moodboard-tile">
+                  <img src={item.previewUrl} alt={item.title || `情绪板参考 ${idx + 1}`} />
+                  <span className="ps-v3-moodboard-badge">
+                    {idx === 0 ? '主光影 1' : `融合 ${idx + 1}`}
+                  </span>
+                  {effectiveTargets.length > 1 && onRemoveTarget && (
+                    <button
+                      type="button"
+                      className="ps-v3-moodboard-rm"
+                      aria-label={`移除参考图 ${idx + 1}`}
+                      title="移除此参考图"
+                      disabled={isWorking}
+                      onClick={() => onRemoveTarget(item.sourceUrl)}
+                    >
+                      <IconClose size={11} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="ps-v3-mimic-img-frame">
+              <img src={primaryTarget.previewUrl} alt={primaryTarget.title || '参考图'} />
+              <div className="ps-v3-mimic-img-actions">
+                <button
+                  type="button"
+                  className={`ps-v3-mimic-action-pill ${isSaved ? 'saved' : ''}`}
+                  disabled={savingFavorite}
+                  onClick={() => void onToggleFavorite(primaryTarget)}
+                >
+                  <span>{isSaved ? '★' : '☆'}</span>
+                  <span>{isSaved ? '已收藏灵感' : '收藏灵感'}</span>
+                </button>
+                {onFindSimilarByImage && (
+                  <button
+                    type="button"
+                    className="ps-v3-mimic-action-pill"
+                    data-testid="quick-mimic-find-similar-btn"
+                    disabled={isWorking}
+                    title="0 消耗分析此图光影与场景氛围，在全网找出同氛围真人实拍"
+                    onClick={() => onFindSimilarByImage(primaryTarget)}
+                  >
+                    <IconSearch size={12} />
+                    <span>找全网同类真拍</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* 右列：极简 2 步直达 */}
         <div className="ps-v3-mimic-form-col">
           <div className="ps-v3-mimic-scroll">
             <div className="ps-v3-mimic-header">
-              <h2 className="ps-v3-mimic-title">换「{persona.name}」拍同款</h2>
+              <h2 className="ps-v3-mimic-title">
+                {isMoodboard
+                  ? `融合这 ${effectiveTargets.length} 张氛围 · 换「${persona.name}」拍`
+                  : `换「${persona.name}」拍同款`}
+              </h2>
               <p className="ps-v3-mimic-desc">
-                学习这张图的真实光影、镜头与氛围，换上你的数字人五官，原创生成多视角新照片
+                {isMoodboard
+                  ? '有机提炼各张参考图最强的光影色温、穿搭松弛感与空间构图，换上你的数字人五官原创实拍'
+                  : '学习这张图的真实光影、镜头与氛围，换上你的数字人五官，原创生成多视角新照片'}
               </p>
             </div>
 
@@ -336,6 +440,45 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
               </div>
             </div>
 
+            {/* 拍摄模式 2 选 1 轻切换：同场景多角度 vs 一日生活故事线 */}
+            <div className="ps-v3-storyline-box">
+              <div className="ps-v3-seg-pills" role="radiogroup" aria-label="连拍叙事模式">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!storylineMode}
+                  className={`ps-v3-seg-pill ${!storylineMode ? 'active' : ''}`}
+                  disabled={isWorking}
+                  onClick={() => {
+                    setStorylineMode(false);
+                    if (previewShots.length > 0) setPreviewShots([]);
+                  }}
+                >
+                  同场景多角度
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={storylineMode}
+                  data-testid="quick-mimic-storyline-toggle"
+                  className={`ps-v3-seg-pill ps-v3-storyline-pill ${storylineMode ? 'active' : ''}`}
+                  disabled={isWorking}
+                  title="同一套穿搭，拍出从早到晚连贯生活感"
+                  onClick={() => {
+                    setStorylineMode(true);
+                    if (previewShots.length > 0) setPreviewShots([]);
+                  }}
+                >
+                  ✨ 一日生活故事线
+                </button>
+              </div>
+              <p className="ps-v3-storyline-hint">
+                {storylineMode
+                  ? '同一套穿搭，拍出从早到晚连贯生活感（街景抵达 → 空间互动 → 细节情绪 → 尾声回眸）'
+                  : '按参考图光影拍出多角度组图；想拍同穿搭连贯日记，可切至「一日生活故事线」'}
+              </p>
+            </div>
+
             {/* 唯一大主按钮 */}
             <button
               type="button"
@@ -347,8 +490,12 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
               <IconSparkles size={16} />
               <span>
                 {submitting
-                  ? '正在准备参考光影并开拍…'
-                  : `换我拍一组（${effectiveShotDisplay} 张）`}
+                  ? isMoodboard
+                    ? '正在准备多图情绪板并开拍…'
+                    : '正在准备参考光影并开拍…'
+                  : isMoodboard
+                    ? `融合拍一组（${effectiveShotDisplay} 张）`
+                    : `换我拍一组（${effectiveShotDisplay} 张）`}
               </span>
             </button>
 

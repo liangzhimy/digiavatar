@@ -1970,6 +1970,8 @@ export function computePhotoShootContentSignature(opts: {
   realismSkillId?: string;
   directorStrategy?: PhotoShootDirectorStrategy;
   hasStyleReference?: boolean;
+  hasMoodboardRefs?: boolean;
+  storylineMode?: boolean;
   styleReferenceMode?: 'original' | 'close_vibe';
   colabRefinerStrength?: PhotoRealismRefinerStrength;
   useGnm3dGuidance?: boolean;
@@ -2016,9 +2018,17 @@ export function computePhotoShootContentSignature(opts: {
     h.update(`directorStrategy:${opts.directorStrategy}\n`);
     scopes.push('shot-plan');
   }
-  if (opts.hasStyleReference) {
+  if (opts.hasStyleReference || opts.hasMoodboardRefs) {
     h.update(`styleRefMode:${opts.styleReferenceMode || 'original'}\n`);
     scopes.push('reference-fusion', 'reference-dna');
+  }
+  if (opts.hasMoodboardRefs) {
+    h.update('moodboard:on\n');
+    scopes.push('moodboard');
+  }
+  if (opts.storylineMode) {
+    h.update('storyline:on\n');
+    scopes.push('storyline');
   }
   if (opts.colabRefinerStrength && opts.colabRefinerStrength !== 'off') {
     h.update(`colabRefiner:${opts.colabRefinerStrength}\n`);
