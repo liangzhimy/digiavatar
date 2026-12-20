@@ -10,12 +10,13 @@
     "start": "tsx server/index.ts",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "AVATOR_DISABLE_LISTEN=1 tsx --test server/tests/skillFirstAst.test.ts server/tests/refinePlan.test.ts server/tests/bodyProfile.test.ts server/tests/yoliokuAndStore.test.ts server/tests/ipProtection.test.ts server/tests/billingAndCompliance.test.ts server/tests/videoWorkbench.test.ts server/tests/avatarStage.test.ts server/tests/avatarStageQuality.test.ts server/tests/avatarStageLive.test.ts server/tests/avatarStageProduction.test.ts server/tests/avatarStageReusable.test.ts server/tests/avatarStageWizard.test.ts server/tests/ipStudioFoundation.test.ts server/tests/photoShoot.test.ts server/tests/photoDarkroomDelivery.test.ts server/tests/photoReferenceFusion.test.ts server/tests/photoLookbookAndRefs.test.ts server/tests/realPhotoFeed.test.ts server/tests/photoMoodboardStoryline.test.ts server/tests/colabPhotoRefiner.test.ts server/tests/photoRealismSkills.test.ts server/tests/ipPostStudio.test.ts server/tests/ipAssetHub.test.ts server/tests/personaWorkspaceUx.test.ts server/tests/imagePipelinePerf.test.ts server/tests/imageMultiChannel.test.ts server/tests/operationInfra.test.ts server/tests/operationBrain.test.ts server/tests/operationProduction.test.ts server/tests/operationAcceptance.test.ts server/tests/operationPhaseB.test.ts server/tests/operationPhaseCD.test.ts server/tests/gnmLab.test.ts server/tests/gnmOffline3d.test.ts server/tests/gnmPhotoShootIntegration.test.ts",
+    "test": "AVATOR_DISABLE_LISTEN=1 tsx --test server/tests/skillFirstAst.test.ts server/tests/refinePlan.test.ts server/tests/bodyProfile.test.ts server/tests/yoliokuAndStore.test.ts server/tests/ipProtection.test.ts server/tests/billingAndCompliance.test.ts server/tests/videoWorkbench.test.ts server/tests/avatarStage.test.ts server/tests/avatarStageQuality.test.ts server/tests/avatarStageLive.test.ts server/tests/avatarStageProduction.test.ts server/tests/avatarStageReusable.test.ts server/tests/avatarStageWizard.test.ts server/tests/ipStudioFoundation.test.ts server/tests/photoShoot.test.ts server/tests/photoDarkroomDelivery.test.ts server/tests/photoReferenceFusion.test.ts server/tests/photoLookbookAndRefs.test.ts server/tests/realPhotoFeed.test.ts server/tests/photoMoodboardStoryline.test.ts server/tests/colabPhotoRefiner.test.ts server/tests/photoRealismSkills.test.ts server/tests/ipPostStudio.test.ts server/tests/ipAssetHub.test.ts server/tests/personaWorkspaceUx.test.ts server/tests/imagePipelinePerf.test.ts server/tests/imageMultiChannel.test.ts server/tests/operationInfra.test.ts server/tests/operationBrain.test.ts server/tests/operationProduction.test.ts server/tests/operationAcceptance.test.ts server/tests/operationPhaseB.test.ts server/tests/operationPhaseCD.test.ts server/tests/gnmLab.test.ts server/tests/gnmOffline3d.test.ts server/tests/gnmPhotoShootIntegration.test.ts server/tests/gnmOpenLab.test.ts",
     "yolioku:sync": "tsx scripts/sync-yolioku.ts",
     "gnm:bake-rig": "tsx scripts/bakeGnmRig.ts",
     "gnm:bake-molds": "tsx scripts/bakeGnmMolds.ts"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "^1.5.0",
     "@openai/agents": "^0.22.0",
     "cors": "^2.8.5",
     "express": "^5.1.0",
@@ -23,6 +24,7 @@
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "sharp": "^0.35.6",
+    "three": "^0.187.0",
     "tsx": "^4.19.2",
     "zod": "^4.6.7"
   },
@@ -32,6 +34,7 @@
     "@types/node": "^22.13.0",
     "@types/react": "^19.0.8",
     "@types/react-dom": "^19.0.3",
+    "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.2",
     "typescript": "^5.7.3",

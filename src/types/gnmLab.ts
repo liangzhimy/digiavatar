@@ -543,3 +543,78 @@ export interface GnmLabOverviewResponse {
   videoTransfers: GnmVideoTransferRecord[];
   poseAnalyses: GnmPoseAnalysisRecord[];
 }
+
+// ===== 开源 3D 实验室（Open 3D Lab）=====
+export type OpenLabShaderMode = 'pbr-skin' | 'clay' | 'normal' | 'depth' | 'wireframe';
+
+export type OpenLabMeshSource = 'persona-obj' | 'offline-neutral' | 'unavailable';
+
+export interface OpenLabExpressionMeta {
+  key: string;
+  label: string;
+  desc: string;
+}
+
+export interface OpenLabRigMeta {
+  ready: boolean;
+  rigReady: boolean;
+  meshSource: OpenLabMeshSource;
+  personaId?: string;
+  personaName?: string;
+  portraitUrl?: string;
+  vertexCount: number;
+  faceCount: number;
+  expressions: OpenLabExpressionMeta[];
+  glbUrl: string;
+}
+
+export interface OpenLabControlNetPackResult {
+  id: string;
+  createdAt: string;
+  meshSource: OpenLabMeshSource;
+  personaId?: string;
+  width: number;
+  height: number;
+  yawDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+  expressionWeights: Record<string, number>;
+  clayUrl: string;
+  depthUrl: string;
+  normalUrl: string;
+  maskUrl: string;
+  poseJsonUrl: string;
+  bbox: {
+    xMin: number;
+    yMin: number;
+    xMax: number;
+    yMax: number;
+    coverageRatio: number;
+  };
+  keypoints: {
+    crown: [number, number];
+    chin: [number, number];
+    noseTip: [number, number];
+    leftEdge: [number, number];
+    rightEdge: [number, number];
+  };
+  timingMs: number;
+}
+
+export interface OpenLabShootResult {
+  id: string;
+  createdAt: string;
+  personaId: string;
+  personaName: string;
+  imageUrl: string;
+  modelLabel?: string;
+  clayUrl: string;
+  depthUrl: string;
+  normalUrl: string;
+  maskUrl: string;
+  yawDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+  expressionSummary: string;
+  timingMs: number;
+}

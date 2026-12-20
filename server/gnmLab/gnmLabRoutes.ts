@@ -73,12 +73,25 @@ import {
   sanitizeGnmIdentityPackForClient,
   startPersonaGnmIdentityPackBuildJob,
 } from './gnmIdentityPackService.js';
+import {
+  buildOpenLabGlb,
+  exportOpenLabControlNetPack,
+  getOpenLabRigMeta,
+  shootFromOpenLabPose,
+} from './gnmOpenLabService.js';
+import { PROJECT_ROOT } from '../paths.js';
 
 export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void {
   const labDir = deps.labDir || GNM_LAB_DIR;
   fs.mkdirSync(labDir, { recursive: true });
 
   app.use('/gnm-lab-media', express.static(labDir));
+
+  // Local MediaPipe Tasks Vision WASM assets (zero-CDN fallback for Webcam Puppet)
+  const mediapipeWasmDir = path.join(PROJECT_ROOT, 'node_modules', '@mediapipe', 'tasks-vision', 'wasm');
+  if (fs.existsSync(mediapipeWasmDir)) {
+    app.use('/mediapipe-wasm', express.static(mediapipeWasmDir));
+  }
 
   app.get('/api/labs/gnm/overview', async (_req, res) => {
     try {
@@ -1103,6 +1116,91 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : '构建 3D 骨相多角度底图包失败',
+      });
+    }
+  });
+
+  // ===== 开源 3D 实验室（Open 3D Lab：Three.js GLB / MediaPipe 驱偶 / 口型 / ControlNet 四件套）=====
+  app.get('/api/labs/gnm/open-lab/meta', (req, res) => {
+    try {
+      const personaId =
+        typeof req.query?.personaId === 'string' ? req.query.personaId.trim() : undefined;
+      const meta = getOpenLabRigMeta(personaId, deps);
+      res.json(meta);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : '获取开源 3D 实验室元数据失败',
+      });
+    }
+  });
+
+  app.get('/api/labs/gnm/open-lab/rig.glb', (req, res) => {
+    try {
+      const personaId =
+        typeof req.query?.personaId === 'string' ? req.query.personaId.trim() : undefined;
+      const download = req.query?.download === '1' || req.query?.download === 'true';
+      const built = buildOpenLabGlb(personaId, deps);
+      res.setHeader('Content-Type', 'model/gltf-binary');
+      res.setHeader('Cache-Control', 'no-cache');
+      if (download) {
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename*=UTF-8''${encodeURIComponent(built.filename)}`
+        );
+      }
+      res.send(built.buffer);
+    } catch (err) {
+      res.status(404).json({
+        error: err instanceof Error ? err.message : '生成 3D GLB 模型失败',
+      });
+    }
+  });
+
+  app.post('/api/labs/gnm/open-lab/controlnet-pack', async (req, res) => {
+    try {
+      const pack = await exportOpenLabControlNetPack(
+        {
+          personaId: typeof req.body?.personaId === 'string' ? req.body.personaId.trim() : undefined,
+          yawDeg: req.body?.yawDeg,
+          pitchDeg: req.body?.pitchDeg,
+          rollDeg: req.body?.rollDeg,
+          expressionWeights: req.body?.expressionWeights,
+          width: req.body?.width,
+          height: req.body?.height,
+        },
+        deps
+      );
+      res.json({ pack });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : '生成 ControlNet 控制图四件套失败',
+      });
+    }
+  });
+
+  app.post('/api/labs/gnm/open-lab/shoot', async (req, res) => {
+    try {
+      const personaId = typeof req.body?.personaId === 'string' ? req.body.personaId.trim() : '';
+      if (!personaId) {
+        res.status(400).json({ error: '缺少 personaId' });
+        return;
+      }
+      const result = await shootFromOpenLabPose(
+        {
+          personaId,
+          yawDeg: req.body?.yawDeg,
+          pitchDeg: req.body?.pitchDeg,
+          rollDeg: req.body?.rollDeg,
+          expressionWeights: req.body?.expressionWeights,
+          sceneNote: typeof req.body?.sceneNote === 'string' ? req.body.sceneNote : undefined,
+          aspectRatio: req.body?.aspectRatio,
+        },
+        deps
+      );
+      res.json({ result });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : '按 3D 视角生成写实照失败',
       });
     }
   });
