@@ -10,7 +10,9 @@ import type {
   GnmWorkerHealth,
   StickerCaptionStyle,
   StickerCutoutShape,
+  StickerGifMotion,
   StickerPosterTheme,
+  StickerScriptPlanResponse,
   StickerStyleConfig,
 } from '../types/gnmLab.js';
 import {
@@ -22,9 +24,12 @@ import {
   CAPTION_STYLE_OPTIONS,
   CUTOUT_SHAPE_OPTIONS,
   DEFAULT_STICKER_STYLE_CONFIG,
+  GIF_MOTION_OPTIONS,
   StickerStudioEditor,
+  type StickerStudioEditorTab,
   withStickerCacheBust,
 } from './StickerStudioEditor.js';
+import { WechatStickerPreview } from './WechatStickerPreview.js';
 import '../styles/gnmLab.css';
 
 interface GnmStickerFactoryViewProps {
@@ -37,7 +42,9 @@ interface GnmStickerFactoryViewProps {
 const STYLE_PILLS: Array<{ id: GnmStickerStyleId; label: string; fullLabel: string }> = [
   { id: 'realistic', label: '真人抓拍', fullLabel: '超写实真人抓拍' },
   { id: 'film-anime', label: '胶片轻漫', fullLabel: '小红书胶片轻漫' },
-  { id: 'chibi-3d', label: '3D 盲盒', fullLabel: '3D 潮玩 Q 版' },
+  { id: 'chibi-3d', label: '3D 盲盒', fullLabel: '3D 潮玩 Q 版盲盒' },
+  { id: 'crayon-doodle', label: '蜡笔涂鸦', fullLabel: '治愈系蜡笔手绘涂鸦' },
+  { id: 'retro-pixel', label: '复古像素', fullLabel: '复古像素街机风' },
 ];
 
 const POSTER_THEME_OPTIONS: Array<{
@@ -51,14 +58,26 @@ const POSTER_THEME_OPTIONS: Array<{
   { id: 'xhs-cover', label: '小红书封面', swatch: '#ff4d6d' },
 ];
 
-const FALLBACK_SCRIPTS: Array<{
+const CUSTOM_INSPIRATION_CHIPS: Array<{ label: string; idea: string }> = [
+  { label: '🐱 社畜猫奴', idea: '社畜猫奴一边加班赶方案一边被主子催开罐头' },
+  { label: '💻 程序员改Bug', idea: '程序员周五上线前疯狂改Bug祈祷别崩溃' },
+  { label: '☕ 周末咖啡约拍', idea: '周末约闺蜜去网红咖啡馆喝冰美式拍照打卡' },
+];
+
+interface ThemeMeta {
   id: GnmStickerScriptId;
+  icon: string;
+  shortLabel: string;
   title: string;
   subtitle: string;
   captions: string[];
-}> = [
+}
+
+const BUILTIN_THEMES: ThemeMeta[] = [
   {
     id: 'office',
+    icon: '💼',
+    shortLabel: '打工人',
     title: '打工人精神状态',
     subtitle: '已老实、暗中观察、下班狂喜',
     captions: [
@@ -74,6 +93,8 @@ const FALLBACK_SCRIPTS: Array<{
   },
   {
     id: 'romance',
+    icon: '💕',
+    shortLabel: '情侣撒娇',
     title: '情侣撒娇日常',
     subtitle: '俏皮 Wink、委屈巴巴、哼哄我',
     captions: [
@@ -89,6 +110,8 @@ const FALLBACK_SCRIPTS: Array<{
   },
   {
     id: 'blogger',
+    icon: '🔥',
+    shortLabel: '博主神态',
     title: '博主高赞神态',
     subtitle: '惊呆家人们、真心强推、避雷',
     captions: [
@@ -104,6 +127,8 @@ const FALLBACK_SCRIPTS: Array<{
   },
   {
     id: 'festival',
+    icon: '🧧',
+    shortLabel: '节日暴富',
     title: '节日暴富祝福',
     subtitle: '恭喜发财、谢谢老板、锦鲤',
     captions: [
@@ -115,6 +140,57 @@ const FALLBACK_SCRIPTS: Array<{
       '红包拿来',
       '万事顺遂',
       '今年必发',
+    ],
+  },
+  {
+    id: 'gossip',
+    icon: '🍉',
+    shortLabel: '吃瓜吐槽',
+    title: '吃瓜吐槽大会',
+    subtitle: '细说快讲、就这、我先吃瓜',
+    captions: [
+      '快展开说说',
+      '瓜子已就位',
+      '就这？离谱',
+      '我人麻了',
+      '懂的都懂',
+      '暗中嗑瓜',
+      '真敢说啊你',
+      '笑不活了',
+    ],
+  },
+  {
+    id: 'unhinged',
+    icon: '🤪',
+    shortLabel: '优雅发疯',
+    title: '优雅发疯文学',
+    subtitle: '没关系我很好、原地起飞、摆烂',
+    captions: [
+      '我很平静🙂',
+      '原地起飞！',
+      '毁灭吧累了',
+      '精神已离线',
+      '谁懂啊救命',
+      '优雅地发疯',
+      '已读乱回中',
+      '主打一个随缘',
+    ],
+  },
+  {
+    id: 'livestream',
+    icon: '🎙️',
+    shortLabel: '直播宠粉',
+    title: '直播带货宠粉',
+    subtitle: '家人们上车、三二一链接、感谢榜一',
+    captions: [
+      '家人们上车！',
+      '321 上链接',
+      '感谢榜一大哥',
+      '必须安排！',
+      '太划算了冲',
+      '宝宝们久等',
+      '点关注不迷路',
+      '爱你么么哒',
     ],
   },
 ];
@@ -134,7 +210,7 @@ function getScriptDefaultCaptions(
   count: 4 | 8
 ): string[] {
   const fromCatalog = scripts.find((s) => s.id === scriptId)?.captions || [];
-  const fromFallback = FALLBACK_SCRIPTS.find((s) => s.id === scriptId)?.captions || [];
+  const fromFallback = BUILTIN_THEMES.find((s) => s.id === scriptId)?.captions || [];
   const merged = [...fromCatalog];
   for (const cap of fromFallback) {
     if (merged.length >= count) break;
@@ -182,9 +258,14 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   const [posterTheme, setPosterTheme] = useState<StickerPosterTheme>('cream-journal');
   const [count, setCount] = useState<4 | 8>(4);
 
+  // AI 一句话定制剧本状态
+  const [customIdea, setCustomIdea] = useState('');
+  const [planningScript, setPlanningScript] = useState(false);
+  const [customPlan, setCustomPlan] = useState<StickerScriptPlanResponse | null>(null);
+
   const [showCaptionDrafts, setShowCaptionDrafts] = useState(false);
   const [draftCaptions, setDraftCaptions] = useState<string[]>(() =>
-    getScriptDefaultCaptions('office', FALLBACK_SCRIPTS, 4)
+    getScriptDefaultCaptions('office', BUILTIN_THEMES, 4)
   );
   const [captionsDirty, setCaptionsDirty] = useState(false);
 
@@ -197,12 +278,17 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   const [activeJob, setActiveJob] = useState<GnmStickerJobStatus | null>(null);
   const [startingJob, setStartingJob] = useState(false);
   const [activePack, setActivePack] = useState<GnmStickerPackRecord | null>(null);
-  const [stageView, setStageView] = useState<'stickers' | 'poster'>('stickers');
+  const [stageView, setStageView] = useState<'stickers' | 'poster' | 'wechat'>('stickers');
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editorInitialTab, setEditorInitialTab] = useState<StickerStudioEditorTab>('craft');
 
   // 各类交互反馈状态
   const [savingItem, setSavingItem] = useState(false);
   const [regeneratingItem, setRegeneratingItem] = useState(false);
+  const [generatingItemGif, setGeneratingItemGif] = useState(false);
+  const [generatingPackGif, setGeneratingPackGif] = useState(false);
+  const [showPackGifBanner, setShowPackGifBanner] = useState(false);
+  const [previewGifItemIds, setPreviewGifItemIds] = useState<Record<string, boolean>>({});
   const [updatingPoster, setUpdatingPoster] = useState(false);
   const [zipping, setZipping] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -252,16 +338,27 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
     void loadData();
   }, [loadData]);
 
-  const scripts = useMemo(
-    () => productsData?.catalogs.stickerScripts || FALLBACK_SCRIPTS,
-    [productsData]
-  );
+  // 合并后端下发词库与本地 7 套兜底主题，保证全部 7 个内置主题都能稳定展示
+  const mergedBuiltinThemes = useMemo(() => {
+    const catalog = productsData?.catalogs.stickerScripts || [];
+    return BUILTIN_THEMES.map((base) => {
+      const remote = catalog.find((c) => c.id === base.id);
+      if (!remote) return base;
+      return {
+        ...base,
+        title: remote.title || base.title,
+        subtitle: remote.subtitle || base.subtitle,
+        captions: remote.captions?.length ? remote.captions : base.captions,
+      };
+    });
+  }, [productsData]);
 
   // 当主题或张数变化时，同步默认预填文案
   useEffect(() => {
-    setDraftCaptions(getScriptDefaultCaptions(scriptId, scripts, count));
+    if (scriptId === 'custom') return;
+    setDraftCaptions(getScriptDefaultCaptions(scriptId, mergedBuiltinThemes, count));
     setCaptionsDirty(false);
-  }, [scriptId, count, scripts]);
+  }, [scriptId, count, mergedBuiltinThemes]);
 
   const filteredPacks = useMemo(() => {
     const all = productsData?.stickerPacks || [];
@@ -282,6 +379,13 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
       return filteredPacks[0] || null;
     });
   }, [filteredPacks, persona, sourceMode]);
+
+  // 切换套包时重置横幅与动图切换态
+  const activePackId = activePack?.id;
+  useEffect(() => {
+    setShowPackGifBanner(false);
+    setPreviewGifItemIds({});
+  }, [activePackId]);
 
   const isOnline = Boolean(health?.reachable);
   const isGenerating = startingJob || activeJob?.status === 'running';
@@ -336,6 +440,33 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
     [clearPollTimer, onNotify, syncUpdatedPack]
   );
 
+  const handlePlanCustomScript = async (overrideIdea?: string): Promise<StickerScriptPlanResponse | null> => {
+    const ideaText = (overrideIdea ?? customIdea).trim();
+    if (!ideaText) {
+      setErrorMsg('请先输入一句话脑洞，或点上方灵感词让 AI 策划剧本');
+      return null;
+    }
+    setPlanningScript(true);
+    setErrorMsg(null);
+    try {
+      const { plan } = await api.planGnmStickerScript({
+        idea: ideaText,
+        count,
+        personaId: sourceMode === 'persona' ? persona?.id : undefined,
+      });
+      setCustomPlan(plan);
+      onNotify(
+        `AI 剧本「${plan.title}」已策划好 ${plan.slots.length} 枚神态，可微调文案后一键生成！`
+      );
+      return plan;
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'AI 策划表情剧本失败');
+      return null;
+    } finally {
+      setPlanningScript(false);
+    }
+  };
+
   const handleGenerate = async () => {
     if (sourceMode === 'persona' && !persona) {
       setErrorMsg('请先选择一位数字人，或在「高级配置」中上传自拍');
@@ -344,6 +475,18 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
     if (sourceMode === 'selfie' && !selfieDataUrl) {
       setErrorMsg('请先在高级配置中上传一张清晰正面自拍');
       return;
+    }
+
+    let resolvedPlan = customPlan;
+    if (scriptId === 'custom') {
+      if (!resolvedPlan || resolvedPlan.slots.length === 0) {
+        if (!customIdea.trim()) {
+          setErrorMsg('请先在「AI 一句话定制」输入脑洞，或点击灵感词后再生成');
+          return;
+        }
+        resolvedPlan = await handlePlanCustomScript(customIdea);
+        if (!resolvedPlan) return;
+      }
     }
 
     setStartingJob(true);
@@ -357,9 +500,20 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
       captionStyle,
     };
 
-    const customCaptions = captionsDirty
-      ? draftCaptions.slice(0, count).map((c, idx) => c.trim() || `表情 ${idx + 1}`)
-      : undefined;
+    const customSlotsPayload =
+      scriptId === 'custom' && resolvedPlan
+        ? resolvedPlan.slots.slice(0, count).map((slot, idx) => ({
+            ...slot,
+            caption: slot.caption.trim() || `表情 ${idx + 1}`,
+          }))
+        : undefined;
+
+    const customCaptions =
+      scriptId === 'custom'
+        ? undefined
+        : captionsDirty
+          ? draftCaptions.slice(0, count).map((c, idx) => c.trim() || `表情 ${idx + 1}`)
+          : undefined;
 
     try {
       const { job } = await api.startGnmStickerPackJob(
@@ -371,6 +525,8 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
               styleId,
               count,
               customCaptions,
+              customTitle: scriptId === 'custom' ? resolvedPlan?.title : undefined,
+              customSlots: customSlotsPayload,
               styleConfig: stylePayload,
               posterTheme,
             }
@@ -380,6 +536,8 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
               styleId,
               count,
               customCaptions,
+              customTitle: scriptId === 'custom' ? resolvedPlan?.title : undefined,
+              customSlots: customSlotsPayload,
               styleConfig: stylePayload,
               posterTheme,
             }
@@ -479,6 +637,44 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
     }
   };
 
+  const handleGenerateStudioItemGif = async (itemId: string, motion: StickerGifMotion) => {
+    if (!activePack || generatingItemGif) return;
+    setGeneratingItemGif(true);
+    setErrorMsg(null);
+    try {
+      const { pack } = await api.generateGnmStickerItemGif(activePack.id, itemId, { motion });
+      syncUpdatedPack(pack);
+      setPreviewGifItemIds((prev) => ({ ...prev, [itemId]: true }));
+      const motionLabel =
+        GIF_MOTION_OPTIONS.find((m) => m.id === motion)?.label || motion;
+      onNotify(`动态 GIF（${motionLabel}）已秒级合成！支持微信试发与 ZIP 自动打包。`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '合成单枚动态 GIF 失败');
+    } finally {
+      setGeneratingItemGif(false);
+    }
+  };
+
+  const handlePackGifAction = async (forceRegenerate = false) => {
+    if (!activePack || generatingPackGif) return;
+    if (!forceRegenerate && activePack.packGifUrl) {
+      setShowPackGifBanner((v) => !v);
+      return;
+    }
+    setGeneratingPackGif(true);
+    setErrorMsg(null);
+    try {
+      const { pack } = await api.generateGnmStickerPackGif(activePack.id);
+      syncUpdatedPack(pack);
+      setShowPackGifBanner(true);
+      onNotify(`整套 ${pack.items.length} 枚「变脸合集 GIF」已合成完成！`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '合成变脸合集 GIF 失败');
+    } finally {
+      setGeneratingPackGif(false);
+    }
+  };
+
   const handleSwitchPosterTheme = async (theme: StickerPosterTheme) => {
     if (!activePack || updatingPoster) return;
     setUpdatingPoster(true);
@@ -536,6 +732,15 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
     }
   };
 
+  const openEditorForItem = (itemId: string, tab: StickerStudioEditorTab) => {
+    if (editingItemId === itemId && editorInitialTab === tab) {
+      setEditingItemId(null);
+      return;
+    }
+    setEditorInitialTab(tab);
+    setEditingItemId(itemId);
+  };
+
   const subjectDisplayName =
     sourceMode === 'selfie' ? selfieName.trim() || '自拍' : persona?.name || '角色';
 
@@ -551,14 +756,30 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   const activePosterSrc = activePack
     ? withStickerCacheBust(activePack.posterUrl, posterVersion)
     : '';
+  const activePackGifSrc = activePack?.packGifUrl
+    ? withStickerCacheBust(activePack.packGifUrl, posterVersion)
+    : '';
 
   const editedDraftCount = useMemo(() => {
-    const defaults = getScriptDefaultCaptions(scriptId, scripts, count);
+    if (scriptId === 'custom') return 0;
+    const defaults = getScriptDefaultCaptions(scriptId, mergedBuiltinThemes, count);
     return draftCaptions.reduce(
       (acc, val, idx) => (val.trim() !== (defaults[idx] || '').trim() ? acc + 1 : acc),
       0
     );
-  }, [draftCaptions, scriptId, scripts, count]);
+  }, [draftCaptions, scriptId, mergedBuiltinThemes, count]);
+
+  const liveJobDraftCaptions = useMemo(() => {
+    if (scriptId === 'custom' && customPlan) {
+      return customPlan.slots.map((s) => s.caption);
+    }
+    return draftCaptions;
+  }, [scriptId, customPlan, draftCaptions]);
+
+  const activeBuiltinTheme = useMemo(
+    () => mergedBuiltinThemes.find((t) => t.id === scriptId) || null,
+    [mergedBuiltinThemes, scriptId]
+  );
 
   return (
     <main className="gnm-lab-shell" data-testid="gnm-stickers-view">
@@ -574,10 +795,10 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
           <div>
             <div className="gnm-card-title">
               <span>表情包工厂</span>
-              <span className="gnm-lab-badge">Craft V2</span>
+              <span className="gnm-lab-badge">AI Studio</span>
             </div>
             <div className="gnm-card-sub">
-              3D 骨相定型 · 轮廓白边贴纸 · 零算力花字精修 · 一键导出微信 240×240 套装
+              AI 剧本策划 · 7+1 爆款主题 · 5 款画风 · 动态 GIF 表情 · 微信群聊试发
             </div>
           </div>
         </div>
@@ -598,40 +819,151 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
         {errorMsg && <div className="gnm-error-banner">{errorMsg}</div>}
 
         <div className="gnm-split-grid">
-          {/* 左侧：极简首屏主控（主题 + 快捷画风/底形 + 主按钮稳居 800px 首屏内） */}
+          {/* 左侧：紧凑首屏主控（7+1 主题 + 5 款画风 + 贴纸底形 + 主按钮稳居 800px 首屏内） */}
           <div className="gnm-card gnm-control-stack gnm-sticker-left-card">
             <div className="gnm-field">
               <div className="gnm-field-label">
-                <span>1. 选择表情包主题</span>
+                <span>1. 选择表情包主题（7 爆款 + AI 定制）</span>
+                {activeBuiltinTheme && (
+                  <span className="gnm-theme-hint-inline" title={activeBuiltinTheme.subtitle}>
+                    {activeBuiltinTheme.captions.slice(0, 2).join(' · ')}
+                  </span>
+                )}
               </div>
-              <div className="gnm-script-grid-2x2">
-                {scripts.map((sc) => (
+              <div className="gnm-theme-grid-8" role="radiogroup" aria-label="表情包主题">
+                {mergedBuiltinThemes.map((sc) => (
                   <button
                     key={sc.id}
                     type="button"
-                    className={`gnm-script-card-compact ${scriptId === sc.id ? 'active' : ''}`}
+                    role="radio"
+                    aria-checked={scriptId === sc.id}
+                    className={`gnm-theme-pill ${scriptId === sc.id ? 'active' : ''}`}
                     onClick={() => setScriptId(sc.id)}
                     disabled={isGenerating}
+                    title={`${sc.title}：${sc.captions.slice(0, 4).join(' / ')}`}
                   >
-                    <span className="gnm-script-card-title">{sc.title}</span>
-                    <span className="gnm-script-card-sub">
-                      {sc.captions.slice(0, 3).join(' · ')}
-                    </span>
+                    <span className="gnm-theme-pill-icon">{sc.icon}</span>
+                    <span className="gnm-theme-pill-label">{sc.shortLabel}</span>
                   </button>
                 ))}
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={scriptId === 'custom'}
+                  className={`gnm-theme-pill custom-ai ${scriptId === 'custom' ? 'active' : ''}`}
+                  onClick={() => setScriptId('custom')}
+                  disabled={isGenerating}
+                  data-testid="sticker-theme-custom"
+                  title="输入一句话脑洞，AI 实时策划全套微表情与神态文案"
+                >
+                  <span className="gnm-theme-pill-icon">✨</span>
+                  <span className="gnm-theme-pill-label">AI 一句话定制</span>
+                </button>
               </div>
+
+              {/* 仅在选中 AI 一句话定制时展开，不影响默认首屏高度 */}
+              {scriptId === 'custom' && (
+                <div className="gnm-ai-planner-box" data-testid="sticker-ai-planner">
+                  <div className="gnm-ai-planner-input-row">
+                    <input
+                      type="text"
+                      className="gnm-input gnm-ai-planner-input"
+                      value={customIdea}
+                      disabled={isGenerating || planningScript}
+                      onChange={(e) => setCustomIdea(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !planningScript && !isGenerating) {
+                          e.preventDefault();
+                          void handlePlanCustomScript();
+                        }
+                      }}
+                      placeholder="输入你的脑洞，例如：猫奴程序员周五催需求、周末约闺蜜喝咖啡…"
+                    />
+                  </div>
+
+                  <div className="gnm-chip-row">
+                    {CUSTOM_INSPIRATION_CHIPS.map((chip) => (
+                      <button
+                        key={chip.label}
+                        type="button"
+                        className="gnm-chip gnm-inspiration-chip"
+                        disabled={isGenerating || planningScript}
+                        onClick={() => {
+                          setCustomIdea(chip.idea);
+                          setCustomPlan(null);
+                        }}
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    className="gnm-btn small gnm-ai-plan-btn"
+                    disabled={isGenerating || planningScript || !customIdea.trim()}
+                    onClick={() => void handlePlanCustomScript()}
+                    data-testid="sticker-ai-plan-btn"
+                  >
+                    {planningScript
+                      ? `🪄 AI 正在构思 ${count} 枚神态剧本…`
+                      : customPlan
+                        ? `🔄 重新策划 ${count} 枚剧本`
+                        : `🪄 AI 策划 ${count} 枚剧本`}
+                  </button>
+
+                  {customPlan && (
+                    <div className="gnm-ai-plan-result">
+                      <div className="gnm-ai-plan-header">
+                        <strong className="gnm-ai-plan-title">「{customPlan.title}」</strong>
+                        <span className="gnm-ai-plan-source">
+                          {customPlan.source === 'llm' ? 'AI 剧本' : '创意脚本'}
+                        </span>
+                      </div>
+                      <div className="gnm-ai-plan-slots">
+                        {customPlan.slots.slice(0, count).map((slot, idx) => (
+                          <div key={idx} className="gnm-ai-slot-chip">
+                            <span className="gnm-ai-slot-mood" title={slot.exprDesc}>
+                              {slot.moodLabel}
+                            </span>
+                            <input
+                              type="text"
+                              className="gnm-ai-slot-input"
+                              maxLength={14}
+                              value={slot.caption}
+                              disabled={isGenerating}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setCustomPlan((prev) => {
+                                  if (!prev) return prev;
+                                  const nextSlots = prev.slots.map((s, sIdx) =>
+                                    sIdx === idx ? { ...s, caption: val } : s
+                                  );
+                                  return { ...prev, slots: nextSlots };
+                                });
+                              }}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="gnm-field">
               <div className="gnm-field-label">
-                <span>2. 快捷画风</span>
+                <span>2. 画风风格（5 款）</span>
               </div>
-              <div className="gnm-segmented-3">
+              <div className="gnm-style-chips-5" role="radiogroup" aria-label="画风风格">
                 {STYLE_PILLS.map((st) => (
                   <button
                     key={st.id}
                     type="button"
-                    className={`gnm-segmented-btn ${styleId === st.id ? 'active' : ''}`}
+                    role="radio"
+                    aria-checked={styleId === st.id}
+                    className={`gnm-style-chip-btn ${styleId === st.id ? 'active' : ''}`}
                     onClick={() => setStyleId(st.id)}
                     disabled={isGenerating}
                     title={st.fullLabel}
@@ -655,7 +987,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                     onClick={() => setCutoutShape(shape.id)}
                     disabled={isGenerating}
                   >
-                    {shape.label}
+                    {shape.shortLabel}
                   </button>
                 ))}
               </div>
@@ -665,66 +997,74 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
             <button
               type="button"
               className="gnm-btn primary gnm-cta-hero"
-              disabled={!isOnline || isGenerating}
+              disabled={!isOnline || isGenerating || planningScript}
               onClick={handleGenerate}
               data-testid="sticker-generate-cta"
             >
               {isGenerating
                 ? activeJob?.phaseLabel || `正在生成 ${count} 枚表情包…`
-                : `✨ 一键生成「${subjectDisplayName}」${count} 枚表情包`}
+                : planningScript
+                  ? 'AI 策划剧本中…'
+                  : `✨ 一键生成「${subjectDisplayName}」${count} 枚表情包`}
             </button>
 
-            {/* 轻量可折叠：预生成文案微调 */}
-            <button
-              type="button"
-              className="gnm-advanced-toggle"
-              onClick={() => setShowCaptionDrafts((v) => !v)}
-            >
-              <span>
-                自定义这 {count} 句文案（可选）
-                {editedDraftCount > 0 && (
-                  <span className="gnm-inline-count-tag">已改 {editedDraftCount} 句</span>
-                )}
-              </span>
-              <span>{showCaptionDrafts ? '收起 ▲' : '展开 ▼'}</span>
-            </button>
+            {/* 轻量可折叠：内置主题的预生成文案微调 */}
+            {scriptId !== 'custom' && (
+              <>
+                <button
+                  type="button"
+                  className="gnm-advanced-toggle"
+                  onClick={() => setShowCaptionDrafts((v) => !v)}
+                >
+                  <span>
+                    自定义这 {count} 句文案（可选）
+                    {editedDraftCount > 0 && (
+                      <span className="gnm-inline-count-tag">已改 {editedDraftCount} 句</span>
+                    )}
+                  </span>
+                  <span>{showCaptionDrafts ? '收起 ▲' : '展开 ▼'}</span>
+                </button>
 
-            {showCaptionDrafts && (
-              <div className="gnm-advanced-panel">
-                <div className="gnm-field-label">
-                  <span>生成前逐句微调（每句最多 14 字）</span>
-                  <button
-                    type="button"
-                    className="gnm-text-link"
-                    onClick={() => {
-                      setDraftCaptions(getScriptDefaultCaptions(scriptId, scripts, count));
-                      setCaptionsDirty(false);
-                    }}
-                  >
-                    恢复默认
-                  </button>
-                </div>
-                <div className="gnm-caption-draft-grid">
-                  {draftCaptions.slice(0, count).map((cap, idx) => (
-                    <div key={idx} className="gnm-caption-draft-item">
-                      <span className="gnm-caption-draft-idx">#{idx + 1}</span>
-                      <input
-                        type="text"
-                        className="gnm-input gnm-caption-draft-input"
-                        maxLength={14}
-                        value={cap}
-                        disabled={isGenerating}
-                        onChange={(e) => {
-                          const next = [...draftCaptions];
-                          next[idx] = e.target.value;
-                          setDraftCaptions(next);
-                          setCaptionsDirty(true);
+                {showCaptionDrafts && (
+                  <div className="gnm-advanced-panel">
+                    <div className="gnm-field-label">
+                      <span>生成前逐句微调（每句最多 14 字）</span>
+                      <button
+                        type="button"
+                        className="gnm-text-link"
+                        onClick={() => {
+                          setDraftCaptions(
+                            getScriptDefaultCaptions(scriptId, mergedBuiltinThemes, count)
+                          );
+                          setCaptionsDirty(false);
                         }}
-                      />
+                      >
+                        恢复默认
+                      </button>
                     </div>
-                  ))}
-                </div>
-              </div>
+                    <div className="gnm-caption-draft-grid">
+                      {draftCaptions.slice(0, count).map((cap, idx) => (
+                        <div key={idx} className="gnm-caption-draft-item">
+                          <span className="gnm-caption-draft-idx">#{idx + 1}</span>
+                          <input
+                            type="text"
+                            className="gnm-input gnm-caption-draft-input"
+                            maxLength={14}
+                            value={cap}
+                            disabled={isGenerating}
+                            onChange={(e) => {
+                              const next = [...draftCaptions];
+                              next[idx] = e.target.value;
+                              setDraftCaptions(next);
+                              setCaptionsDirty(true);
+                            }}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
             )}
 
             {/* 默认折叠：高级配置 */}
@@ -892,7 +1232,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
             )}
           </div>
 
-          {/* 右侧：渐进式直播生成 / 成品精修与海报舞台 */}
+          {/* 右侧：渐进式直播生成 / 成品精修、炫耀海报与微信试发舞台 */}
           <div className="gnm-sticky-stage">
             {activeJob && activeJob.status === 'running' ? (
               <div className="gnm-card gnm-control-stack" data-testid="sticker-live-progress">
@@ -923,7 +1263,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                   {Array.from({ length: activeJob.totalCount }).map((_, idx) => {
                     const readyItem = activeJob.items[idx];
                     const moldUrl = activeJob.moldUrls[idx];
-                    const draftCap = draftCaptions[idx] || `贴纸 #${idx + 1}`;
+                    const draftCap = liveJobDraftCaptions[idx] || `贴纸 #${idx + 1}`;
 
                     if (readyItem) {
                       return (
@@ -980,7 +1320,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                   </div>
 
                   <div className="gnm-stage-toolbar">
-                    <div className="gnm-stage-switcher" role="tablist">
+                    <div className="gnm-stage-switcher gnm-stage-switcher-3" role="tablist">
                       <button
                         type="button"
                         role="tab"
@@ -999,9 +1339,35 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                       >
                         🖼️ 炫耀海报
                       </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={stageView === 'wechat'}
+                        className={`gnm-segmented-btn ${stageView === 'wechat' ? 'active' : ''}`}
+                        onClick={() => setStageView('wechat')}
+                        data-testid="sticker-stage-tab-wechat"
+                      >
+                        💬 微信试发
+                      </button>
                     </div>
 
                     <div className="gnm-stage-quick-actions">
+                      <button
+                        type="button"
+                        className={`gnm-btn small ${showPackGifBanner ? 'primary' : ''}`}
+                        disabled={generatingPackGif}
+                        onClick={() => void handlePackGifAction(false)}
+                        data-testid="sticker-pack-gif-btn"
+                        title="0 算力将整套贴纸合成为连续变脸循环动图 (.gif)"
+                      >
+                        {generatingPackGif
+                          ? '合成动图中…'
+                          : activePack.packGifUrl
+                            ? showPackGifBanner
+                              ? '🎬 收起变脸 GIF'
+                              : '🎬 查看变脸 GIF'
+                            : '🎬 变脸合集 GIF'}
+                      </button>
                       <button
                         type="button"
                         className="gnm-btn primary small"
@@ -1022,29 +1388,82 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                   </div>
                 </div>
 
+                {/* 内联整套变脸合集 GIF 预览横幅 */}
+                {showPackGifBanner && activePackGifSrc && (
+                  <div className="gnm-pack-gif-banner" data-testid="sticker-pack-gif-banner">
+                    <div className="gnm-pack-gif-preview-frame">
+                      <img
+                        src={activePackGifSrc}
+                        alt={`${activePack.subjectLabel} 变脸合集 GIF`}
+                      />
+                    </div>
+                    <div className="gnm-pack-gif-info">
+                      <div className="gnm-card-title">
+                        <span>整套变脸合集 GIF</span>
+                        <span className="gnm-lab-badge">240×240 微信规格</span>
+                      </div>
+                      <div className="gnm-card-sub">
+                        {activePack.items.length} 枚表情连续变脸循环动图，一键打包 ZIP 时会自动收录为
+                        <code> 02_全套变脸动图.gif</code>。
+                      </div>
+                      <div className="gnm-pack-gif-actions">
+                        <a
+                          className="gnm-btn primary small"
+                          href={activePackGifSrc}
+                          download={`${activePack.subjectLabel}-${activePack.scriptTitle}-变脸合集.gif`}
+                        >
+                          📥 下载变脸 GIF
+                        </a>
+                        <button
+                          type="button"
+                          className="gnm-btn small"
+                          disabled={generatingPackGif}
+                          onClick={() => void handlePackGifAction(true)}
+                        >
+                          {generatingPackGif ? '合成中…' : '🔄 重新合成'}
+                        </button>
+                        <button
+                          type="button"
+                          className="gnm-btn small"
+                          onClick={() => setShowPackGifBanner(false)}
+                        >
+                          收起
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {stageView === 'stickers' ? (
                   <>
                     {editingItem && (
                       <StickerStudioEditor
                         item={editingItem}
                         itemIndex={editingItemIndex}
+                        subjectLabel={activePack.subjectLabel}
+                        initialTab={editorInitialTab}
                         defaultStyleConfig={activePack.defaultStyleConfig}
                         isOnline={isOnline}
                         saving={savingItem}
                         regenerating={regeneratingItem}
+                        generatingGif={generatingItemGif}
                         onClose={() => setEditingItemId(null)}
                         onSaveItem={handleSaveStudioItem}
                         onRegenerateItem={handleRegenerateStudioItem}
+                        onGenerateItemGif={handleGenerateStudioItemGif}
                       />
                     )}
 
                     <div className="gnm-four-grid">
                       {activePack.items.map((item) => {
                         const isSelected = editingItemId === item.id;
-                        const itemImgSrc = withStickerCacheBust(
-                          item.stickerUrl,
-                          item.updatedAt || posterVersion
-                        );
+                        const version = item.updatedAt || posterVersion;
+                        const staticImgSrc = withStickerCacheBust(item.stickerUrl, version);
+                        const gifImgSrc = item.gifUrl
+                          ? withStickerCacheBust(item.gifUrl, version)
+                          : '';
+                        const showingGif = Boolean(gifImgSrc && previewGifItemIds[item.id]);
+                        const displaySrc = showingGif ? gifImgSrc : staticImgSrc;
                         const isCopied = copiedId === item.id;
 
                         return (
@@ -1052,19 +1471,40 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                             key={item.id}
                             className={`gnm-sticker-card ${isSelected ? 'selected' : ''}`}
                           >
-                            <button
-                              type="button"
-                              className="gnm-sticker-checkerboard gnm-sticker-thumb-btn"
-                              onClick={() =>
-                                setEditingItemId((cur) => (cur === item.id ? null : item.id))
-                              }
-                              title="点击进入花字与贴纸精修"
-                            >
-                              <img src={itemImgSrc} alt={item.caption} />
-                              <span className="gnm-sticker-hover-hint">
-                                {isSelected ? '正在精修' : '点击精修'}
-                              </span>
-                            </button>
+                            <div className="gnm-sticker-thumb-wrap">
+                              <button
+                                type="button"
+                                className="gnm-sticker-checkerboard gnm-sticker-thumb-btn"
+                                onClick={() => openEditorForItem(item.id, 'craft')}
+                                title="点击进入花字与贴纸精修"
+                              >
+                                <img src={displaySrc} alt={item.caption} />
+                                <span className="gnm-sticker-hover-hint">
+                                  {isSelected ? '正在精修' : '点击精修'}
+                                </span>
+                              </button>
+
+                              {gifImgSrc && (
+                                <button
+                                  type="button"
+                                  className={`gnm-sticker-gif-badge ${showingGif ? 'playing' : ''}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setPreviewGifItemIds((prev) => ({
+                                      ...prev,
+                                      [item.id]: !prev[item.id],
+                                    }));
+                                  }}
+                                  title={
+                                    showingGif
+                                      ? '正在预览动态 GIF，点击切回静态白边 PNG'
+                                      : '已合成动态 GIF，点击立即预览动效'
+                                  }
+                                >
+                                  {showingGif ? 'GIF ▶' : 'GIF'}
+                                </button>
+                              )}
+                            </div>
 
                             <div className="gnm-sticker-card-footer">
                               <div className="gnm-sticker-caption-row">
@@ -1079,7 +1519,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                                   type="button"
                                   className={`gnm-mini-action-btn ${isCopied ? 'copied' : ''}`}
                                   onClick={() =>
-                                    void handleCopyImage(itemImgSrc, item.id, item.caption)
+                                    void handleCopyImage(staticImgSrc, item.id, item.caption)
                                   }
                                   title="复制透明 PNG 到剪贴板（可直接粘贴到微信）"
                                 >
@@ -1087,18 +1527,38 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                                 </button>
                                 <button
                                   type="button"
-                                  className={`gnm-mini-action-btn ${isSelected ? 'active' : ''}`}
-                                  onClick={() =>
-                                    setEditingItemId((cur) => (cur === item.id ? null : item.id))
-                                  }
+                                  className={`gnm-mini-action-btn ${
+                                    isSelected && editorInitialTab !== 'gif' ? 'active' : ''
+                                  }`}
+                                  onClick={() => openEditorForItem(item.id, 'craft')}
                                 >
                                   ✏️ 精修
                                 </button>
+                                <button
+                                  type="button"
+                                  className={`gnm-mini-action-btn icon-only ${
+                                    isSelected && editorInitialTab === 'gif'
+                                      ? 'active'
+                                      : item.gifUrl
+                                        ? 'has-gif'
+                                        : ''
+                                  }`}
+                                  onClick={() => openEditorForItem(item.id, 'gif')}
+                                  title={
+                                    item.gifUrl
+                                      ? '查看或重新合成动态 GIF 动效'
+                                      : '制作动态 GIF 微信表情（0 算力秒出）'
+                                  }
+                                >
+                                  🎬
+                                </button>
                                 <a
                                   className="gnm-mini-action-btn icon-only"
-                                  href={itemImgSrc}
-                                  download={`${activePack.subjectLabel}-${item.caption}.png`}
-                                  title="下载高清 PNG"
+                                  href={displaySrc}
+                                  download={`${activePack.subjectLabel}-${item.caption}.${
+                                    showingGif ? 'gif' : 'png'
+                                  }`}
+                                  title={showingGif ? '下载动态 GIF' : '下载高清 PNG'}
                                 >
                                   ↓
                                 </a>
@@ -1109,7 +1569,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                       })}
                     </div>
                   </>
-                ) : (
+                ) : stageView === 'poster' ? (
                   <div className="gnm-poster-stage" data-testid="sticker-poster-stage">
                     <div className="gnm-poster-theme-bar">
                       <span className="gnm-poster-theme-label">海报皮肤：</span>
@@ -1168,6 +1628,13 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                       </button>
                     </div>
                   </div>
+                ) : (
+                  <WechatStickerPreview
+                    pack={activePack}
+                    cacheVersion={posterVersion}
+                    copiedId={copiedId}
+                    onCopyImage={handleCopyImage}
+                  />
                 )}
 
                 {filteredPacks.length > 0 && (
@@ -1221,9 +1688,9 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
               </div>
             ) : (
               <div className="gnm-empty-box">
-                选一个主题与贴纸底形，点左侧{' '}
+                选一个爆款主题（或试试 <strong>✨ AI 一句话定制</strong>），点左侧{' '}
                 <strong>「✨ 一键生成表情包」</strong>
-                ，实时见证 3D 骨相定型并产出带白边与网感花字的透明 PNG 表情包和炫耀海报。
+                ，实时见证 3D 骨相定型，并支持动图 GIF 合成、炫耀海报与微信群聊试发。
               </div>
             )}
           </div>

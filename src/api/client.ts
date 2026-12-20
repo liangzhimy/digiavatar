@@ -17,7 +17,10 @@ import type {
   GnmStudioPackType,
   GnmVideoTransferRecord,
   GnmWorkerHealth,
+  StickerCustomSlotDraft,
+  StickerGifMotion,
   StickerPosterTheme,
+  StickerScriptPlanResponse,
   StickerStyleConfig,
 } from '../types/gnmLab.js';
 import type {
@@ -1615,6 +1618,8 @@ export const api = {
     styleId: GnmStickerStyleId;
     count?: 4 | 8;
     customCaptions?: string[];
+    customTitle?: string;
+    customSlots?: StickerCustomSlotDraft[];
     styleConfig?: Partial<StickerStyleConfig>;
     posterTheme?: StickerPosterTheme;
   }) =>
@@ -1631,6 +1636,8 @@ export const api = {
     styleId: GnmStickerStyleId;
     count?: 4 | 8;
     customCaptions?: string[];
+    customTitle?: string;
+    customSlots?: StickerCustomSlotDraft[];
     styleConfig?: Partial<StickerStyleConfig>;
     posterTheme?: StickerPosterTheme;
   }) =>
@@ -1638,6 +1645,41 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  planGnmStickerScript: (payload: {
+    idea: string;
+    count?: 4 | 8;
+    personaId?: string;
+  }) =>
+    requestJson<{ plan: StickerScriptPlanResponse }>(
+      '/api/labs/gnm/products/stickers/plan-script',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  generateGnmStickerItemGif: (
+    packId: string,
+    itemId: string,
+    payload?: { motion?: StickerGifMotion }
+  ) =>
+    requestJson<{ pack: GnmStickerPackRecord; item: GnmStickerItem; gifUrl: string }>(
+      `/api/labs/gnm/products/stickers/${encodeURIComponent(packId)}/items/${encodeURIComponent(itemId)}/gif`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload || {}),
+      }
+    ),
+
+  generateGnmStickerPackGif: (packId: string, payload?: { frameDelayMs?: number }) =>
+    requestJson<{ pack: GnmStickerPackRecord; packGifUrl: string }>(
+      `/api/labs/gnm/products/stickers/${encodeURIComponent(packId)}/pack-gif`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload || {}),
+      }
+    ),
 
   getGnmStickerPackJob: (jobId: string) =>
     requestJson<{ job: GnmStickerJobStatus }>(

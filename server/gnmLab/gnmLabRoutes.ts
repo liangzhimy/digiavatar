@@ -17,8 +17,11 @@ import {
 } from './gnmLabService.js';
 import {
   deleteGnmStickerPack,
+  generateGnmStickerItemGif,
+  generateGnmStickerPackGif,
   getGnmProductsOverview,
   getGnmStickerPackJob,
+  planCustomStickerScript,
   regenerateGnmStickerItem,
   runGnmMirrorSession,
   runGnmPoseStealShoot,
@@ -319,6 +322,27 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
     }
   });
 
+  app.post('/api/labs/gnm/products/stickers/plan-script', async (req, res) => {
+    try {
+      const idea = typeof req.body?.idea === 'string' ? req.body.idea.trim() : '';
+      if (!idea) {
+        res.status(400).json({ error: '请输入一句表情包创意' });
+        return;
+      }
+      const plan = await planCustomStickerScript(
+        {
+          idea,
+          count: req.body?.count === 8 ? 8 : 4,
+          personaId: typeof req.body?.personaId === 'string' ? req.body.personaId : undefined,
+        },
+        deps
+      );
+      res.json({ plan });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'AI 剧本策划失败' });
+    }
+  });
+
   app.post('/api/labs/gnm/products/stickers', async (req, res) => {
     try {
       const pack = await runGnmStickerPack(
@@ -333,6 +357,9 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
           customCaptions: Array.isArray(req.body?.customCaptions)
             ? req.body.customCaptions
             : undefined,
+          customTitle:
+            typeof req.body?.customTitle === 'string' ? req.body.customTitle : undefined,
+          customSlots: Array.isArray(req.body?.customSlots) ? req.body.customSlots : undefined,
           styleConfig:
             req.body?.styleConfig && typeof req.body.styleConfig === 'object'
               ? req.body.styleConfig
@@ -362,6 +389,9 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
           customCaptions: Array.isArray(req.body?.customCaptions)
             ? req.body.customCaptions
             : undefined,
+          customTitle:
+            typeof req.body?.customTitle === 'string' ? req.body.customTitle : undefined,
+          customSlots: Array.isArray(req.body?.customSlots) ? req.body.customSlots : undefined,
           styleConfig:
             req.body?.styleConfig && typeof req.body.styleConfig === 'object'
               ? req.body.styleConfig
@@ -459,6 +489,45 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
       res.json(result);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '单枚表情重拍失败';
+      const status = msg.includes('未找到') ? 404 : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.post('/api/labs/gnm/products/stickers/:packId/items/:itemId/gif', async (req, res) => {
+    try {
+      const packId = String(req.params.packId || '').trim();
+      const itemId = String(req.params.itemId || '').trim();
+      const result = await generateGnmStickerItemGif(
+        {
+          packId,
+          itemId,
+          motion: typeof req.body?.motion === 'string' ? req.body.motion : undefined,
+        },
+        deps
+      );
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '合成单枚贴纸动图 GIF 失败';
+      const status = msg.includes('未找到') ? 404 : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.post('/api/labs/gnm/products/stickers/:packId/pack-gif', async (req, res) => {
+    try {
+      const packId = String(req.params.packId || '').trim();
+      const result = await generateGnmStickerPackGif(
+        {
+          packId,
+          frameDelayMs:
+            typeof req.body?.frameDelayMs === 'number' ? req.body.frameDelayMs : undefined,
+        },
+        deps
+      );
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '合成合集动图 GIF 失败';
       const status = msg.includes('未找到') ? 404 : 500;
       res.status(status).json({ error: msg });
     }

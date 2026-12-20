@@ -20,9 +20,13 @@ import {
 } from '../gnmLab/gnmLabService.js';
 import {
   deleteGnmStickerPack,
+  generateGnmStickerItemGif,
+  generateGnmStickerPackGif,
   getGnmProductsOverview,
   getGnmStickerPackJob,
+  planCustomStickerScript,
   regenerateGnmStickerItem,
+  renderAnimatedStickerGif,
   renderStickerCardPng,
   renderStickerPosterPng,
   runGnmMirrorSession,
@@ -30,14 +34,17 @@ import {
   runGnmStickerPack,
   savePoseStealToPhotoShoot,
   startGnmStickerPackJob,
+  STICKER_GIF_MOTIONS,
   suggestDecalForMood,
   updateGnmStickerItem,
   updateGnmStickerPoster,
   type StickerCaptionStyle,
   type StickerCutoutShape,
   type StickerDecalId,
+  type StickerGifMotion,
   type StickerPosterTheme,
 } from '../gnmLab/gnmProductsService.js';
+import { GNM_ALLOWED_EXPRESSIONS } from '../gnmLab/stickerScriptPlanner.js';
 import {
   probeGnmWorkerHealth,
   resolveGnmWorkerBaseUrl,
@@ -685,12 +692,16 @@ test('GNM 实验产品 A / B / C 门禁 5：爆款偷神态 + 表情包贴纸海
       true
     );
 
-    // 概览查询正常
+    // 概览查询正常（7 款内置剧本 + 6 款 GIF 动效）
     const prodOv = getGnmProductsOverview(deps);
     assert.equal(prodOv.poseSteals.length, 1);
     assert.equal(prodOv.stickerPacks.length, 1);
     assert.equal(prodOv.mirrorSessions.length, 1);
-    assert.equal(prodOv.catalogs.stickerScripts.length, 4);
+    assert.equal(prodOv.catalogs.stickerScripts.length, 7);
+    const scriptIds = new Set(prodOv.catalogs.stickerScripts.map((s) => s.id));
+    for (const id of ['office', 'romance', 'blogger', 'festival', 'gossip', 'unhinged', 'livestream']) {
+      assert.equal(scriptIds.has(id as never), true, `内置剧本目录应包含 ${id}`);
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -993,6 +1004,301 @@ test('GNM 表情包工厂 V2 门禁：真透明白边抠图 + 6花字实时精�
     assert.deepEqual(delRes, { ok: true, packId: pack.id });
     assert.equal(getGnmProductsOverview(deps).stickerPacks.length, 0);
     assert.throws(() => deleteGnmStickerPack(pack.id, deps), /未找到/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('GNM 表情包工厂 Iter2 门禁：AI剧本策划师 + 2款新画风Overlay + 6动效单枚GIF与合集变脸GIF', async () => {
+  // 1. 校验 2 款新画风 + AI 剧本策划师 Overlay .md 全部从磁盘动态加载
+  const crayonPrompt = renderGnmLabPromptFromDisk({
+    templateName: 'gnm-sticker-crayon-doodle',
+    slots: {
+      YAW_DEG: '-18',
+      PITCH_DEG: '4',
+      ROLL_DEG: '6',
+      EXPRESSION_DESC: 'warm cozy crayon smile',
+      CAPTION_TEXT: '贴贴求抱抱',
+    },
+  });
+  assert.match(crayonPrompt, /#FFFFFF/);
+  assert.match(crayonPrompt, /crayon/i);
+  assert.match(crayonPrompt, /yaw -18°/);
+
+  const pixelPrompt = renderGnmLabPromptFromDisk({
+    templateName: 'gnm-sticker-retro-pixel',
+    slots: {
+      YAW_DEG: '22',
+      PITCH_DEG: '-5',
+      ROLL_DEG: '-4',
+      EXPRESSION_DESC: 'retro arcade wink grin',
+      CAPTION_TEXT: '已通关！',
+    },
+  });
+  assert.match(pixelPrompt, /pixel-art/i);
+  assert.match(pixelPrompt, /#FFFFFF/);
+  assert.match(pixelPrompt, /yaw 22°/);
+
+  const plannerPrompt = renderGnmLabPromptFromDisk({
+    templateName: 'gnm-sticker-script-planner',
+    slots: {
+      IDEA: '猫奴吸猫日常',
+      COUNT: '4',
+      PERSONA_CONTEXT: '小甜甜',
+      ALLOWED_EXPRESSIONS: GNM_ALLOWED_EXPRESSIONS.join(', '),
+      ALLOWED_DECALS: 'none, sparkle, heart',
+    },
+  });
+  assert.match(plannerPrompt, /猫奴吸猫日常/);
+  assert.match(plannerPrompt, /SMILE_WIDE/);
+
+  // 2. 校验 AI 剧本策划师：LLM 模式（含非法角度与枚举清洗）+ 无密钥 Fallback 模式
+  const allowedExprSet = new Set<string>(GNM_ALLOWED_EXPRESSIONS);
+  const llmPlan = await planCustomStickerScript(
+    { idea: '打工人周末咖啡探店', count: 4, personaId: 'p-xt' },
+    {
+      loadStoreFn: () => makeMockStore(),
+      llmCallFn: async (renderedPrompt) => {
+        assert.match(renderedPrompt, /小甜甜/, '绑定 personaId 时应注入人设上下文');
+        return [
+          '```json',
+          JSON.stringify({
+            title: '周末咖啡探店实录',
+            subtitle: '早C续命与甜品狂喜',
+            slots: [
+              {
+                caption: '早C续命成功',
+                moodLabel: '元气绽放',
+                exprDesc: 'bright energized morning smile',
+                expressionPreset: 'SMILE_WIDE',
+                yawDeg: 18,
+                pitchDeg: -6,
+                rollDeg: 5,
+                expressionIntensity: 1.05,
+                decal: 'sparkle',
+              },
+              {
+                caption: '这杯绝了！',
+                moodLabel: '惊艳睁眼',
+                exprDesc: 'wide-eyed impressed reaction',
+                expressionPreset: 'TOTALLY_INVALID_PRESET',
+                yawDeg: 999,
+                pitchDeg: -99,
+                rollDeg: 80,
+                expressionIntensity: 9.9,
+                decal: 'invalid-decal',
+              },
+              {
+                caption: '减肥明天再说',
+                moodLabel: '调皮吐舌',
+                exprDesc: 'cheeky playful tongue peek',
+                expressionPreset: 'TONGUE_CENTER',
+                yawDeg: -22,
+                pitchDeg: 4,
+                rollDeg: -8,
+                expressionIntensity: 0.95,
+                decal: 'music',
+              },
+              {
+                caption: '再来一杯！',
+                moodLabel: '俏皮眨眼',
+                exprDesc: 'cheerful playful wink',
+                expressionPreset: 'WINK_LEFT',
+                yawDeg: -16,
+                pitchDeg: 2,
+                rollDeg: 6,
+                expressionIntensity: 1.0,
+                decal: 'fire',
+              },
+            ],
+          }),
+          '```',
+        ].join('\n');
+      },
+    }
+  );
+  assert.equal(llmPlan.source, 'llm');
+  assert.equal(llmPlan.title, '周末咖啡探店实录');
+  assert.equal(llmPlan.slots.length, 4);
+  assert.equal(allowedExprSet.has(llmPlan.slots[1]!.expressionPreset), true, '非法枚举应被清洗为合法 GNM 预设');
+  assert.equal(llmPlan.slots[1]!.yawDeg, 35, 'yawDeg 超界应夹紧至 35');
+  assert.equal(llmPlan.slots[1]!.pitchDeg, -15, 'pitchDeg 超界应夹紧至 -15');
+  assert.equal(llmPlan.slots[1]!.rollDeg, 12, 'rollDeg 超界应夹紧至 12');
+  assert.equal(llmPlan.slots[1]!.expressionIntensity, 1.3, 'intensity 超界应夹紧至 1.3');
+
+  const fallbackPlan = await planCustomStickerScript(
+    { idea: '猫奴铲屎官吸猫日常', count: 8 },
+    {
+      getSettingsFn: () =>
+        ({
+          agentProvider: 'openai',
+          openaiApiKey: '',
+          openaiBaseUrl: '',
+          openaiModel: '',
+          deepseekApiKey: '',
+          deepseekBaseUrl: '',
+          deepseekModel: '',
+        }) as unknown as ProviderSettings,
+    }
+  );
+  assert.equal(fallbackPlan.source, 'fallback');
+  assert.equal(fallbackPlan.slots.length, 8);
+  assert.match(fallbackPlan.title, /铲屎官|吸宠/);
+  for (const slot of fallbackPlan.slots) {
+    assert.equal(allowedExprSet.has(slot.expressionPreset), true);
+  }
+
+  // 3. 校验全部 6 种动效的单枚动图 GIF 均输出真多帧动画 GIF
+  const syntheticPortraitSvg = Buffer.from(
+    `<svg width="256" height="256" xmlns="http://www.w3.org/2000/svg">
+      <rect width="256" height="256" fill="#FFFFFF"/>
+      <ellipse cx="128" cy="116" rx="56" ry="66" fill="#F2C6A0"/>
+      <ellipse cx="128" cy="204" rx="72" ry="36" fill="#E07A5F"/>
+    </svg>`
+  );
+  const portraitBuf = await sharp(syntheticPortraitSvg).png().toBuffer();
+  const dieCutSticker = await renderStickerCardPng(portraitBuf, '早C续命成功', {
+    cutoutShape: 'die-cut',
+    captionStyle: 'meme-pop',
+    decal: 'sparkle',
+  });
+
+  assert.equal(STICKER_GIF_MOTIONS.length, 6);
+  const allMotions: StickerGifMotion[] = ['bounce', 'wiggle', 'shake', 'pulse', 'pop-in', 'party'];
+  for (const motion of allMotions) {
+    const gifBuf = await renderAnimatedStickerGif(dieCutSticker, motion, 240);
+    const meta = await sharp(gifBuf, { animated: true }).metadata();
+    assert.equal(meta.format, 'gif', `motion=${motion} 应输出标准 GIF`);
+    assert.equal(meta.width, 240);
+    assert.equal(meta.pageHeight, 240);
+    assert.ok((meta.pages ?? 0) >= 8, `motion=${motion} 应包含 >=8 帧，实际=${meta.pages}`);
+    assert.ok(gifBuf.length < 500_000, `motion=${motion} 体积应 <500KB 符合微信规范，实际=${gifBuf.length}`);
+  }
+
+  // 4. 端到端链路：AI 定制剧本 + 手绘蜡笔新画风生成套装 + 单枚动图 GIF + 合集变脸 GIF
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-gnm-stk-iter2-'));
+  const labDir = path.join(tmpDir, 'gnm-lab');
+  const tunnelFile = path.join(tmpDir, 'current_gnm_tunnel_url.txt');
+  saveGnmWorkerBaseUrl('http://mock-gnm.local:8190', tunnelFile);
+
+  const mockStore = makeMockStore();
+  const capturedPrompts: string[] = [];
+  let genSeq = 0;
+
+  const mockFetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith('/gnm/fit-identity')) {
+      return new Response(
+        JSON.stringify({
+          quality: 'fast',
+          identity: Array.from({ length: 253 }, () => 0.04),
+          expression: Array.from({ length: 383 }, () => 0),
+          rotations: [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]],
+          translation: [0, 0, 0.65],
+          poseDeg: { yaw: 0, pitch: 0, roll: 0 },
+          vertexCount: 17821,
+          overlayPngBase64: TINY_PNG_B64,
+          landmarksPngBase64: TINY_PNG_B64,
+          canonicalClayPngBase64: TINY_PNG_B64,
+          canonicalDepthPngBase64: TINY_PNG_B64,
+          objText: 'v 0 0 0\nf 1 1 1\n',
+          openxr: { top: [], weights68: Array(68).fill(0) },
+          timingSec: 1.2,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.endsWith('/gnm/render-prior')) {
+      return new Response(
+        JSON.stringify({
+          clayPngBase64: TINY_PNG_B64,
+          depthPngBase64: TINY_PNG_B64,
+          normalPngBase64: TINY_PNG_B64,
+          effectiveIdentity: Array.from({ length: 253 }, () => 0.04),
+          openxr: { top: [], weights68: Array(68).fill(0) },
+          timingSec: 0.2,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected mock URL: ${url}`);
+  }) as typeof fetch;
+
+  const deps: GnmLabDeps = {
+    labDir,
+    tunnelFile,
+    fetchFn: mockFetch,
+    loadStoreFn: () => mockStore,
+    mutateStoreFn: (mutator) => mutator(mockStore),
+    getSettingsFn: () => ({} as ProviderSettings),
+    loadImageBufferFn: async () => portraitBuf,
+    generateImageFn: async (params) => {
+      genSeq += 1;
+      capturedPrompts.push(params.prompt);
+      return {
+        imageUrl: `/media/iter2-${genSeq}.png`,
+        modelLabel: 'mock-iter2',
+        aspectRatio: params.aspectRatio,
+      };
+    },
+  };
+
+  try {
+    const customPack = await runGnmStickerPack(
+      {
+        personaId: 'p-xt',
+        scriptId: 'custom',
+        styleId: 'crayon-doodle',
+        count: 4,
+        customTitle: llmPlan.title,
+        customSlots: llmPlan.slots,
+      },
+      deps
+    );
+    assert.equal(customPack.scriptId, 'custom');
+    assert.equal(customPack.scriptTitle, '周末咖啡探店实录');
+    assert.equal(customPack.styleId, 'crayon-doodle');
+    assert.equal(customPack.styleTitle, '手绘蜡笔涂鸦');
+    assert.equal(customPack.items.length, 4);
+    assert.equal(customPack.items[0]?.caption, '早C续命成功');
+    assert.equal(customPack.items[2]?.caption, '减肥明天再说');
+    assert.match(capturedPrompts[0] || '', /crayon/i, '应动态加载 crayon-doodle 外带模板');
+
+    // 单枚动图 GIF（0 GPU）
+    const genCountBeforeGif = genSeq;
+    const itemGifRes = await generateGnmStickerItemGif(
+      {
+        packId: customPack.id,
+        itemId: customPack.items[0]!.id,
+        motion: 'party',
+      },
+      deps
+    );
+    assert.equal(genSeq, genCountBeforeGif, '合成动图 GIF 必须 0 次生图调用');
+    assert.match(itemGifRes.gifUrl, /^\/gnm-lab-media\/stickers\/.+-party-.+\.gif$/);
+    assert.equal(itemGifRes.item.gifMotion, 'party');
+    const itemGifPath = path.join(labDir, itemGifRes.gifUrl.replace('/gnm-lab-media/', ''));
+    assert.equal(fs.existsSync(itemGifPath), true);
+    const itemGifMeta = await sharp(fs.readFileSync(itemGifPath), { animated: true }).metadata();
+    assert.equal(itemGifMeta.format, 'gif');
+    assert.ok((itemGifMeta.pages ?? 0) >= 6, `单枚动图应为多帧 GIF，实际=${itemGifMeta.pages}`);
+
+    // 合集变脸 GIF（0 GPU）
+    const packGifRes = await generateGnmStickerPackGif(
+      {
+        packId: customPack.id,
+        frameDelayMs: 640,
+      },
+      deps
+    );
+    assert.equal(genSeq, genCountBeforeGif, '合成合集 GIF 必须 0 次生图调用');
+    assert.match(packGifRes.packGifUrl, /^\/gnm-lab-media\/stickers\/.+-pack-.+\.gif$/);
+    assert.equal(packGifRes.pack.packGifUrl, packGifRes.packGifUrl);
+    const packGifPath = path.join(labDir, packGifRes.packGifUrl.replace('/gnm-lab-media/', ''));
+    assert.equal(fs.existsSync(packGifPath), true);
+    const packGifMeta = await sharp(fs.readFileSync(packGifPath), { animated: true }).metadata();
+    assert.equal(packGifMeta.format, 'gif');
+    assert.ok((packGifMeta.pages ?? 0) >= 4, `合集变脸 GIF 应包含 >=4 帧，实际=${packGifMeta.pages}`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -22,7 +22,7 @@ SCENE & ATMOSPHERE: {{SCENE_NOTE}}.
 TECHNICAL QUALITY: Shot on 85mm full-frame prime lens, natural shallow depth of field, authentic filmic color grading, clean composition, single subject only, zero text, zero watermarks.
 <!-- template:gnm-pose-steal-shoot:end -->
 
-## A. 爆款真人 / IP 表情包工厂（三档画风）
+## A. 爆款真人 / IP 表情包工厂（五档画风）
 
 <!-- template:gnm-sticker-realistic:start -->
 Expressive close-up social media sticker portrait of the exact person from <Picture 1> on a clean solid pure white studio backdrop (#FFFFFF) for easy sticker cutout.
@@ -41,6 +41,18 @@ Adorable Pop-Mart blind-box 3D vinyl toy chibi sticker portrait inspired by the 
 EXPRESSION & POSE LOCK (HIGHEST PRIORITY): Retain <Picture 1>'s signature hairstyle, color palette, and cute recognizable vibe while strictly matching the head tilt (yaw {{YAW_DEG}}°, pitch {{PITCH_DEG}}°, roll {{ROLL_DEG}}°) and expressive emotion ({{EXPRESSION_DESC}}) shown in the 3D clay bust <Picture 2> and depth map <Picture 3>.
 COMPOSITION & STYLE: Soft matte PVC & smooth subsurface-scattering 3D designer toy aesthetic, studio softbox rim light, centered head-and-shoulders framing with generous white margin, super cute expressive mood for "{{CAPTION_TEXT}}". Strictly NO text, NO letters, NO watermarks inside the image.
 <!-- template:gnm-sticker-chibi-3d:end -->
+
+<!-- template:gnm-sticker-crayon-doodle:start -->
+Healing Xiaohongshu-viral hand-drawn oil-pastel and soft crayon doodle sticker portrait of the person from <Picture 1> on a clean solid pure white background (#FFFFFF).
+EXPRESSION & POSE LOCK (HIGHEST PRIORITY): Keep <Picture 1>'s recognizable likeness, signature hairstyle, and personal charm while strictly matching the exact head tilt (yaw {{YAW_DEG}}°, pitch {{PITCH_DEG}}°, roll {{ROLL_DEG}}°) and vivid emotion ({{EXPRESSION_DESC}}) from the 3D clay guide <Picture 2> and depth map <Picture 3>.
+COMPOSITION & STYLE: Cozy artisanal hand-sketched colored-pencil and soft oil-pastel crayon texture, charming slightly organic grainy outlines, warm rosy cheeks, inviting storybook watercolor-and-crayon palette with tactile paper-friendly coloring, tight centered head-and-shoulders framing with generous pure white margin (#FFFFFF) around hair and shoulders for clean sticker die-cut, unmistakable joyful/expressive mood for "{{CAPTION_TEXT}}". Strictly NO text, NO letters, NO speech bubbles, NO watermarks inside the image itself.
+<!-- template:gnm-sticker-crayon-doodle:end -->
+
+<!-- template:gnm-sticker-retro-pixel:start -->
+Crisp 32-bit retro pixel-art indie game avatar sticker portrait inspired by the person from <Picture 1> on a clean solid pure white background (#FFFFFF).
+EXPRESSION & POSE LOCK (HIGHEST PRIORITY): Retain <Picture 1>'s recognizable facial character, hairstyle silhouette, and signature vibe while strictly matching the head angle (yaw {{YAW_DEG}}°, pitch {{PITCH_DEG}}°, roll {{ROLL_DEG}}°) and clear expressive emotion ({{EXPRESSION_DESC}}) shown in the 3D clay bust <Picture 2> and depth map <Picture 3>.
+COMPOSITION & STYLE: Authentic modern 32-bit pixel-art character portrait with sharp grid-aligned pixel clusters, bold clean dark-ink pixel outline, vibrant nostalgic GBA/SNES arcade color palette with crisp pixel highlights and readable eye/mouth emotion, tight centered head-and-shoulders framing with generous solid pure white margin (#FFFFFF) for clean die-cut sticker extraction, vivid vibe matching "{{CAPTION_TEXT}}". Strictly NO text, NO letters, NO UI frames, NO speech bubbles, NO watermarks inside the image itself.
+<!-- template:gnm-sticker-retro-pixel:end -->
 
 ## B. 3D 多角度形象魔镜（发型 / 发色 / 立体试妆 / 配饰三视角）
 

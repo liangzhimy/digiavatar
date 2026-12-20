@@ -41,18 +41,39 @@ import {
   type StickerTextPosition,
   type StickerTextSize,
 } from './stickerComposer.js';
+import {
+  normalizeStickerGifMotion,
+  renderAnimatedStickerGif,
+  renderPackFlipbookGif,
+  STICKER_GIF_MOTIONS,
+  type StickerGifMotion,
+} from './stickerGifEngine.js';
+import {
+  planCustomStickerScript,
+  sanitizeStickerSlotDraft,
+  type StickerCustomSlotDraft,
+  type StickerScriptPlanResponse,
+} from './stickerScriptPlanner.js';
 
 export {
   DEFAULT_STICKER_STYLE_CONFIG,
+  normalizeStickerGifMotion,
   normalizeStickerPosterTheme,
   normalizeStickerStyleConfig,
+  planCustomStickerScript,
+  renderAnimatedStickerGif,
+  renderPackFlipbookGif,
   renderStickerCardPng,
   renderStickerPosterPng,
+  STICKER_GIF_MOTIONS,
   suggestDecalForMood,
   type StickerCaptionStyle,
+  type StickerCustomSlotDraft,
   type StickerCutoutShape,
   type StickerDecalId,
+  type StickerGifMotion,
   type StickerPosterTheme,
+  type StickerScriptPlanResponse,
   type StickerStyleConfig,
   type StickerTextPosition,
   type StickerTextSize,
@@ -60,12 +81,26 @@ export {
 
 // ============================================================================
 // 产品 C：爆款图偷机位 & 偷表情
-// 产品 A：爆款真人 / IP 表情包工厂（含白边花字贴纸 + 炫耀海报）
+// 产品 A：爆款真人 / IP 表情包工厂（含白边花字贴纸 + 炫耀海报 + 动图 GIF + AI 剧本策划）
 // 产品 B：3D 多角度形象魔镜（正面/左 30°/右 45° 三视角 + 3D 骨相诊断 & 托尼沟通卡）
 // ============================================================================
 
-export type GnmStickerScriptId = 'office' | 'romance' | 'blogger' | 'festival';
-export type GnmStickerStyleId = 'realistic' | 'film-anime' | 'chibi-3d';
+export type GnmStickerScriptId =
+  | 'office'
+  | 'romance'
+  | 'blogger'
+  | 'festival'
+  | 'gossip'
+  | 'unhinged'
+  | 'livestream'
+  | 'custom';
+export type BuiltinGnmStickerScriptId = Exclude<GnmStickerScriptId, 'custom'>;
+export type GnmStickerStyleId =
+  | 'realistic'
+  | 'film-anime'
+  | 'chibi-3d'
+  | 'crayon-doodle'
+  | 'retro-pixel';
 export type GnmMirrorCategory = 'hairstyle' | 'makeup' | 'accessory';
 
 export interface GnmPoseStealRecord {
@@ -94,6 +129,8 @@ export interface GnmStickerItem {
   rawImageUrl: string;
   stickerUrl: string;
   clayUrl: string;
+  gifUrl?: string;
+  gifMotion?: StickerGifMotion;
   expressionPreset?: string;
   yawDeg?: number;
   pitchDeg?: number;
@@ -114,6 +151,7 @@ export interface GnmStickerPackRecord {
   styleTitle: string;
   items: GnmStickerItem[];
   posterUrl: string;
+  packGifUrl?: string;
   posterTheme?: StickerPosterTheme;
   defaultStyleConfig?: StickerStyleConfig;
   modelLabel?: string;
@@ -178,10 +216,11 @@ interface StickerSlotSpec {
   rollDeg: number;
   expressionPreset: string;
   expressionIntensity: number;
+  decal?: StickerDecalId;
 }
 
 export const STICKER_SCRIPTS: Record<
-  GnmStickerScriptId,
+  BuiltinGnmStickerScriptId,
   { title: string; subtitle: string; slots: StickerSlotSpec[] }
 > = {
   office: {
@@ -528,6 +567,264 @@ export const STICKER_SCRIPTS: Record<
       },
     ],
   },
+  gossip: {
+    title: '吃瓜闺蜜吐槽局',
+    subtitle: '闺蜜小群高频神态 · 细说展开、我先笑为敬、别太离谱',
+    slots: [
+      {
+        caption: '细说展开讲讲',
+        moodLabel: '八卦眯眼',
+        exprDesc: 'eager curious squinting gossip lean-in glance',
+        yawDeg: 24,
+        pitchDeg: 4,
+        rollDeg: -5,
+        expressionPreset: 'SQUINT',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '我先笑为敬',
+        moodLabel: '仰头爆笑',
+        exprDesc: 'unrestrained joyful open-mouth laugh tilting back',
+        yawDeg: -18,
+        pitchDeg: -8,
+        rollDeg: 6,
+        expressionPreset: 'SMILE_WIDE',
+        expressionIntensity: 1.1,
+      },
+      {
+        caption: '姐很冷静',
+        moodLabel: '淡定抿嘴',
+        exprDesc: 'poised unbothered slight lip tuck cool gaze',
+        yawDeg: 14,
+        pitchDeg: -3,
+        rollDeg: -3,
+        expressionPreset: 'LIPS_ROLL_IN',
+        expressionIntensity: 0.9,
+      },
+      {
+        caption: '别太离谱',
+        moodLabel: '皱眉无语',
+        exprDesc: 'dramatic skeptical furrowed brow side-eye disgust',
+        yawDeg: -22,
+        pitchDeg: 4,
+        rollDeg: -6,
+        expressionPreset: 'DISGUST',
+        expressionIntensity: 0.95,
+      },
+      {
+        caption: '真的假的？',
+        moodLabel: '惊掉下巴',
+        exprDesc: 'wide-eyed amazed jaw-drop shocked disbelief',
+        yawDeg: 12,
+        pitchDeg: 2,
+        rollDeg: 5,
+        expressionPreset: 'SURPRISE',
+        expressionIntensity: 1.1,
+      },
+      {
+        caption: '吃瓜群众',
+        moodLabel: '俏皮吹气',
+        exprDesc: 'amused playful puffed cheeks spectator grin',
+        yawDeg: -26,
+        pitchDeg: 4,
+        rollDeg: 7,
+        expressionPreset: 'BLOW',
+        expressionIntensity: 0.95,
+      },
+      {
+        caption: '懂的都懂',
+        moodLabel: '意味深长 Wink',
+        exprDesc: 'knowing mischievous wink with sly confident smile',
+        yawDeg: 20,
+        pitchDeg: 4,
+        rollDeg: -6,
+        expressionPreset: 'WINK_LEFT',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '笑发财了',
+        moodLabel: '俏皮吐舌笑',
+        exprDesc: 'hilarious cheeky laughing expression with slight tongue peek',
+        yawDeg: -14,
+        pitchDeg: -4,
+        rollDeg: 8,
+        expressionPreset: 'TONGUE_CENTER',
+        expressionIntensity: 1.0,
+      },
+    ],
+  },
+  unhinged: {
+    title: '优雅发疯反差包',
+    subtitle: '礼貌崩坏文学 · 体面人、微笑警告、情绪很稳定、已读乱回',
+    slots: [
+      {
+        caption: '体面人',
+        moodLabel: '标准假笑',
+        exprDesc: 'overly polite rigidly composed graceful smile',
+        yawDeg: 6,
+        pitchDeg: 0,
+        rollDeg: 3,
+        expressionPreset: 'HAPPY',
+        expressionIntensity: 0.95,
+      },
+      {
+        caption: '问题不大',
+        moodLabel: '绷住抿嘴',
+        exprDesc: 'tightly pressed rolled-in lips barely holding composure',
+        yawDeg: -14,
+        pitchDeg: 5,
+        rollDeg: -4,
+        expressionPreset: 'LIPS_ROLL_IN',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '谢邀勿扰',
+        moodLabel: '高冷侧颜',
+        exprDesc: 'aloof cool unbothered editorial side-profile gaze',
+        yawDeg: 28,
+        pitchDeg: -5,
+        rollDeg: -3,
+        expressionPreset: 'NEUTRAL',
+        expressionIntensity: 0.7,
+      },
+      {
+        caption: '微笑警告',
+        moodLabel: '霸气冷笑',
+        exprDesc: 'fierce dangerous raised-lip smirk warning gaze',
+        yawDeg: -18,
+        pitchDeg: 6,
+        rollDeg: 5,
+        expressionPreset: 'SNARL',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '情绪很稳定',
+        moodLabel: '瞪眼强撑',
+        exprDesc: 'wide-eyed intensely unblinking hilariously stressed stare',
+        yawDeg: 10,
+        pitchDeg: 2,
+        rollDeg: -6,
+        expressionPreset: 'SURPRISE',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '累了毁灭吧',
+        moodLabel: '生无可恋',
+        exprDesc: 'dramatically exhausted downturned pouty gaze',
+        yawDeg: -20,
+        pitchDeg: 10,
+        rollDeg: -8,
+        expressionPreset: 'CORNERS_DOWN',
+        expressionIntensity: 1.05,
+      },
+      {
+        caption: '随它去吧',
+        moodLabel: '鼓腮摆烂',
+        exprDesc: 'exasperated cute puffed cheeks sighing expression',
+        yawDeg: 22,
+        pitchDeg: -4,
+        rollDeg: 7,
+        expressionPreset: 'BLOW',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '已读乱回',
+        moodLabel: '发疯吐舌',
+        exprDesc: 'chaotic cheeky playful tongue-out grin',
+        yawDeg: -16,
+        pitchDeg: -6,
+        rollDeg: 9,
+        expressionPreset: 'TONGUE_CENTER',
+        expressionIntensity: 1.05,
+      },
+    ],
+  },
+  livestream: {
+    title: '直播带货宠粉包',
+    subtitle: '直播间与粉丝群互动 · 欢迎宝子、冲冲冲、谢谢榜一、宠粉福利',
+    slots: [
+      {
+        caption: '欢迎宝子',
+        moodLabel: '甜美迎客笑',
+        exprDesc: 'warm radiant welcoming host smile with sparkling eyes',
+        yawDeg: -12,
+        pitchDeg: 2,
+        rollDeg: 5,
+        expressionPreset: 'HAPPY',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '冲冲冲！',
+        moodLabel: '高燃大笑',
+        exprDesc: 'super enthusiastic high-energy wide open shout smile',
+        yawDeg: 16,
+        pitchDeg: -8,
+        rollDeg: -4,
+        expressionPreset: 'SMILE_WIDE',
+        expressionIntensity: 1.15,
+      },
+      {
+        caption: '绝了必入',
+        moodLabel: '惊艳种草',
+        exprDesc: 'amazed excited wide-eyed impressed recommendation look',
+        yawDeg: -18,
+        pitchDeg: -2,
+        rollDeg: -5,
+        expressionPreset: 'SURPRISE',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '安排上了',
+        moodLabel: '干脆眨眼',
+        exprDesc: 'confident snappy wink with cheerful host grin',
+        yawDeg: 22,
+        pitchDeg: 4,
+        rollDeg: 6,
+        expressionPreset: 'WINK_RIGHT',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '谢谢榜一',
+        moodLabel: '飞吻宠粉',
+        exprDesc: 'grateful sweet kissy pucker thank-you expression',
+        yawDeg: -20,
+        pitchDeg: 5,
+        rollDeg: 7,
+        expressionPreset: 'PUCKER',
+        expressionIntensity: 1.05,
+      },
+      {
+        caption: '点个关注',
+        moodLabel: '放电 Wink',
+        exprDesc: 'charming playful left-eye wink inviting smile',
+        yawDeg: 18,
+        pitchDeg: 4,
+        rollDeg: -6,
+        expressionPreset: 'WINK_LEFT',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '别眨眼',
+        moodLabel: '神秘微眯',
+        exprDesc: 'playful teasing suspenseful squint with knowing smirk',
+        yawDeg: -24,
+        pitchDeg: 4,
+        rollDeg: -4,
+        expressionPreset: 'SQUINT',
+        expressionIntensity: 0.95,
+      },
+      {
+        caption: '宠粉福利',
+        moodLabel: '调皮给糖',
+        exprDesc: 'lively cheeky celebratory grin with playful tongue peek',
+        yawDeg: 14,
+        pitchDeg: -4,
+        rollDeg: 8,
+        expressionPreset: 'TONGUE_CENTER',
+        expressionIntensity: 1.0,
+      },
+    ],
+  },
 };
 
 export const MIRROR_PRESETS: Record<
@@ -637,6 +934,8 @@ const STYLE_TITLE_MAP: Record<GnmStickerStyleId, string> = {
   realistic: '超写实真人抓拍',
   'film-anime': '小红书胶片轻漫',
   'chibi-3d': '3D 潮玩盲盒 Q 版',
+  'crayon-doodle': '手绘蜡笔涂鸦',
+  'retro-pixel': '复古像素游戏',
 };
 
 const MIRROR_CATEGORY_LABELS: Record<GnmMirrorCategory, string> = {
@@ -867,7 +1166,8 @@ export function getGnmProductsOverview(deps: GnmLabDeps = {}): {
   stickerPacks: GnmStickerPackRecord[];
   mirrorSessions: GnmMirrorSessionRecord[];
   catalogs: {
-    stickerScripts: Array<{ id: GnmStickerScriptId; title: string; subtitle: string; captions: string[] }>;
+    stickerScripts: Array<{ id: BuiltinGnmStickerScriptId; title: string; subtitle: string; captions: string[] }>;
+    stickerGifMotions: typeof STICKER_GIF_MOTIONS;
     mirrorPresets: typeof MIRROR_PRESETS;
   };
 } {
@@ -878,12 +1178,13 @@ export function getGnmProductsOverview(deps: GnmLabDeps = {}): {
     stickerPacks: state.stickerPacks.slice(0, 12),
     mirrorSessions: state.mirrorSessions.slice(0, 12),
     catalogs: {
-      stickerScripts: (Object.keys(STICKER_SCRIPTS) as GnmStickerScriptId[]).map((id) => ({
+      stickerScripts: (Object.keys(STICKER_SCRIPTS) as BuiltinGnmStickerScriptId[]).map((id) => ({
         id,
         title: STICKER_SCRIPTS[id].title,
         subtitle: STICKER_SCRIPTS[id].subtitle,
         captions: STICKER_SCRIPTS[id].slots.map((s) => s.caption),
       })),
+      stickerGifMotions: STICKER_GIF_MOTIONS,
       mirrorPresets: MIRROR_PRESETS,
     },
   };
@@ -1061,6 +1362,8 @@ export interface RunGnmStickerPackParams {
   styleId: GnmStickerStyleId;
   count?: number;
   customCaptions?: string[];
+  customTitle?: string;
+  customSlots?: StickerCustomSlotDraft[];
   styleConfig?: Partial<StickerStyleConfig>;
   posterTheme?: StickerPosterTheme;
   onProgress?: (patch: Partial<GnmStickerJobStatus>) => void;
@@ -1077,14 +1380,38 @@ function pruneStickerJobs(): void {
   }
 }
 
+function normalizeStickerStyleId(input?: unknown): GnmStickerStyleId {
+  if (
+    input === 'film-anime' ||
+    input === 'chibi-3d' ||
+    input === 'crayon-doodle' ||
+    input === 'retro-pixel'
+  ) {
+    return input;
+  }
+  return 'realistic';
+}
+
 function resolveStickerTemplateName(
   styleId: GnmStickerStyleId
-): 'gnm-sticker-film-anime' | 'gnm-sticker-chibi-3d' | 'gnm-sticker-realistic' {
-  return styleId === 'film-anime'
-    ? 'gnm-sticker-film-anime'
-    : styleId === 'chibi-3d'
-      ? 'gnm-sticker-chibi-3d'
-      : 'gnm-sticker-realistic';
+):
+  | 'gnm-sticker-film-anime'
+  | 'gnm-sticker-chibi-3d'
+  | 'gnm-sticker-crayon-doodle'
+  | 'gnm-sticker-retro-pixel'
+  | 'gnm-sticker-realistic' {
+  switch (styleId) {
+    case 'film-anime':
+      return 'gnm-sticker-film-anime';
+    case 'chibi-3d':
+      return 'gnm-sticker-chibi-3d';
+    case 'crayon-doodle':
+      return 'gnm-sticker-crayon-doodle';
+    case 'retro-pixel':
+      return 'gnm-sticker-retro-pixel';
+    default:
+      return 'gnm-sticker-realistic';
+  }
 }
 
 async function rebuildStickerPackPoster(
@@ -1128,11 +1455,50 @@ export async function runGnmStickerPack(
   const settings: ProviderSettings = (deps.getSettingsFn ?? getEffectiveSettings)();
   const genImage = deps.generateImageFn ?? generateImageWithProvider;
 
-  const script = STICKER_SCRIPTS[params.scriptId] || STICKER_SCRIPTS.office;
-  const styleId: GnmStickerStyleId =
-    params.styleId === 'film-anime' || params.styleId === 'chibi-3d' ? params.styleId : 'realistic';
-  const count = params.count === 8 ? 8 : 4;
-  const chosenSlots = script.slots.slice(0, count);
+  const hasCustomSlots = Array.isArray(params.customSlots) && params.customSlots.length > 0;
+  const builtinScript =
+    params.scriptId !== 'custom' && params.scriptId in STICKER_SCRIPTS
+      ? STICKER_SCRIPTS[params.scriptId as BuiltinGnmStickerScriptId]
+      : STICKER_SCRIPTS.office;
+  const styleId = normalizeStickerStyleId(params.styleId);
+  const requestedCount = params.count === 8 ? 8 : params.count === 4 ? 4 : undefined;
+
+  let chosenSlots: StickerSlotSpec[];
+  let scriptTitle: string;
+  let effectiveScriptId: GnmStickerScriptId;
+
+  if (hasCustomSlots) {
+    const maxSlots = requestedCount ?? 8;
+    chosenSlots = params.customSlots!
+      .slice(0, maxSlots)
+      .map((rawSlot, idx) => {
+        const clean = sanitizeStickerSlotDraft(rawSlot, idx);
+        return {
+          caption: clean.caption,
+          moodLabel: clean.moodLabel,
+          exprDesc: clean.exprDesc,
+          yawDeg: clean.yawDeg,
+          pitchDeg: clean.pitchDeg,
+          rollDeg: clean.rollDeg,
+          expressionPreset: clean.expressionPreset,
+          expressionIntensity: clean.expressionIntensity ?? 1.0,
+          decal: clean.decal,
+        };
+      });
+    scriptTitle = (params.customTitle || '').trim().slice(0, 32) || 'AI 定制专属剧本';
+    effectiveScriptId = 'custom';
+  } else {
+    const count = requestedCount ?? 4;
+    chosenSlots = builtinScript.slots.slice(0, count);
+    scriptTitle =
+      (params.customTitle || '').trim().slice(0, 32) || builtinScript.title;
+    effectiveScriptId =
+      params.scriptId !== 'custom' && params.scriptId in STICKER_SCRIPTS
+        ? params.scriptId
+        : 'office';
+  }
+
+  const count = chosenSlots.length;
   const posterTheme = normalizeStickerPosterTheme(params.posterTheme);
   const baseStyleConfig = normalizeStickerStyleConfig(params.styleConfig);
   const hasExplicitDecal =
@@ -1176,7 +1542,7 @@ export async function runGnmStickerPack(
       ...baseStyleConfig,
       decal: hasExplicitDecal
         ? baseStyleConfig.decal
-        : suggestDecalForMood(slot.expressionPreset, caption),
+        : slot.decal || suggestDecalForMood(slot.expressionPreset, caption),
     };
 
     const rendered = await callGnmRenderPrior(
@@ -1304,7 +1670,7 @@ export async function runGnmStickerPack(
     stickerBufs.length > 0
       ? await renderStickerPosterPng(
           stickerBufs,
-          `${subject.subjectLabel} · ${script.title}`,
+          `${subject.subjectLabel} · ${scriptTitle}`,
           `${STYLE_TITLE_MAP[styleId]} · 共 ${items.length} 枚 3D 精准微表情贴纸`,
           posterTheme
         )
@@ -1319,8 +1685,8 @@ export async function runGnmStickerPack(
     subjectLabel: subject.subjectLabel,
     personaId: subject.personaId,
     sourceImageUrl: subject.sourceImageUrl,
-    scriptId: params.scriptId,
-    scriptTitle: script.title,
+    scriptId: effectiveScriptId,
+    scriptTitle,
     styleId,
     styleTitle: STYLE_TITLE_MAP[styleId],
     items,
@@ -1356,7 +1722,15 @@ export function startGnmStickerPackJob(
 ): GnmStickerJobStatus {
   const now = new Date().toISOString();
   const jobId = `stkjob-${crypto.randomUUID().slice(0, 10)}`;
-  const totalCount = params.count === 8 ? 8 : 4;
+  const hasCustomSlots = Array.isArray(params.customSlots) && params.customSlots.length > 0;
+  const totalCount = hasCustomSlots
+    ? Math.min(
+        params.count === 8 || params.count === 4 ? params.count : 8,
+        params.customSlots!.length
+      )
+    : params.count === 8
+      ? 8
+      : 4;
 
   const job: GnmStickerJobStatus = {
     jobId,
@@ -1492,6 +1866,7 @@ export async function updateGnmStickerItem(
             `${pack.id}-${i + 1}-sticker-${rev}.png`,
             stickerPng
           );
+          it.gifUrl = undefined;
         }
       }
       it.updatedAt = now;
@@ -1565,7 +1940,10 @@ export async function regenerateGnmStickerItem(
     throw new Error(`未找到对应贴纸 (${params.itemId})`);
   }
   const existingItem = initialPack.items[itemIdx]!;
-  const fallbackSlot = STICKER_SCRIPTS[initialPack.scriptId]?.slots[itemIdx];
+  const fallbackSlot =
+    initialPack.scriptId !== 'custom' && initialPack.scriptId in STICKER_SCRIPTS
+      ? STICKER_SCRIPTS[initialPack.scriptId as BuiltinGnmStickerScriptId]?.slots[itemIdx]
+      : undefined;
 
   // Resolve subject 3D identity
   let identity: number[];
@@ -1703,6 +2081,7 @@ export async function regenerateGnmStickerItem(
   target.rawImageUrl = genRes.imageUrl;
   target.stickerUrl = stickerUrl;
   target.clayUrl = clayUrl;
+  target.gifUrl = undefined;
   target.expressionPreset = expressionPreset;
   target.yawDeg = yawDeg;
   target.pitchDeg = pitchDeg;
@@ -1717,6 +2096,84 @@ export async function regenerateGnmStickerItem(
   pack.posterUrl = await rebuildStickerPackPoster(labDir, pack, loadBuf, rev);
   saveProductsState(labDir, latestState);
   return { pack, item: target };
+}
+
+/** 0 GPU 一键将单枚透明贴纸合成为微信原生 240x240 动图 GIF（6 种动效） */
+export async function generateGnmStickerItemGif(
+  params: { packId: string; itemId: string; motion?: StickerGifMotion },
+  deps: GnmLabDeps = {}
+): Promise<{ pack: GnmStickerPackRecord; item: GnmStickerItem; gifUrl: string }> {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const loadBuf = deps.loadImageBufferFn ?? loadImageUrlAsBuffer;
+  const state = loadProductsState(labDir);
+  const pack = state.stickerPacks.find((p) => p.id === params.packId);
+  if (!pack) {
+    throw new Error(`未找到表情包套装 (${params.packId})`);
+  }
+  const itemIdx = pack.items.findIndex((it) => it.id === params.itemId);
+  if (itemIdx < 0) {
+    throw new Error(`未找到对应贴纸 (${params.itemId})`);
+  }
+  const item = pack.items[itemIdx]!;
+  const motion = normalizeStickerGifMotion(params.motion);
+
+  const stickerBuf = await resolveAnyMediaToBuffer(labDir, item.stickerUrl, loadBuf);
+  if (!stickerBuf || stickerBuf.length === 0) {
+    throw new Error('无法读取该贴纸图片，无法合成动图 GIF');
+  }
+
+  const gifBuf = await renderAnimatedStickerGif(stickerBuf, motion, 240);
+  const rev = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 4)}`;
+  const gifUrl = saveLabFile(
+    labDir,
+    'stickers',
+    `${pack.id}-${itemIdx + 1}-${motion}-${rev}.gif`,
+    gifBuf
+  );
+
+  item.gifUrl = gifUrl;
+  item.gifMotion = motion;
+  item.updatedAt = new Date().toISOString();
+  saveProductsState(labDir, state);
+
+  return { pack, item, gifUrl };
+}
+
+/** 0 GPU 一键将整套表情包合成为循环变脸合集 GIF */
+export async function generateGnmStickerPackGif(
+  params: { packId: string; frameDelayMs?: number },
+  deps: GnmLabDeps = {}
+): Promise<{ pack: GnmStickerPackRecord; packGifUrl: string }> {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const loadBuf = deps.loadImageBufferFn ?? loadImageUrlAsBuffer;
+  const state = loadProductsState(labDir);
+  const pack = state.stickerPacks.find((p) => p.id === params.packId);
+  if (!pack) {
+    throw new Error(`未找到表情包套装 (${params.packId})`);
+  }
+
+  const bufs: Buffer[] = [];
+  for (const item of pack.items) {
+    const buf = await resolveAnyMediaToBuffer(labDir, item.stickerUrl, loadBuf);
+    if (buf && buf.length > 0) {
+      bufs.push(buf);
+    }
+  }
+  if (bufs.length === 0) {
+    throw new Error('该表情包中没有可用的贴纸图片，无法合成合集 GIF');
+  }
+
+  const gifBuf = await renderPackFlipbookGif(bufs, {
+    size: 320,
+    frameDelayMs: params.frameDelayMs,
+  });
+  const rev = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 4)}`;
+  const packGifUrl = saveLabFile(labDir, 'stickers', `${pack.id}-pack-${rev}.gif`, gifBuf);
+
+  pack.packGifUrl = packGifUrl;
+  saveProductsState(labDir, state);
+
+  return { pack, packGifUrl };
 }
 
 /** 删除指定表情包套装 */
