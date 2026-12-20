@@ -8,6 +8,8 @@ import type {
   GnmOfflineBakeStatusResponse,
   GnmOfflineRenderPreviewResponse,
   GnmPoseAnalysisRecord,
+  LivePortraitHealth,
+  LivePortraitPrepareResult,
   OpenLabControlNetPackResult,
   OpenLabRigMeta,
   OpenLabShootResult,
@@ -2251,4 +2253,23 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+
+  // ===== LivePortrait 实时真人分身（Colab GPU WebSocket）=====
+  getLivePortraitHealth: () =>
+    requestJson<{ health: LivePortraitHealth }>('/api/labs/gnm/open-lab/liveportrait/health'),
+
+  saveLivePortraitConfig: (baseUrl: string) =>
+    requestJson<{ health: LivePortraitHealth }>('/api/labs/gnm/open-lab/liveportrait/config', {
+      method: 'POST',
+      body: JSON.stringify({ baseUrl }),
+    }),
+
+  prepareLivePortraitPersona: (personaId: string) =>
+    requestJson<{ prepared: LivePortraitPrepareResult }>(
+      '/api/labs/gnm/open-lab/liveportrait/prepare',
+      {
+        method: 'POST',
+        body: JSON.stringify({ personaId }),
+      }
+    ),
 };

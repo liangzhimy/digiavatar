@@ -344,3 +344,106 @@ test('Open 3D Lab 4：驱动算法单测（MediaPipe ARKit-52 映射 / 旋转矩
   assert.ok(audioSample.rms > 0.5);
   assert.ok((audioSample.weights.SURPRISE ?? 0) > 0.4);
 });
+
+test('Open 3D Lab 5：LivePortrait 实时真人分身 Worker 健康探测、地址持久化与人设源图预加载路由', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-lp-test-'));
+  const tunnelFile = path.join(tmpDir, 'current_liveportrait_tunnel_url.txt');
+  try {
+    const mockStore = createMockStore();
+    let preparedImageB64 = '';
+    const mockFetch = (async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/health')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            engine: 'KwaiVGI/LivePortrait-FP16',
+            gpu: 'NVIDIA A100-SXM4-40GB',
+            vramMb: 40960,
+            modelLoaded: true,
+            cachedSources: [],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/prepare-source')) {
+        const body = JSON.parse(String(init?.body || '{}')) as {
+          sourceId?: string;
+          imageBase64?: string;
+        };
+        preparedImageB64 = body.imageBase64 || '';
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            sourceId: body.sourceId,
+            width: 768,
+            height: 1024,
+            timingMs: 145.2,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const app = express();
+    app.use(express.json());
+    registerGnmLabRoutes(app, {
+      labDir: tmpDir,
+      loadStoreFn: () => mockStore,
+      livePortraitTunnelFile: tunnelFile,
+      livePortraitFetchFn: mockFetch,
+    });
+
+    const server = await new Promise<import('node:http').Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      const base = `http://127.0.0.1:${port}`;
+
+      // 1. Before config -> unreachable
+      const h0 = await fetch(`${base}/api/labs/gnm/open-lab/liveportrait/health`);
+      assert.equal(h0.status, 200);
+      const h0Json = (await h0.json()) as { health: { reachable: boolean } };
+      assert.equal(h0Json.health.reachable, false);
+
+      // 2. Save tunnel URL -> reachable + wss URL generated
+      const cfgResp = await fetch(`${base}/api/labs/gnm/open-lab/liveportrait/config`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ baseUrl: 'https://demo-a100.trycloudflare.com/' }),
+      });
+      assert.equal(cfgResp.status, 200);
+      const cfgJson = (await cfgResp.json()) as {
+        health: { reachable: boolean; gpu: string; wsBaseUrl: string };
+      };
+      assert.equal(cfgJson.health.reachable, true);
+      assert.equal(cfgJson.health.gpu, 'NVIDIA A100-SXM4-40GB');
+      assert.equal(cfgJson.health.wsBaseUrl, 'wss://demo-a100.trycloudflare.com/ws/drive');
+
+      // 3. Prepare persona face-lock image
+      const prepResp = await fetch(`${base}/api/labs/gnm/open-lab/liveportrait/prepare`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ personaId: 'persona-open-lab-test' }),
+      });
+      assert.equal(prepResp.status, 200);
+      const prepJson = (await prepResp.json()) as {
+        prepared: { ok: boolean; sourceId: string; wsUrl: string };
+      };
+      assert.equal(prepJson.prepared.ok, true);
+      assert.equal(prepJson.prepared.sourceId, 'persona-open-lab-test');
+      assert.equal(
+        prepJson.prepared.wsUrl,
+        'wss://demo-a100.trycloudflare.com/ws/drive?sourceId=persona-open-lab-test'
+      );
+      assert.ok(preparedImageB64.length > 20);
+    } finally {
+      server.close();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
