@@ -39,9 +39,11 @@ import {
   savePoseStealToPhotoShoot,
   saveStickerPackToPhotoShoot,
   startGnmStickerPackJob,
+  stealMemeToSticker,
   STICKER_GIF_MOTIONS,
   STICKER_SCRIPTS,
   suggestDecalForMood,
+  suggestStickerCaptions,
   toggleGnmStickerItemFavorite,
   updateGnmStickerItem,
   updateGnmStickerPoster,
@@ -1815,6 +1817,301 @@ test('GNM 表情包工厂 Iter4 门禁：8大戏精视角 + 32款表情图鉴 + 
     const overview = getGnmProductsOverview(deps);
     assert.equal(overview.catalogs.stickerCameraAngles.length, 8);
     assert.equal(overview.catalogs.stickerExpressions.length, 32);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('GNM 表情包工厂 Iter5 门禁：爆款图偷神态转贴纸（新建&追加）+ AI 0算力换梗', async () => {
+  // 1. 校验 gnm-sticker-caption-remix 外带 Overlay 模板从磁盘动态加载
+  const remixPrompt = renderGnmLabPromptFromDisk({
+    templateName: 'gnm-sticker-caption-remix',
+    slots: {
+      CURRENT_CAPTION: '微笑面对',
+      MOOD_LABEL: '优雅翻白眼',
+      EXPRESSION_PRESET: 'DISGUST',
+      CAMERA_ANGLE: 'low-angle-boss (低机位大佬俯视)',
+      PERSONA_CONTEXT: '姓名：小甜甜；性格反差：自然松弛',
+    },
+  });
+  assert.match(remixPrompt, /微笑面对/);
+  assert.match(remixPrompt, /优雅翻白眼/);
+  assert.match(remixPrompt, /DISGUST/);
+  assert.match(remixPrompt, /low-angle-boss/);
+  assert.equal(remixPrompt.includes('{{CURRENT_CAPTION}}'), false);
+  assert.equal(remixPrompt.includes('{{MOOD_LABEL}}'), false);
+  assert.equal(remixPrompt.includes('{{EXPRESSION_PRESET}}'), false);
+  assert.equal(remixPrompt.includes('{{CAMERA_ANGLE}}'), false);
+  assert.equal(remixPrompt.includes('{{PERSONA_CONTEXT}}'), false);
+
+  // 2. 校验 suggestStickerCaptions：LLM 正常返回 JSON（自动去重 + 排除原配文 + 截断 12 字）
+  const mockStore = makeMockStore();
+  let capturedLlmPrompt = '';
+  const llmRemix = await suggestStickerCaptions(
+    {
+      currentCaption: '我真的会谢',
+      moodLabel: '优雅翻白眼',
+      expressionPreset: 'DISGUST',
+      cameraAngle: 'low-angle-boss',
+      personaId: 'p-xt',
+    },
+    {
+      loadStoreFn: () => mockStore,
+      llmCallFn: async (prompt) => {
+        capturedLlmPrompt = prompt;
+        return JSON.stringify({
+          captions: [
+            '我真的会谢',
+            '  1. 微笑中带点杀气 ',
+            '微笑中带点杀气',
+            '别太荒谬了家人们',
+            '气到质壁分离',
+            '优雅翻个白眼',
+            '已读乱回警告超长截断测试字数超过十二字',
+          ],
+        });
+      },
+    }
+  );
+  assert.equal(llmRemix.source, 'llm');
+  assert.match(capturedLlmPrompt, /小甜甜/);
+  assert.equal(llmRemix.captions.length, 5);
+  assert.equal(llmRemix.captions.includes('我真的会谢'), false, '必须排除当前已有配文');
+  assert.equal(new Set(llmRemix.captions).size, 5, '必须返回 5 条不重复配文');
+  assert.equal(llmRemix.captions[0], '微笑中带点杀气');
+  assert.ok(
+    llmRemix.captions.every((c) => c.length > 0 && c.length <= 12),
+    '每条配文必须非空且不超过 12 字'
+  );
+
+  // 3. 校验 suggestStickerCaptions：未配置 LLM 或调用报错时优雅回退 mood-tailored 兜底词库
+  const fallbackNoLlm = await suggestStickerCaptions(
+    {
+      currentCaption: '已老实求放过',
+      moodLabel: '委屈求饶',
+      expressionPreset: 'CORNERS_DOWN',
+      cameraAngle: 'top-down-puppy',
+    },
+    {
+      getSettingsFn: () => ({} as ProviderSettings),
+    }
+  );
+  assert.equal(fallbackNoLlm.source, 'fallback');
+  assert.equal(fallbackNoLlm.captions.length, 5);
+  assert.equal(fallbackNoLlm.captions.includes('已老实求放过'), false);
+  assert.equal(new Set(fallbackNoLlm.captions).size, 5);
+
+  const fallbackOnErr = await suggestStickerCaptions(
+    {
+      currentCaption: '笑发财了家人们',
+      moodLabel: '仰头大笑',
+      expressionPreset: 'SMILE_WIDE',
+    },
+    {
+      llmCallFn: async () => {
+        throw new Error('simulated llm error');
+      },
+    }
+  );
+  assert.equal(fallbackOnErr.source, 'fallback');
+  assert.equal(fallbackOnErr.captions.length, 5);
+  assert.equal(fallbackOnErr.captions.includes('笑发财了家人们'), false);
+
+  // 4. 校验 stealMemeToSticker：调用 /gnm/transfer-pose + generateImageFn（新建套包 + 追加进已有套包 + 16 枚上限拦截）
+  const syntheticPortraitSvg = Buffer.from(
+    `<svg width="256" height="256" xmlns="http://www.w3.org/2000/svg">
+      <rect width="256" height="256" fill="#FFFFFF"/>
+      <ellipse cx="128" cy="116" rx="56" ry="66" fill="#F2C6A0"/>
+      <ellipse cx="128" cy="204" rx="72" ry="36" fill="#3B6EA5"/>
+    </svg>`
+  );
+  const portraitBuf = await sharp(syntheticPortraitSvg).png().toBuffer();
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-gnm-stk-iter5-'));
+  const labDir = path.join(tmpDir, 'gnm-lab');
+  const tunnelFile = path.join(tmpDir, 'current_gnm_tunnel_url.txt');
+  saveGnmWorkerBaseUrl('http://mock-gnm.local:8190', tunnelFile);
+
+  let transferCallCount = 0;
+  let fitCallCount = 0;
+  let genCallCount = 0;
+  const capturedTransferBodies: Array<Record<string, unknown>> = [];
+  const capturedGenPrompts: string[] = [];
+
+  const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+    if (url.endsWith('/gnm/fit-identity')) {
+      fitCallCount += 1;
+      return new Response(
+        JSON.stringify({
+          quality: 'fast',
+          identity: Array.from({ length: 253 }, () => 0.08),
+          expression: Array.from({ length: 383 }, () => 0),
+          rotations: [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]],
+          translation: [0, 0, 0.65],
+          poseDeg: { yaw: 0, pitch: 0, roll: 0 },
+          vertexCount: 17821,
+          overlayPngBase64: TINY_PNG_B64,
+          landmarksPngBase64: TINY_PNG_B64,
+          canonicalClayPngBase64: TINY_PNG_B64,
+          canonicalDepthPngBase64: TINY_PNG_B64,
+          objText: 'v 0 0 0\nf 1 1 1\n',
+          openxr: { top: [], weights68: Array(68).fill(0) },
+          timingSec: 1.0,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.endsWith('/gnm/transfer-pose')) {
+      transferCallCount += 1;
+      capturedTransferBodies.push(body);
+      return new Response(
+        JSON.stringify({
+          poseDeg: { yaw: -22.5, pitch: 8.3, roll: -11.2 },
+          tags: ['左侧脸 22°', '夸张翻白眼', '嘴角上挑'],
+          openxr: { top: [{ index: 38, label: '翻白眼', value: 0.88 }], weights68: Array(68).fill(0) },
+          clayPngBase64: TINY_PNG_B64,
+          depthPngBase64: TINY_PNG_B64,
+          normalPngBase64: TINY_PNG_B64,
+          timingSec: 1.4,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected mock URL: ${url}`);
+  }) as typeof fetch;
+
+  const deps: GnmLabDeps = {
+    labDir,
+    tunnelFile,
+    fetchFn: mockFetch,
+    loadStoreFn: () => mockStore,
+    mutateStoreFn: (mutator) => mutator(mockStore),
+    getSettingsFn: () => ({} as ProviderSettings),
+    loadImageBufferFn: async () => portraitBuf,
+    generateImageFn: async (params) => {
+      genCallCount += 1;
+      capturedGenPrompts.push(params.prompt);
+      assert.equal(params.aspectRatio, '1:1');
+      assert.equal(params.referenceUrls?.length, 3, '应传入人物图 + 3D 灰模 + 深度图三图引导');
+      return {
+        imageUrl: `/media/iter5-steal-${genCallCount}.png`,
+        modelLabel: 'mock-iter5',
+        aspectRatio: params.aspectRatio,
+      };
+    },
+  };
+
+  try {
+    // 4a. 非法参考图格式应被拦截
+    await assert.rejects(
+      () =>
+        stealMemeToSticker(
+          { personaId: 'p-xt', referenceImageDataUrl: 'not-a-data-url' },
+          deps
+        ),
+      /格式无效/
+    );
+
+    // 4b. 不传 packId：新建「爆款偷表情专辑」套包（1 枚贴纸 + 海报落盘）
+    const created = await stealMemeToSticker(
+      {
+        personaId: 'p-xt',
+        referenceImageDataUrl: `data:image/png;base64,${TINY_PNG_B64}`,
+        caption: '别太离谱了',
+        styleId: 'film-anime',
+        cameraAngle: 'wide-05x',
+        gestureProp: 'holding a cup of iced coffee dramatically',
+        expressionScale: 1.15,
+      },
+      deps
+    );
+    assert.equal(transferCallCount, 1);
+    assert.equal(genCallCount, 1);
+    assert.equal(fitCallCount, 1);
+    assert.equal(capturedTransferBodies[0]?.expressionScale, 1.15);
+    assert.equal(capturedTransferBodies[0]?.width, 512);
+    assert.equal(capturedTransferBodies[0]?.height, 512);
+    assert.deepEqual(created.stolenPoseDeg, { yaw: -22.5, pitch: 8.3, roll: -11.2 });
+    assert.deepEqual(created.stolenTags, ['左侧脸 22°', '夸张翻白眼', '嘴角上挑']);
+    assert.equal(created.pack.scriptId, 'custom');
+    assert.equal(created.pack.scriptTitle, '爆款偷表情专辑');
+    assert.equal(created.pack.styleId, 'film-anime');
+    assert.equal(created.pack.items.length, 1);
+    assert.equal(created.item.caption, '别太离谱了');
+    assert.equal(created.item.moodLabel, '左侧脸 22° · 夸张翻白眼');
+    assert.equal(created.item.cameraAngle, 'wide-05x');
+    assert.equal(created.item.yawDeg, -22.5);
+    assert.equal(created.item.pitchDeg, 8.3);
+    assert.equal(created.item.rollDeg, -11.2);
+    assert.match(capturedGenPrompts[0] || '', /yaw -22\.5°/);
+    assert.match(capturedGenPrompts[0] || '', /别太离谱了/);
+    assert.match(capturedGenPrompts[0] || '', /holding a cup of iced coffee dramatically/);
+    assert.equal(
+      fs.existsSync(path.join(labDir, created.item.clayUrl.replace('/gnm-lab-media/', ''))),
+      true
+    );
+    assert.equal(
+      fs.existsSync(path.join(labDir, created.item.stickerUrl.replace('/gnm-lab-media/', ''))),
+      true
+    );
+    assert.equal(
+      fs.existsSync(path.join(labDir, created.pack.posterUrl.replace('/gnm-lab-media/', ''))),
+      true
+    );
+
+    // 4c. 传入已有 packId：直接复用套包身份追加第 2 枚贴纸并刷新海报
+    const prevPosterUrl = created.pack.posterUrl;
+    const appended = await stealMemeToSticker(
+      {
+        packId: created.pack.id,
+        referenceImageDataUrl: `data:image/png;base64,${TINY_PNG_B64}`,
+        caption: '我真的会谢',
+        cameraAngle: 'peek-corner',
+      },
+      deps
+    );
+    assert.equal(transferCallCount, 2);
+    assert.equal(genCallCount, 2);
+    assert.equal(fitCallCount, 1, '追加到已有角色套包应复用缓存骨相，不重复拟合');
+    assert.equal(appended.pack.id, created.pack.id);
+    assert.equal(appended.pack.items.length, 2, '追加后套包应包含 2 枚贴纸');
+    assert.equal(appended.item.caption, '我真的会谢');
+    assert.equal(appended.item.cameraAngle, 'peek-corner');
+    assert.notEqual(appended.pack.posterUrl, prevPosterUrl, '追加后海报 URL 应同步刷新');
+    assert.equal(
+      fs.existsSync(path.join(labDir, appended.pack.posterUrl.replace('/gnm-lab-media/', ''))),
+      true
+    );
+
+    const persistedPack = getGnmProductsOverview(deps).stickerPacks.find(
+      (p) => p.id === created.pack.id
+    );
+    assert.equal(persistedPack?.items.length, 2, '追加后的套包必须持久化到 products-state.json');
+
+    // 4d. 校验满 16 枚套包时拦截追加
+    const statePath = path.join(labDir, 'products-state.json');
+    const rawState = JSON.parse(fs.readFileSync(statePath, 'utf8')) as {
+      stickerPacks: Array<{ id: string; items: unknown[] }>;
+    };
+    const fullTarget = rawState.stickerPacks.find((p) => p.id === created.pack.id)!;
+    while (fullTarget.items.length < 16) {
+      fullTarget.items.push({ ...(fullTarget.items[0] as Record<string, unknown>), id: `pad-${fullTarget.items.length}` });
+    }
+    fs.writeFileSync(statePath, JSON.stringify(rawState, null, 2), 'utf8');
+
+    await assert.rejects(
+      () =>
+        stealMemeToSticker(
+          {
+            packId: created.pack.id,
+            referenceImageDataUrl: `data:image/png;base64,${TINY_PNG_B64}`,
+          },
+          deps
+        ),
+      /当前套包已满 16 枚/
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

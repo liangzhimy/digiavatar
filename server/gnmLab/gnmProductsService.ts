@@ -69,6 +69,7 @@ import {
 import {
   planCustomStickerScript,
   sanitizeStickerSlotDraft,
+  suggestStickerCaptions,
   type StickerCustomSlotDraft,
   type StickerScriptPlanResponse,
 } from './stickerScriptPlanner.js';
@@ -94,6 +95,7 @@ export {
   STICKER_EXPRESSION_CATALOG,
   STICKER_GIF_MOTIONS,
   suggestDecalForMood,
+  suggestStickerCaptions,
   type StickerAngleMode,
   type StickerCameraAngleId,
   type StickerCameraAnglePublic,
@@ -3105,6 +3107,253 @@ export async function appendGnmStickerItems(
   saveProductsState(labDir, latestState);
 
   return { pack, addedItems };
+}
+
+/** 爆款表情图偷神态秒变透明贴纸（支持新建套包或直接追加到已有套包） */
+export async function stealMemeToSticker(
+  params: {
+    personaId?: string;
+    selfieDataUrl?: string;
+    subjectName?: string;
+    packId?: string;
+    referenceImageDataUrl: string;
+    caption?: string;
+    styleId?: GnmStickerStyleId;
+    cameraAngle?: StickerCameraAngleId;
+    gestureProp?: string;
+    expressionScale?: number;
+    styleConfig?: Partial<StickerStyleConfig>;
+  },
+  deps: GnmLabDeps = {}
+): Promise<{
+  pack: GnmStickerPackRecord;
+  item: GnmStickerItem;
+  stolenPoseDeg: GnmPoseDeg;
+  stolenTags: string[];
+}> {
+  const t0 = Date.now();
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const overlayDir = deps.overlayDir || OVERLAYS_DIR;
+  const loadBuf = deps.loadImageBufferFn ?? loadImageUrlAsBuffer;
+  const settings: ProviderSettings = (deps.getSettingsFn ?? getEffectiveSettings)();
+  const genImage = deps.generateImageFn ?? generateImageWithProvider;
+
+  const cleanRef = (params.referenceImageDataUrl || '').trim();
+  const refMatch = cleanRef.match(/^data:image\/([a-zA-Z0-9.+-]+);base64,(.+)$/);
+  if (!refMatch) {
+    throw new Error('爆款参考图格式无效，请上传 PNG/JPG 表情图');
+  }
+  const refBuf = Buffer.from(refMatch[2]!, 'base64');
+
+  const requestedPackId = (params.packId || '').trim();
+  const initialState = loadProductsState(labDir);
+  const initialTargetPack = requestedPackId
+    ? initialState.stickerPacks.find((p) => p.id === requestedPackId)
+    : undefined;
+  if (initialTargetPack && initialTargetPack.items.length >= 16) {
+    throw new Error('当前套包已满 16 枚，请先删除不需要的贴纸或新建套包');
+  }
+
+  let subjectIdentity: number[];
+  let sourceImageDataUriOrUrl: string;
+  let subjectLabel: string;
+  let subjectPersonaId: string | undefined;
+  let subjectSourceImageUrl: string;
+
+  if (initialTargetPack && !(params.selfieDataUrl && params.selfieDataUrl.trim())) {
+    const existing = await resolveExistingPackIdentity(initialTargetPack, labDir, loadBuf, deps);
+    subjectIdentity = existing.identity;
+    sourceImageDataUriOrUrl = existing.sourceRefUrl;
+    subjectLabel = initialTargetPack.subjectLabel;
+    subjectPersonaId = initialTargetPack.personaId;
+    subjectSourceImageUrl = initialTargetPack.sourceImageUrl;
+  } else {
+    const resolved = await resolveSubjectForProduct(params, deps);
+    subjectIdentity = resolved.identity;
+    sourceImageDataUriOrUrl = resolved.sourceImageDataUriOrUrl;
+    subjectLabel = resolved.subjectLabel;
+    subjectPersonaId = resolved.personaId;
+    subjectSourceImageUrl = resolved.sourceImageUrl;
+  }
+
+  const transferred = await callGnmTransferPose(
+    {
+      referenceImageBase64: await compactToJpegB64(refBuf, 896),
+      targetIdentity: subjectIdentity,
+      expressionScale: params.expressionScale ?? 1.05,
+      width: 512,
+      height: 512,
+    },
+    { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
+  );
+
+  const effectivePackId = initialTargetPack
+    ? initialTargetPack.id
+    : `stk-${crypto.randomUUID().slice(0, 8)}`;
+  const rev = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 4)}`;
+  const clayBuf = Buffer.from(transferred.clayPngBase64, 'base64');
+  const depthBuf = Buffer.from(transferred.depthPngBase64, 'base64');
+  const clayUrl = saveLabFile(
+    labDir,
+    'stickers',
+    `${effectivePackId}-steal-${rev}-clay.jpg`,
+    clayBuf
+  );
+
+  const styleId = normalizeStickerStyleId(
+    params.styleId || initialTargetPack?.styleId || 'realistic'
+  );
+  const cameraAngle = normalizeCameraAngleId(params.cameraAngle, 'classic-bust');
+  const caption = (params.caption || '').trim().slice(0, 14) || '我真的会谢';
+  const gestureProp = (params.gestureProp || '').trim().slice(0, 120) || undefined;
+  const stolenTags = Array.isArray(transferred.tags) ? transferred.tags : [];
+  const exprDesc = stolenTags.join(', ') || 'vivid stolen meme micro-expression';
+
+  const { cameraNote, gestureNote } = buildCameraAndGestureSlots(
+    { cameraAngle, gestureProp },
+    'cinematic-mix'
+  );
+
+  const prompt = renderGnmLabPromptFromDisk({
+    templateName: resolveStickerTemplateName(styleId),
+    slots: {
+      YAW_DEG: String(transferred.poseDeg.yaw),
+      PITCH_DEG: String(transferred.poseDeg.pitch),
+      ROLL_DEG: String(transferred.poseDeg.roll),
+      EXPRESSION_DESC: exprDesc,
+      CAMERA_ANGLE_NOTE: cameraNote,
+      GESTURE_PROP_NOTE: gestureNote,
+      CAPTION_TEXT: caption,
+    },
+    overlayDir,
+  });
+
+  const genRes = await genImage({
+    prompt,
+    aspectRatio: '1:1',
+    referenceUrls: [sourceImageDataUriOrUrl, bufToDataUri(clayBuf), bufToDataUri(depthBuf)],
+    requireAllReferences: true,
+    inputFidelity: 'high',
+    preferInputFidelitySupport: true,
+    settings,
+  });
+
+  const baseStyleConfig = normalizeStickerStyleConfig(
+    initialTargetPack?.defaultStyleConfig || DEFAULT_STICKER_STYLE_CONFIG
+  );
+  const hasExplicitDecal =
+    params.styleConfig !== undefined && params.styleConfig.decal !== undefined;
+  const itemStyleConfig = normalizeStickerStyleConfig({
+    ...baseStyleConfig,
+    ...(params.styleConfig || {}),
+    decal: hasExplicitDecal
+      ? params.styleConfig!.decal
+      : suggestDecalForMood(undefined, caption),
+  });
+
+  const rawBuf = await resolveAnyMediaToBuffer(labDir, genRes.imageUrl, loadBuf);
+  const stickerPng = rawBuf
+    ? await renderStickerCardPng(rawBuf, caption, itemStyleConfig)
+    : Buffer.alloc(0);
+  const stickerUrl =
+    stickerPng.length > 0
+      ? saveLabFile(
+          labDir,
+          'stickers',
+          `${effectivePackId}-steal-${rev}-sticker.png`,
+          stickerPng
+        )
+      : genRes.imageUrl;
+
+  const angleSpec = getCameraAngleSpec(cameraAngle);
+  const moodLabel = stolenTags.slice(0, 2).join(' · ') || '爆款复刻神态';
+  const now = new Date().toISOString();
+  const item: GnmStickerItem = {
+    id: `${effectivePackId}-steal-${rev}`,
+    caption,
+    moodLabel,
+    rawImageUrl: genRes.imageUrl,
+    stickerUrl,
+    clayUrl,
+    yawDeg: transferred.poseDeg.yaw,
+    pitchDeg: transferred.poseDeg.pitch,
+    rollDeg: transferred.poseDeg.roll,
+    cameraAngle,
+    cameraAngleLabel: angleSpec.label,
+    ...(gestureProp ? { gestureProp } : {}),
+    exprDesc,
+    styleConfig: itemStyleConfig,
+    updatedAt: now,
+  };
+
+  const latestState = loadProductsState(labDir);
+  if (initialTargetPack) {
+    const pack = latestState.stickerPacks.find((p) => p.id === initialTargetPack.id);
+    if (pack) {
+      if (pack.items.length >= 16) {
+        throw new Error('当前套包已满 16 枚，请先删除不需要的贴纸或新建套包');
+      }
+      pack.items.push(item);
+      pack.packGifUrl = undefined;
+      if (genRes.modelLabel) {
+        pack.modelLabel = genRes.modelLabel;
+      }
+      pack.posterUrl = await rebuildStickerPackPoster(labDir, pack, loadBuf, rev);
+      saveProductsState(labDir, latestState);
+      return {
+        pack,
+        item,
+        stolenPoseDeg: transferred.poseDeg,
+        stolenTags,
+      };
+    }
+  }
+
+  const posterTheme = normalizeStickerPosterTheme(undefined);
+  const scriptTitle = '爆款偷表情专辑';
+  const posterBuf =
+    stickerPng.length > 0
+      ? await renderStickerPosterPng(
+          [stickerPng],
+          `${subjectLabel} · ${scriptTitle}`,
+          `${STYLE_TITLE_MAP[styleId]} · 共 1 枚 3D 精准微表情贴纸`,
+          posterTheme
+        )
+      : Buffer.alloc(0);
+  const posterUrl =
+    posterBuf.length > 0
+      ? saveLabFile(labDir, 'stickers', `${effectivePackId}-poster.png`, posterBuf)
+      : stickerUrl;
+
+  const newPack: GnmStickerPackRecord = {
+    id: effectivePackId,
+    subjectLabel,
+    personaId: subjectPersonaId,
+    sourceImageUrl: subjectSourceImageUrl,
+    scriptId: 'custom',
+    scriptTitle,
+    styleId,
+    styleTitle: STYLE_TITLE_MAP[styleId],
+    angleMode: 'cinematic-mix',
+    items: [item],
+    posterUrl,
+    posterTheme,
+    defaultStyleConfig: normalizeStickerStyleConfig(params.styleConfig),
+    modelLabel: genRes.modelLabel,
+    timingSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
+    createdAt: now,
+  };
+
+  latestState.stickerPacks.unshift(newPack);
+  latestState.stickerPacks = latestState.stickerPacks.slice(0, 12);
+  saveProductsState(labDir, latestState);
+
+  return {
+    pack: newPack,
+    item,
+    stolenPoseDeg: transferred.poseDeg,
+    stolenTags,
+  };
 }
 
 /** 删除套包中的单枚表情贴纸（至少保留 1 枚）并自动刷新海报 */

@@ -23,6 +23,7 @@ import {
   copyStickerImageToClipboard,
   downloadFavoriteStickersZip,
   downloadStickerPackZip,
+  downloadWechatOpenPlatformZip,
 } from '../utils/stickerZipBuilder.js';
 import type { IpWorkspaceMode } from './IpHomeView.js';
 import { PersonaSwitcher } from './PersonaSwitcher.js';
@@ -32,6 +33,10 @@ import {
   getCameraAngleBadge,
   resolveCameraAngles,
 } from './StickerExpressionPickerModal.js';
+import {
+  StickerMemeStealModal,
+  type StickerMemeStealSubmitPayload,
+} from './StickerMemeStealModal.js';
 import {
   CAPTION_STYLE_OPTIONS,
   CUTOUT_SHAPE_OPTIONS,
@@ -280,6 +285,10 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   const [pickerModalMode, setPickerModalMode] = useState<'append' | 'mix-pick' | null>(null);
   const [appendingItems, setAppendingItems] = useState(false);
 
+  // 爆款表情偷神态弹窗状态
+  const [memeStealOpen, setMemeStealOpen] = useState(false);
+  const [stealingMeme, setStealingMeme] = useState(false);
+
   // AI 一句话定制剧本状态
   const [customIdea, setCustomIdea] = useState('');
   const [planningScript, setPlanningScript] = useState(false);
@@ -316,6 +325,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   const [previewGifItemIds, setPreviewGifItemIds] = useState<Record<string, boolean>>({});
   const [updatingPoster, setUpdatingPoster] = useState(false);
   const [zipping, setZipping] = useState(false);
+  const [zippingWechatPro, setZippingWechatPro] = useState(false);
   const [zippingFavorites, setZippingFavorites] = useState(false);
   const [togglingFavKey, setTogglingFavKey] = useState<string | null>(null);
   const [savingToShoot, setSavingToShoot] = useState(false);
@@ -732,6 +742,73 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
       setErrorMsg(err instanceof Error ? err.message : '打包 ZIP 失败');
     } finally {
       setZipping(false);
+    }
+  };
+
+  const handleDownloadWechatOpenPlatformZip = async () => {
+    if (!activePack || zippingWechatPro) return;
+    setZippingWechatPro(true);
+    setErrorMsg(null);
+    try {
+      await downloadWechatOpenPlatformZip(activePack);
+      onNotify(
+        `🏆 已导出「${activePack.subjectLabel} · ${activePack.scriptTitle}」微信表情开放平台完整投稿包（含 240×240 主图、50×50 图标、750×400 横幅与自检清单）`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '生成微信表情开放平台投稿包失败');
+    } finally {
+      setZippingWechatPro(false);
+    }
+  };
+
+  const handleStealMemeSubmit = async (payload: StickerMemeStealSubmitPayload) => {
+    if (stealingMeme) return;
+    if (sourceMode === 'persona' && !persona) {
+      setErrorMsg('请先选择一位数字人，或在「高级配置」中上传自拍后再偷表情神态');
+      return;
+    }
+    if (sourceMode === 'selfie' && !selfieDataUrl) {
+      setErrorMsg('请先在「高级配置」中上传一张清晰正面自拍后再偷表情神态');
+      return;
+    }
+
+    setStealingMeme(true);
+    setErrorMsg(null);
+    try {
+      const stylePayload: Partial<StickerStyleConfig> = {
+        cutoutShape,
+        captionStyle,
+        textPosition: DEFAULT_STICKER_STYLE_CONFIG.textPosition,
+        textSize: DEFAULT_STICKER_STYLE_CONFIG.textSize,
+      };
+      const res = await api.stealMemeToSticker({
+        personaId: sourceMode === 'persona' ? persona!.id : undefined,
+        selfieDataUrl: sourceMode === 'selfie' ? selfieDataUrl : undefined,
+        subjectName: sourceMode === 'selfie' ? selfieName.trim() || '我的自拍' : undefined,
+        packId: payload.targetPackId,
+        referenceImageDataUrl: payload.referenceImageDataUrl,
+        caption: payload.caption,
+        styleId,
+        cameraAngle: payload.cameraAngle,
+        gestureProp: payload.gestureProp,
+        styleConfig: stylePayload,
+      });
+
+      syncUpdatedPack(res.pack);
+      setMemeStealOpen(false);
+      setStageView('stickers');
+      const tagsHint = res.stolenTags?.length
+        ? `（偷取特征：${res.stolenTags.slice(0, 3).join(' · ')}）`
+        : '';
+      onNotify(
+        payload.targetPackId
+          ? `📸 偷神态成功！「${res.item.caption}」已追加到当前套包（现共 ${res.pack.items.length} 枚）${tagsHint}`
+          : `📸 偷神态成功！已生成专属贴纸「${res.item.caption}」${tagsHint}`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '爆款表情偷神态生成失败');
+    } finally {
+      setStealingMeme(false);
     }
   };
 
@@ -1843,6 +1920,20 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                       </button>
                       <button
                         type="button"
+                        className="gnm-btn small gnm-meme-steal-trigger-btn"
+                        disabled={!isOnline || stealingMeme || isGenerating}
+                        onClick={() => setMemeStealOpen(true)}
+                        data-testid="sticker-meme-steal-btn"
+                        title={
+                          !isOnline
+                            ? '3D 算力离线，暂不可偷爆款表情神态'
+                            : '上传或 Cmd+V 粘贴任意爆款表情包，0 串脸偷取神态秒变你的贴纸'
+                        }
+                      >
+                        {stealingMeme ? '偷神态中…' : '📸 偷爆款表情'}
+                      </button>
+                      <button
+                        type="button"
                         className={`gnm-btn small ${showPackGifBanner ? 'primary' : ''}`}
                         disabled={generatingPackGif}
                         onClick={() => void handlePackGifAction(false)}
@@ -1865,6 +1956,16 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                         data-testid="sticker-zip-download"
                       >
                         {zipping ? '打包中…' : '📦 一键打包 (.zip)'}
+                      </button>
+                      <button
+                        type="button"
+                        className="gnm-btn small gnm-wechat-pro-btn"
+                        disabled={zippingWechatPro}
+                        onClick={() => void handleDownloadWechatOpenPlatformZip()}
+                        data-testid="sticker-wechat-pro-zip-btn"
+                        title="导出微信表情开放平台完整投稿规范包（含 240×240 主图、50×50 图标、750×400 横幅）"
+                      >
+                        {zippingWechatPro ? '生成投稿包…' : '🏆 微信投稿包'}
                       </button>
                       <a
                         className="gnm-btn small"
@@ -1984,6 +2085,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                         item={editingItem}
                         itemIndex={editingItemIndex}
                         subjectLabel={activePack.subjectLabel}
+                        personaId={activePack.personaId || persona?.id}
                         initialTab={editorInitialTab}
                         defaultStyleConfig={activePack.defaultStyleConfig}
                         expressions={productsData?.catalogs.stickerExpressions}
@@ -2100,7 +2202,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                                       item.cameraAngleLabel
                                     )}
                                   </span>
-                                  {item.gestureProp && (
+                                  {item.gestureProp && /[\u4e00-\u9fff]/.test(item.gestureProp) && (
                                     <span className="gnm-sticker-prop-mini" title={item.gestureProp}>
                                       {item.gestureProp}
                                     </span>
@@ -2463,9 +2565,27 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
               </div>
             ) : (
               <div className="gnm-empty-box">
-                选一个爆款主题（或试试 <strong>✨ AI 一句话定制</strong>），点左侧{' '}
-                <strong>「✨ 一键生成表情包」</strong>
-                ，实时见证 3D 骨相定型，并支持动图 GIF 合成、炫耀海报与微信群聊试发。
+                <div>
+                  选一个爆款主题（或试试 <strong>✨ AI 一句话定制</strong>），点左侧{' '}
+                  <strong>「✨ 一键生成表情包」</strong>
+                  ，实时见证 3D 骨相定型，并支持动图 GIF 合成、炫耀海报与微信群聊试发。
+                </div>
+                <div className="gnm-empty-stage-actions">
+                  <button
+                    type="button"
+                    className="gnm-btn small gnm-meme-steal-trigger-btn"
+                    disabled={!isOnline || stealingMeme || isGenerating}
+                    onClick={() => setMemeStealOpen(true)}
+                    data-testid="sticker-empty-meme-steal-btn"
+                    title={
+                      !isOnline
+                        ? '3D 算力离线，暂不可偷爆款表情神态'
+                        : '丢入任意爆款表情包，0 串脸偷取神态秒变你的贴纸'
+                    }
+                  >
+                    📸 偷爆款表情 · 0 串脸秒变我的贴纸
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -2485,6 +2605,17 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
           if (!appendingItems) setPickerModalMode(null);
         }}
         onConfirm={handlePickerConfirm}
+      />
+      <StickerMemeStealModal
+        open={memeStealOpen}
+        subjectDisplayName={subjectDisplayName}
+        activePack={activePack}
+        isOnline={isOnline}
+        submitting={stealingMeme}
+        onClose={() => {
+          if (!stealingMeme) setMemeStealOpen(false);
+        }}
+        onSubmit={handleStealMemeSubmit}
       />
     </main>
   );

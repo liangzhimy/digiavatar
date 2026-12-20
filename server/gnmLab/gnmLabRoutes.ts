@@ -31,6 +31,8 @@ import {
   savePoseStealToPhotoShoot,
   saveStickerPackToPhotoShoot,
   startGnmStickerPackJob,
+  stealMemeToSticker,
+  suggestStickerCaptions,
   toggleGnmStickerItemFavorite,
   updateGnmStickerItem,
   updateGnmStickerPoster,
@@ -345,6 +347,74 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
       res.json({ plan });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'AI 剧本策划失败' });
+    }
+  });
+
+  app.post('/api/labs/gnm/products/stickers/steal-meme', async (req, res) => {
+    try {
+      const referenceImageDataUrl =
+        typeof req.body?.referenceImageDataUrl === 'string'
+          ? req.body.referenceImageDataUrl.trim()
+          : '';
+      if (!referenceImageDataUrl) {
+        res.status(400).json({ error: '请先上传一张爆款表情参考图' });
+        return;
+      }
+      const result = await stealMemeToSticker(
+        {
+          personaId: typeof req.body?.personaId === 'string' ? req.body.personaId : undefined,
+          selfieDataUrl:
+            typeof req.body?.selfieDataUrl === 'string' ? req.body.selfieDataUrl : undefined,
+          subjectName: typeof req.body?.subjectName === 'string' ? req.body.subjectName : undefined,
+          packId: typeof req.body?.packId === 'string' ? req.body.packId : undefined,
+          referenceImageDataUrl,
+          caption: typeof req.body?.caption === 'string' ? req.body.caption : undefined,
+          styleId: req.body?.styleId,
+          cameraAngle:
+            typeof req.body?.cameraAngle === 'string'
+              ? (req.body.cameraAngle as StickerCameraAngleId)
+              : undefined,
+          gestureProp: typeof req.body?.gestureProp === 'string' ? req.body.gestureProp : undefined,
+          expressionScale:
+            typeof req.body?.expressionScale === 'number' ? req.body.expressionScale : undefined,
+          styleConfig:
+            req.body?.styleConfig && typeof req.body.styleConfig === 'object'
+              ? req.body.styleConfig
+              : undefined,
+        },
+        deps
+      );
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '爆款表情偷神态转贴纸失败';
+      const status =
+        msg.includes('已满 16 枚') || msg.includes('格式无效') || msg.includes('请选择一位数字人')
+          ? 400
+          : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.post('/api/labs/gnm/products/stickers/suggest-captions', async (req, res) => {
+    try {
+      const result = await suggestStickerCaptions(
+        {
+          currentCaption:
+            typeof req.body?.currentCaption === 'string' ? req.body.currentCaption : undefined,
+          moodLabel: typeof req.body?.moodLabel === 'string' ? req.body.moodLabel : undefined,
+          expressionPreset:
+            typeof req.body?.expressionPreset === 'string' ? req.body.expressionPreset : undefined,
+          cameraAngle:
+            typeof req.body?.cameraAngle === 'string'
+              ? (req.body.cameraAngle as StickerCameraAngleId)
+              : undefined,
+          personaId: typeof req.body?.personaId === 'string' ? req.body.personaId : undefined,
+        },
+        deps
+      );
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'AI 换梗建议生成失败' });
     }
   });
 

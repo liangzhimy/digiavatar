@@ -14,6 +14,7 @@ export type GnmLabTemplateName =
   | 'gnm-sticker-crayon-doodle'
   | 'gnm-sticker-retro-pixel'
   | 'gnm-sticker-script-planner'
+  | 'gnm-sticker-caption-remix'
   | 'gnm-mirror-3view';
 
 function extractMarkedTemplate(markdown: string, name: string): string {

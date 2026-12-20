@@ -4,6 +4,7 @@ import type {
   GnmMirrorCategory,
   GnmMirrorSessionRecord,
   GnmPoseAnalysisRecord,
+  GnmPoseDeg,
   GnmPoseStealRecord,
   GnmPriorRenderRecord,
   GnmProductsOverviewResponse,
@@ -1773,6 +1774,44 @@ export const api = {
   ) =>
     requestJson<{ pack: GnmStickerPackRecord; addedItems: GnmStickerItem[] }>(
       `/api/labs/gnm/products/stickers/${encodeURIComponent(packId)}/append`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  stealMemeToSticker: (payload: {
+    personaId?: string;
+    selfieDataUrl?: string;
+    subjectName?: string;
+    packId?: string;
+    referenceImageDataUrl: string;
+    caption?: string;
+    styleId?: GnmStickerStyleId;
+    cameraAngle?: StickerCameraAngleId;
+    gestureProp?: string;
+    expressionScale?: number;
+    styleConfig?: Partial<StickerStyleConfig>;
+  }) =>
+    requestJson<{
+      pack: GnmStickerPackRecord;
+      item: GnmStickerItem;
+      stolenPoseDeg: GnmPoseDeg;
+      stolenTags: string[];
+    }>('/api/labs/gnm/products/stickers/steal-meme', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  suggestGnmStickerCaptions: (payload: {
+    currentCaption?: string;
+    moodLabel?: string;
+    expressionPreset?: string;
+    cameraAngle?: StickerCameraAngleId;
+    personaId?: string;
+  }) =>
+    requestJson<{ captions: string[]; source: 'llm' | 'fallback' }>(
+      '/api/labs/gnm/products/stickers/suggest-captions',
       {
         method: 'POST',
         body: JSON.stringify(payload),

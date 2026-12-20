@@ -1014,3 +1014,285 @@ export async function planCustomStickerScript(
     slots: sanitizedSlots,
   };
 }
+
+// ============================================================================
+// 0-GPU AI Caption Remix ("AI 帮我换梗")
+// ============================================================================
+
+interface RawCaptionRemixShape {
+  captions?: unknown;
+}
+
+const CAPTION_REMIX_POOLS: Array<{ match: RegExp; captions: string[] }> = [
+  {
+    match: /SMILE_WIDE|HAPPY|大笑|狂喜|开心|微笑|元气|暴富|发财|甜笑/i,
+    captions: [
+      '笑发财了家人们',
+      '直接拿下！',
+      '这波我先赢',
+      '精神状态拉满',
+      '快乐到模糊',
+      '格局打开了',
+      '今天也是欧皇',
+      '好耶原地起飞',
+    ],
+  },
+  {
+    match: /WINK|眨眼|放电|比心|俏皮|懂/i,
+    captions: [
+      '懂的都懂哈',
+      '被我拿捏了吧',
+      '姐就是女王',
+      '小心动警告',
+      '信我准没错',
+      '安排得明明白白',
+      '这一波很丝滑',
+      '给你个眼神体会',
+    ],
+  },
+  {
+    match: /SURPRISE|STRETCH_FACE|震惊|惊呆|吃瓜|目瞪|卧槽|离谱/i,
+    captions: [
+      '还有这种操作？',
+      '我直接CPU烧干',
+      '家人们谁懂啊',
+      '真给我整不会了',
+      '瞳孔地震中',
+      '这瓜保熟吗',
+      '惊掉我的下巴',
+      '你是懂反转的',
+    ],
+  },
+  {
+    match: /CORNERS_DOWN|PUCKER|BLOW|委屈|求饶|撇嘴|鼓腮|傲娇|撒娇|嘟嘴|top-down-puppy/i,
+    captions: [
+      '已老实求放过',
+      '宝宝委屈但说',
+      '快哄我三秒钟',
+      '我还是个孩子',
+      '球球别卷我了',
+      '贴贴才能好',
+      '哼今晚别想跑',
+      '给你看小狗眼',
+    ],
+  },
+  {
+    match: /SQUINT|MOUTH_LEFT|MOUTH_RIGHT|偷看|斜眼|观察|吃瓜|peek-corner/i,
+    captions: [
+      '让我康康是谁',
+      '暗中记小本本',
+      '细说别吊胃口',
+      '在吗看看实力',
+      '我倒要听听',
+      '你小子不对劲',
+      '已开启吃瓜雷达',
+      '这事绝对有猫腻',
+    ],
+  },
+  {
+    match: /SNARL|DISGUST|PLATYSMA|COMPRESS_FACE|冷笑|警告|生气|抓狂|白眼|避雷|low-angle-boss/i,
+    captions: [
+      '微笑中带点杀气',
+      '别太荒谬了哥',
+      '我劝你善良',
+      '已读乱回警告',
+      '给个面子退下',
+      '优雅翻个白眼',
+      '气到质壁分离',
+      '再说一遍试试',
+    ],
+  },
+  {
+    match: /LIPS_ROLL_IN|SUCK|NEUTRAL|淡定|躺平|生无可恋|放空|稳定|tilt-layflat/i,
+    captions: [
+      '情绪非常稳定',
+      '体面人绝不发疯',
+      '累了世界毁灭吧',
+      '我本地能跑啊',
+      '灵魂已离线',
+      '随它去吧随便',
+      '班味超标预警',
+      '主打一个已读不回',
+    ],
+  },
+  {
+    match: /TONGUE_CENTER|吐舌|摸鱼|调皮|略/i,
+    captions: [
+      '略略略气死你',
+      '带薪摸鱼冠军',
+      '我就不听就不',
+      '溜了溜了拜拜',
+      '主打一个叛逆',
+      '拿我没办法吧',
+      '已读乱回大师',
+      '主打一个松弛感',
+    ],
+  },
+];
+
+const GENERAL_CAPTION_REMIX_POOL: string[] = [
+  '我真的会谢',
+  '家人们谁懂啊',
+  '已老实求放过',
+  '笑发财了',
+  '情绪非常稳定',
+  '被你拿捏住了',
+  '这波直接封神',
+  '懂的都懂哈',
+  '主打一个松弛',
+  '体面人先溜了',
+];
+
+function cleanCaptionCandidate(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .trim()
+    .replace(/^[\d一二三四五]+[.、)\s]+/, '')
+    .replace(/^[「『"“'‘]+|[」』"”'’]+$/g, '')
+    .trim()
+    .slice(0, 12);
+}
+
+function buildFallbackCaptions(params: {
+  currentCaption?: string;
+  moodLabel?: string;
+  expressionPreset?: string;
+  cameraAngle?: StickerCameraAngleId;
+}): string[] {
+  const currentNorm = (params.currentCaption || '').trim().toLowerCase();
+  const signal = [
+    params.expressionPreset || '',
+    params.moodLabel || '',
+    params.cameraAngle || '',
+    params.currentCaption || '',
+  ].join(' ');
+
+  const candidates: string[] = [];
+  for (const pool of CAPTION_REMIX_POOLS) {
+    if (pool.match.test(signal)) {
+      candidates.push(...pool.captions);
+    }
+  }
+  candidates.push(...GENERAL_CAPTION_REMIX_POOL);
+
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  if (currentNorm) seen.add(currentNorm);
+
+  for (const raw of candidates) {
+    const clean = cleanCaptionCandidate(raw);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(clean);
+    if (unique.length >= 5) break;
+  }
+  return unique;
+}
+
+export async function suggestStickerCaptions(
+  params: {
+    currentCaption?: string;
+    moodLabel?: string;
+    expressionPreset?: string;
+    cameraAngle?: StickerCameraAngleId;
+    personaId?: string;
+  },
+  deps: GnmLabDeps & { llmCallFn?: (prompt: string) => Promise<string> } = {}
+): Promise<{ captions: string[]; source: 'llm' | 'fallback' }> {
+  const currentCaption = (params.currentCaption || '').trim();
+  const moodLabel = (params.moodLabel || '').trim() || '灵动戏精神态';
+  const expressionPreset = (params.expressionPreset || '').trim() || 'HAPPY';
+  const cameraSpec = params.cameraAngle
+    ? STICKER_CAMERA_ANGLES.find((a) => a.id === params.cameraAngle)
+    : undefined;
+  const cameraAngleText = cameraSpec
+    ? `${cameraSpec.id} (${cameraSpec.label})`
+    : params.cameraAngle || 'classic-bust (经典大头半身)';
+  const personaContext = resolvePersonaContext(params.personaId, deps);
+  const overlayDir = deps.overlayDir || OVERLAYS_DIR;
+  const fallbackCaptions = buildFallbackCaptions(params);
+
+  // Dynamically load caption-remix rules from disk overlay (Skill-First)
+  const prompt = renderGnmLabPromptFromDisk({
+    templateName: 'gnm-sticker-caption-remix',
+    slots: {
+      CURRENT_CAPTION: currentCaption || '（暂无原配文）',
+      MOOD_LABEL: moodLabel,
+      EXPRESSION_PRESET: expressionPreset,
+      CAMERA_ANGLE: cameraAngleText,
+      PERSONA_CONTEXT: personaContext,
+    },
+    overlayDir,
+  });
+
+  let rawText = '';
+  try {
+    if (deps.llmCallFn) {
+      rawText = await deps.llmCallFn(prompt);
+    } else {
+      const settings: ProviderSettings = (deps.getSettingsFn ?? getEffectiveSettings)();
+      const channel = resolveActiveLlmChannel(settings);
+      if (!channel) {
+        return { captions: fallbackCaptions, source: 'fallback' };
+      }
+      const { client } = createOpenAiSdkClient(settings);
+      try {
+        const resp = await client.chat.completions.create({
+          model: channel.modelName,
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.95,
+          max_tokens: 400,
+          response_format: { type: 'json_object' },
+        });
+        rawText = resp.choices?.[0]?.message?.content || '';
+      } catch {
+        const resp = await client.chat.completions.create({
+          model: channel.modelName,
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.95,
+          max_tokens: 400,
+        });
+        rawText = resp.choices?.[0]?.message?.content || '';
+      }
+    }
+  } catch {
+    return { captions: fallbackCaptions, source: 'fallback' };
+  }
+
+  const parsed = tryParseJsonFromLlm<RawCaptionRemixShape>(rawText);
+  if (!parsed || !Array.isArray(parsed.captions) || parsed.captions.length === 0) {
+    return { captions: fallbackCaptions, source: 'fallback' };
+  }
+
+  const seen = new Set<string>();
+  if (currentCaption) seen.add(currentCaption.toLowerCase());
+  const out: string[] = [];
+
+  for (const item of parsed.captions) {
+    const clean = cleanCaptionCandidate(item);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 5) break;
+  }
+
+  if (out.length === 0) {
+    return { captions: fallbackCaptions, source: 'fallback' };
+  }
+
+  // Top up to 5 if LLM returned fewer than 5 unique valid items
+  for (const fb of fallbackCaptions) {
+    if (out.length >= 5) break;
+    const key = fb.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(fb);
+    }
+  }
+
+  return { captions: out, source: 'llm' };
+}
