@@ -740,6 +740,8 @@ app.post('/api/photo-feed/similar-by-image', async (req, res) => {
   try {
     const result = await findSimilarRealPhotosByImage({
       imageUrl,
+      fallbackImageUrl:
+        typeof body.fallbackImageUrl === 'string' ? body.fallbackImageUrl.trim() : undefined,
       persona,
       limit: Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 24,
     });
@@ -836,6 +838,9 @@ app.post('/api/photo-references/import-url', async (req, res) => {
   try {
     const out = await importReferenceImageFromUrl({
       url: String(body.url || '').trim(),
+      fallbackUrls: Array.isArray(body.fallbackUrls)
+        ? body.fallbackUrls.map((u: unknown) => String(u || '').trim()).filter(Boolean)
+        : undefined,
       title: typeof body.title === 'string' ? body.title : undefined,
       saveToCollection: body.saveToCollection === true,
       sourceType:

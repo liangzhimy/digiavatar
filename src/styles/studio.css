@@ -1497,7 +1497,7 @@ button {
   bottom: 24px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 100;
+  z-index: 2000;
   padding: 8px 18px;
   border-radius: 999px;
   background: var(--btn-primary-bg);
@@ -17645,6 +17645,23 @@ button {
 .ps-v3-mimic-primary-btn:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+
+.ps-v3-mimic-error {
+  margin-top: -4px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(214, 69, 69, 0.1);
+  border: 1px solid rgba(214, 69, 69, 0.28);
+  color: #b93232;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+[data-theme='darkroom'] .ps-v3-mimic-error {
+  background: rgba(240, 102, 102, 0.14);
+  border-color: rgba(240, 102, 102, 0.32);
+  color: #ffb4b4;
 }
 
 .ps-v3-more-accordion {

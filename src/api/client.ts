@@ -181,6 +181,7 @@ export const api = {
 
   findSimilarPhotosByImage: (payload: {
     imageUrl: string;
+    fallbackImageUrl?: string;
     personaId?: string;
     limit?: number;
   }) =>
@@ -233,6 +234,7 @@ export const api = {
 
   importReferenceFromUrl: (payload: {
     url: string;
+    fallbackUrls?: string[];
     title?: string;
     saveToCollection?: boolean;
     sourceType?: PhotoReferenceSourceType;
@@ -245,6 +247,7 @@ export const api = {
       sourceUrl: string;
       width: number;
       height: number;
+      usedFallback?: boolean;
       reference?: PhotoReferenceItem;
     }>('/api/photo-references/import-url', {
       method: 'POST',

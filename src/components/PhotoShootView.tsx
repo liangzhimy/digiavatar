@@ -567,13 +567,31 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   };
 
   // ==================== 灵感夹收藏管理 ====================
-  const findSavedReference = (sourceUrl: string, previewUrl?: string): PhotoReferenceItem | null =>
-    references.find(
-      (r) =>
-        r.imageUrl === sourceUrl ||
-        r.sourceUrl === sourceUrl ||
-        (previewUrl && (r.imageUrl === previewUrl || r.sourceUrl === previewUrl))
-    ) || null;
+  const unwrapProxyPreviewUrl = (rawUrl?: string): string => {
+    const clean = (rawUrl || '').trim();
+    if (!clean.startsWith('/api/photo-feed/proxy-image?')) return clean;
+    try {
+      const parsed = new URL(clean, window.location.origin);
+      const inner = parsed.searchParams.get('url');
+      return inner && /^https?:\/\//i.test(inner) ? inner.trim() : clean;
+    } catch {
+      return clean;
+    }
+  };
+
+  const findSavedReference = (sourceUrl: string, previewUrl?: string): PhotoReferenceItem | null => {
+    const unwrappedPreview = unwrapProxyPreviewUrl(previewUrl);
+    return (
+      references.find(
+        (r) =>
+          r.imageUrl === sourceUrl ||
+          r.sourceUrl === sourceUrl ||
+          (previewUrl && (r.imageUrl === previewUrl || r.sourceUrl === previewUrl)) ||
+          (unwrappedPreview &&
+            (r.imageUrl === unwrappedPreview || r.sourceUrl === unwrappedPreview))
+      ) || null
+    );
+  };
 
   const handleToggleSaveFeedItem = async (item: RealPhotoFeedItem, channelId: string) => {
     if (savingFavorite) return;
@@ -596,6 +614,8 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
       } else {
         const res = await api.importReferenceFromUrl({
           url: item.sourceUrl,
+          fallbackUrls:
+            item.previewUrl && item.previewUrl !== item.sourceUrl ? [item.previewUrl] : undefined,
           title: item.title || item.topicLabel || '全网真人实拍',
           saveToCollection: true,
           sourceType: 'web',
@@ -628,6 +648,10 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
       } else if (target.isExternalRemote) {
         const res = await api.importReferenceFromUrl({
           url: target.sourceUrl,
+          fallbackUrls:
+            target.previewUrl && target.previewUrl !== target.sourceUrl
+              ? [target.previewUrl]
+              : undefined,
           title: target.title || '真人实拍灵感',
           saveToCollection: true,
           sourceType: target.sourceType || 'web',
@@ -744,6 +768,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         onOpenMemberCenter();
       }
       onNotify(err instanceof Error ? err.message : '启动同款拍摄失败');
+      throw err;
     } finally {
       setBusyLabel(null);
     }
