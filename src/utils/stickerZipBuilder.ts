@@ -1,0 +1,226 @@
+import type { GnmStickerPackRecord } from '../types/gnmLab.js';
+import {
+  buildZipArchive,
+  sanitizeArchiveFilename,
+  triggerBlobDownload,
+  type ZipEntryInput,
+} from './zipPackBuilder.js';
+
+async function fetchImageBlob(imageUrl: string): Promise<Blob> {
+  const resp = await fetch(imageUrl, { credentials: 'same-origin' });
+  if (!resp.ok) {
+    throw new Error(`加载图片失败 (${resp.status})`);
+  }
+  return resp.blob();
+}
+
+function loadImageFromBlob(blob: Blob): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('解析图片失败'));
+    };
+    img.src = objectUrl;
+  });
+}
+
+function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error('导出 PNG 失败'))),
+      'image/png'
+    );
+  });
+}
+
+async function convertBlobToPngBlob(blob: Blob): Promise<Blob> {
+  if (blob.type === 'image/png') {
+    return blob;
+  }
+  const img = await loadImageFromBlob(blob);
+  const canvas = document.createElement('canvas');
+  canvas.width = img.naturalWidth || img.width || 512;
+  canvas.height = img.naturalHeight || img.height || 512;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('当前浏览器无法初始化 Canvas 上下文');
+  }
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  return canvasToPngBlob(canvas);
+}
+
+/**
+ * 复制贴纸/海报 PNG 到系统剪贴板（可直接 Ctrl+V / Cmd+V 粘贴到微信聊天框）。
+ */
+export async function copyStickerImageToClipboard(imageUrl: string): Promise<boolean> {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.clipboard ||
+    typeof navigator.clipboard.write !== 'function' ||
+    typeof ClipboardItem === 'undefined'
+  ) {
+    throw new Error('当前浏览器不支持复制图片到剪贴板，请点击下载按钮保存 PNG');
+  }
+
+  const rawBlob = await fetchImageBlob(imageUrl);
+  const pngBlob = await convertBlobToPngBlob(rawBlob);
+
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+    return true;
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : '';
+    throw new Error(
+      detail
+        ? `剪贴板写入被拒绝（${detail}），请检查浏览器剪贴板权限或直接下载 PNG`
+        : '剪贴板写入失败，请检查浏览器剪贴板权限或直接下载 PNG'
+    );
+  }
+}
+
+async function resizeBlobToWechatPng(blob: Blob, size = 240): Promise<Uint8Array> {
+  const img = await loadImageFromBlob(blob);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('无法创建 2D 画布以生成微信表情尺寸');
+  }
+
+  ctx.clearRect(0, 0, size, size);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const srcW = img.naturalWidth || img.width || size;
+  const srcH = img.naturalHeight || img.height || size;
+  const scale = Math.min(size / srcW, size / srcH);
+  const drawW = Math.round(srcW * scale);
+  const drawH = Math.round(srcH * scale);
+  const offsetX = Math.round((size - drawW) / 2);
+  const offsetY = Math.round((size - drawH) / 2);
+
+  ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
+  const pngBlob = await canvasToPngBlob(canvas);
+  return new Uint8Array(await pngBlob.arrayBuffer());
+}
+
+/**
+ * 将贴纸无损缩放到微信自定义表情推荐尺寸（240×240 透明底 PNG）。
+ */
+export async function resizeImageUrlToWechatPng(
+  imageUrl: string,
+  size = 240
+): Promise<Uint8Array> {
+  const blob = await fetchImageBlob(imageUrl);
+  return resizeBlobToWechatPng(blob, size);
+}
+
+function buildWechatImportGuideText(pack: GnmStickerPackRecord): string {
+  const lines = [
+    `【${pack.subjectLabel} · ${pack.scriptTitle}】表情包套装使用说明`,
+    `画风：${pack.styleTitle} | 数量：${pack.items.length} 枚`,
+    '',
+    '========================================',
+    '一、目录内容说明',
+    '========================================',
+    '1. 01_炫耀海报.png',
+    '   适合发朋友圈 / 小红书 / 微博九宫格首图晒出整套表情包。',
+    '',
+    '2. 微信表情_240x240/',
+    '   已按微信自定义表情黄金规格（240×240 透明底 PNG）无损缩放，',
+    '   体积更轻、聊天框显示更锐利，导入不糊边。',
+    '',
+    '3. 高清贴纸_512/',
+    '   高分辨率透明底贴纸，适合小红书 P 图贴纸、短视频剪辑贴片、',
+    '   Telegram / Discord 表情包或周边印制。',
+    '',
+    '========================================',
+    '二、如何导入微信成为个人表情包',
+    '========================================',
+    '【方法 A · 电脑版微信（最快）】',
+    '1. 解压本压缩包，打开「微信表情_240x240」文件夹。',
+    '2. 选中图片直接拖进微信“文件传输助手”并发送。',
+    '3. 在聊天记录里右键单张图片 → 选择「添加到表情」，即可永久收藏！',
+    '',
+    '【方法 B · 手机微信】',
+    '1. 将「微信表情_240x240」中的图片保存到手机相册。',
+    '2. 打开任意微信聊天框 → 点开表情面板 → 点底部「❤️ 收藏表情」→ 点「+」。',
+    '3. 选择保存好的贴纸图片即可添加到自定义表情列表。',
+    '',
+    '========================================',
+    '三、本套表情清单',
+    '========================================',
+    ...pack.items.map(
+      (item, idx) => `${String(idx + 1).padStart(2, '0')}. ${item.caption}（${item.moodLabel}）`
+    ),
+    '',
+  ];
+  return lines.join('\n');
+}
+
+/**
+ * 将整套表情包打包为可直接导入微信/小红书的 .zip 归档：
+ * - 00_微信导入说明.txt
+ * - 01_炫耀海报.png
+ * - 高清贴纸_512/01_<文案>.png ...
+ * - 微信表情_240x240/01_<文案>_wechat.png ...
+ */
+export async function buildStickerPackZip(pack: GnmStickerPackRecord): Promise<Blob> {
+  const encoder = new TextEncoder();
+  const entries: ZipEntryInput[] = [
+    {
+      name: '00_微信导入说明.txt',
+      data: encoder.encode(buildWechatImportGuideText(pack)),
+    },
+  ];
+
+  if (pack.posterUrl) {
+    try {
+      const posterBlob = await fetchImageBlob(pack.posterUrl);
+      const posterPng = await convertBlobToPngBlob(posterBlob);
+      entries.push({
+        name: '01_炫耀海报.png',
+        data: new Uint8Array(await posterPng.arrayBuffer()),
+      });
+    } catch {
+      // Poster missing should not block sticker pack download
+    }
+  }
+
+  for (let i = 0; i < pack.items.length; i++) {
+    const item = pack.items[i]!;
+    const idxStr = String(i + 1).padStart(2, '0');
+    const safeCaption = sanitizeArchiveFilename(item.caption || item.moodLabel || `sticker_${idxStr}`);
+
+    const rawBlob = await fetchImageBlob(item.stickerUrl);
+    const hdPng = await convertBlobToPngBlob(rawBlob);
+    entries.push({
+      name: `高清贴纸_512/${idxStr}_${safeCaption}.png`,
+      data: new Uint8Array(await hdPng.arrayBuffer()),
+    });
+
+    const wechatBytes = await resizeBlobToWechatPng(hdPng, 240);
+    entries.push({
+      name: `微信表情_240x240/${idxStr}_${safeCaption}_wechat.png`,
+      data: wechatBytes,
+    });
+  }
+
+  const zipBytes = buildZipArchive(entries);
+  return new Blob([zipBytes.buffer as ArrayBuffer], { type: 'application/zip' });
+}
+
+export async function downloadStickerPackZip(pack: GnmStickerPackRecord): Promise<void> {
+  const blob = await buildStickerPackZip(pack);
+  const filename = `${sanitizeArchiveFilename(`${pack.subjectLabel}-${pack.scriptTitle}`)}-表情包套装.zip`;
+  triggerBlobDownload(blob, filename);
+}

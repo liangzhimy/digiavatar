@@ -7,6 +7,8 @@ import type {
   GnmPoseStealRecord,
   GnmPriorRenderRecord,
   GnmProductsOverviewResponse,
+  GnmStickerItem,
+  GnmStickerJobStatus,
   GnmStickerPackRecord,
   GnmStickerScriptId,
   GnmStickerStyleId,
@@ -15,6 +17,8 @@ import type {
   GnmStudioPackType,
   GnmVideoTransferRecord,
   GnmWorkerHealth,
+  StickerPosterTheme,
+  StickerStyleConfig,
 } from '../types/gnmLab.js';
 import type {
   AccountMeResponse,
@@ -1610,11 +1614,97 @@ export const api = {
     scriptId: GnmStickerScriptId;
     styleId: GnmStickerStyleId;
     count?: 4 | 8;
+    customCaptions?: string[];
+    styleConfig?: Partial<StickerStyleConfig>;
+    posterTheme?: StickerPosterTheme;
   }) =>
     requestJson<{ pack: GnmStickerPackRecord }>('/api/labs/gnm/products/stickers', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  startGnmStickerPackJob: (payload: {
+    personaId?: string;
+    selfieDataUrl?: string;
+    subjectName?: string;
+    scriptId: GnmStickerScriptId;
+    styleId: GnmStickerStyleId;
+    count?: 4 | 8;
+    customCaptions?: string[];
+    styleConfig?: Partial<StickerStyleConfig>;
+    posterTheme?: StickerPosterTheme;
+  }) =>
+    requestJson<{ job: GnmStickerJobStatus }>('/api/labs/gnm/products/stickers/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getGnmStickerPackJob: (jobId: string) =>
+    requestJson<{ job: GnmStickerJobStatus }>(
+      `/api/labs/gnm/products/stickers/jobs/${encodeURIComponent(jobId)}`
+    ),
+
+  updateGnmStickerItem: (
+    packId: string,
+    itemId: string,
+    payload: {
+      caption?: string;
+      styleConfig?: Partial<StickerStyleConfig>;
+      applyStyleToAll?: boolean;
+    }
+  ) =>
+    requestJson<{ pack: GnmStickerPackRecord; item: GnmStickerItem }>(
+      `/api/labs/gnm/products/stickers/${encodeURIComponent(packId)}/items/${encodeURIComponent(itemId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  updateGnmStickerPoster: (
+    packId: string,
+    payload: {
+      posterTheme?: StickerPosterTheme;
+      titleOverride?: string;
+    }
+  ) =>
+    requestJson<{ pack: GnmStickerPackRecord }>(
+      `/api/labs/gnm/products/stickers/${encodeURIComponent(packId)}/poster`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  regenerateGnmStickerItem: (
+    packId: string,
+    itemId: string,
+    payload: {
+      caption?: string;
+      expressionPreset?: string;
+      moodLabel?: string;
+      exprDesc?: string;
+      yawDeg?: number;
+      pitchDeg?: number;
+      rollDeg?: number;
+      styleConfig?: Partial<StickerStyleConfig>;
+    }
+  ) =>
+    requestJson<{ pack: GnmStickerPackRecord; item: GnmStickerItem }>(
+      `/api/labs/gnm/products/stickers/${encodeURIComponent(packId)}/items/${encodeURIComponent(itemId)}/regenerate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  deleteGnmStickerPack: (packId: string) =>
+    requestJson<{ ok: boolean; packId: string }>(
+      `/api/labs/gnm/products/stickers/${encodeURIComponent(packId)}`,
+      {
+        method: 'DELETE',
+      }
+    ),
 
   runGnmMirrorSession: (payload: {
     personaId?: string;

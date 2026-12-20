@@ -16,11 +16,17 @@ import {
   type GnmLabDeps,
 } from './gnmLabService.js';
 import {
+  deleteGnmStickerPack,
   getGnmProductsOverview,
+  getGnmStickerPackJob,
+  regenerateGnmStickerItem,
   runGnmMirrorSession,
   runGnmPoseStealShoot,
   runGnmStickerPack,
   savePoseStealToPhotoShoot,
+  startGnmStickerPackJob,
+  updateGnmStickerItem,
+  updateGnmStickerPoster,
 } from './gnmProductsService.js';
 
 export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void {
@@ -324,12 +330,149 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
           scriptId: req.body?.scriptId || 'office',
           styleId: req.body?.styleId || 'realistic',
           count: req.body?.count,
+          customCaptions: Array.isArray(req.body?.customCaptions)
+            ? req.body.customCaptions
+            : undefined,
+          styleConfig:
+            req.body?.styleConfig && typeof req.body.styleConfig === 'object'
+              ? req.body.styleConfig
+              : undefined,
+          posterTheme:
+            typeof req.body?.posterTheme === 'string' ? req.body.posterTheme : undefined,
         },
         deps
       );
       res.json({ pack });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : '生成表情包失败' });
+    }
+  });
+
+  app.post('/api/labs/gnm/products/stickers/start', (req, res) => {
+    try {
+      const job = startGnmStickerPackJob(
+        {
+          personaId: typeof req.body?.personaId === 'string' ? req.body.personaId : undefined,
+          selfieDataUrl:
+            typeof req.body?.selfieDataUrl === 'string' ? req.body.selfieDataUrl : undefined,
+          subjectName: typeof req.body?.subjectName === 'string' ? req.body.subjectName : undefined,
+          scriptId: req.body?.scriptId || 'office',
+          styleId: req.body?.styleId || 'realistic',
+          count: req.body?.count,
+          customCaptions: Array.isArray(req.body?.customCaptions)
+            ? req.body.customCaptions
+            : undefined,
+          styleConfig:
+            req.body?.styleConfig && typeof req.body.styleConfig === 'object'
+              ? req.body.styleConfig
+              : undefined,
+          posterTheme:
+            typeof req.body?.posterTheme === 'string' ? req.body.posterTheme : undefined,
+        },
+        deps
+      );
+      res.json({ job });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '启动表情包任务失败' });
+    }
+  });
+
+  app.get('/api/labs/gnm/products/stickers/jobs/:jobId', (req, res) => {
+    const jobId = String(req.params.jobId || '').trim();
+    const job = jobId ? getGnmStickerPackJob(jobId) : null;
+    if (!job) {
+      res.status(404).json({ error: '未找到对应的表情包生成任务' });
+      return;
+    }
+    res.json({ job });
+  });
+
+  app.patch('/api/labs/gnm/products/stickers/:packId/items/:itemId', async (req, res) => {
+    try {
+      const packId = String(req.params.packId || '').trim();
+      const itemId = String(req.params.itemId || '').trim();
+      const result = await updateGnmStickerItem(
+        {
+          packId,
+          itemId,
+          caption: typeof req.body?.caption === 'string' ? req.body.caption : undefined,
+          styleConfig:
+            req.body?.styleConfig && typeof req.body.styleConfig === 'object'
+              ? req.body.styleConfig
+              : undefined,
+          applyStyleToAll: Boolean(req.body?.applyStyleToAll),
+        },
+        deps
+      );
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '更新贴纸样式失败';
+      const status = msg.includes('未找到') ? 404 : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.patch('/api/labs/gnm/products/stickers/:packId/poster', async (req, res) => {
+    try {
+      const packId = String(req.params.packId || '').trim();
+      const result = await updateGnmStickerPoster(
+        {
+          packId,
+          posterTheme:
+            typeof req.body?.posterTheme === 'string' ? req.body.posterTheme : undefined,
+          titleOverride:
+            typeof req.body?.titleOverride === 'string' ? req.body.titleOverride : undefined,
+        },
+        deps
+      );
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '更新表情包海报失败';
+      const status = msg.includes('未找到') ? 404 : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.post('/api/labs/gnm/products/stickers/:packId/items/:itemId/regenerate', async (req, res) => {
+    try {
+      const packId = String(req.params.packId || '').trim();
+      const itemId = String(req.params.itemId || '').trim();
+      const result = await regenerateGnmStickerItem(
+        {
+          packId,
+          itemId,
+          caption: typeof req.body?.caption === 'string' ? req.body.caption : undefined,
+          expressionPreset:
+            typeof req.body?.expressionPreset === 'string' ? req.body.expressionPreset : undefined,
+          moodLabel: typeof req.body?.moodLabel === 'string' ? req.body.moodLabel : undefined,
+          exprDesc: typeof req.body?.exprDesc === 'string' ? req.body.exprDesc : undefined,
+          yawDeg: typeof req.body?.yawDeg === 'number' ? req.body.yawDeg : undefined,
+          pitchDeg: typeof req.body?.pitchDeg === 'number' ? req.body.pitchDeg : undefined,
+          rollDeg: typeof req.body?.rollDeg === 'number' ? req.body.rollDeg : undefined,
+          styleConfig:
+            req.body?.styleConfig && typeof req.body.styleConfig === 'object'
+              ? req.body.styleConfig
+              : undefined,
+        },
+        deps
+      );
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '单枚表情重拍失败';
+      const status = msg.includes('未找到') ? 404 : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.delete('/api/labs/gnm/products/stickers/:packId', (req, res) => {
+    try {
+      const packId = String(req.params.packId || '').trim();
+      const result = deleteGnmStickerPack(packId, deps);
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '删除表情包失败';
+      const status = msg.includes('未找到') ? 404 : 500;
+      res.status(status).json({ error: msg });
     }
   });
 
