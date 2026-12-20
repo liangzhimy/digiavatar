@@ -3,7 +3,42 @@ export type CharacterStandardId =
   | 'model-gray-9head'
   | 'tt-face-master'
   | 'classic-white-8head';
-export type CharacterRefinePart = 'face' | 'hair' | 'eyes' | 'outfit';
+export type CharacterRefinePart = 'face' | 'hair' | 'eyes' | 'outfit' | 'body';
+
+export type BodyHeightRatio =
+  | 'petite'
+  | 'natural'
+  | 'tall_slender'
+  | 'runway_model';
+
+export type BodyBuildType =
+  | 'slim_delicate'
+  | 'balanced_soft'
+  | 'curvy_full'
+  | 'toned_lean'
+  | 'athletic_strong';
+
+export type BodyUpperVolume = 'light' | 'balanced' | 'full' | 'prominent';
+
+export type BodyLowerCurve =
+  | 'slim_straight'
+  | 'balanced'
+  | 'curvy_hip'
+  | 'athletic_glute';
+
+export type BodyPostureStyle = 'poised' | 'relaxed' | 'graceful';
+
+export type BodyGarmentFit = 'as_outfit' | 'tailored_contour' | 'fitted_base';
+
+export interface PersonaBodyProfile {
+  heightRatio?: BodyHeightRatio;
+  build?: BodyBuildType;
+  upperVolume?: BodyUpperVolume;
+  lowerCurve?: BodyLowerCurve;
+  posture?: BodyPostureStyle;
+  garmentFit?: BodyGarmentFit;
+  detailsNote?: string;
+}
 export type PersonaGender = 'female' | 'male' | 'nonbinary' | 'unspecified';
 export type VisualStyleCategory = 'realistic' | 'cg' | 'comic';
 export type VideoResolution = '480p' | '720p' | '1080p';
@@ -605,6 +640,7 @@ export interface PersonaProfile {
   outfitSummary: string[];
   colorPaletteNotes?: string;
   visualStyle?: PersonaVisualStyle;
+  bodyProfile?: PersonaBodyProfile;
   tags: string[];
   ipStrategy?: IpStrategy;
 }

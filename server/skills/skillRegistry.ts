@@ -697,6 +697,8 @@ export function computeSkillAndOverlayContentSignature(
     styleOverlayDir?: string;
     stage?: SkillStage;
     scopes?: string[];
+    includeBodyOverlay?: boolean;
+    bodyProfileSignature?: string;
   }
 ): string {
   const resolved = resolveSkillIdAlias(skillId);
@@ -706,10 +708,15 @@ export function computeSkillAndOverlayContentSignature(
     effectiveStage === 'character'
       ? getSkillById(TT_COSTUME_DESIGNER_SKILL_ID, opts?.extraDirs)
       : null;
+  const baseScopes = opts?.scopes && opts.scopes.length > 0 ? opts.scopes : ['generation'];
+  const effectiveScopes =
+    opts?.includeBodyOverlay || opts?.bodyProfileSignature
+      ? Array.from(new Set([...baseScopes, 'body_profile']))
+      : baseScopes;
   const overlays = scanDiskOverlays({
     stage: effectiveStage,
     skillId: resolved,
-    scopes: opts?.scopes && opts.scopes.length > 0 ? opts.scopes : ['generation'],
+    scopes: effectiveScopes,
     overlayDir: opts?.overlayDir,
   });
   const activeStyle =
@@ -727,6 +734,9 @@ export function computeSkillAndOverlayContentSignature(
   }
   if (activeStyle) {
     h.update(`style:${activeStyle.id}:${activeStyle.contentHash}\n`);
+  }
+  if (opts?.bodyProfileSignature) {
+    h.update(`body:${opts.bodyProfileSignature}\n`);
   }
   return h.digest('hex').slice(0, 16);
 }

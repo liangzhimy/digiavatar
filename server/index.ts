@@ -12,7 +12,12 @@ import {
   mutateStore,
 } from './store.js';
 import {
+  computeBodyProfileSignature,
+  normalizeBodyProfile,
+} from './bodyProfile.js';
+import {
   getCharacterStandardMeta,
+  isFaceLockVariant,
   resolveSkillIdAlias,
 } from './skills/characterStandard.js';
 import {
@@ -1389,6 +1394,7 @@ app.patch('/api/personas/:id', (req, res) => {
     if (typeof body.coverImageUrl === 'string') p.coverImageUrl = body.coverImageUrl;
     if (body.profile) {
       const prevStyleId = p.profile.visualStyle?.presetId;
+      const prevBodySig = computeBodyProfileSignature(p.profile.bodyProfile);
       const { ipStrategy: _ignoredIpStrategy, ...restProfilePatch } = body.profile;
       let nextProfilePatch = { ...restProfilePatch };
       if (body.profile.visualStyle?.presetId) {
@@ -1400,11 +1406,25 @@ app.patch('/api/personas/:id', (req, res) => {
           };
         }
       }
+      if ('bodyProfile' in body.profile) {
+        nextProfilePatch = {
+          ...nextProfilePatch,
+          bodyProfile: normalizeBodyProfile(body.profile.bodyProfile),
+        };
+      }
       p.profile = { ...p.profile, ...nextProfilePatch };
       const nextStyleId = p.profile.visualStyle?.presetId;
+      const nextBodySig = computeBodyProfileSignature(p.profile.bodyProfile);
       if (nextStyleId && nextStyleId !== prevStyleId) {
         for (const v of p.variants) {
           if (!v.promptLockedByUser) {
+            v.prompt = '';
+            v.promptHashSignature = undefined;
+          }
+        }
+      } else if (nextBodySig !== prevBodySig) {
+        for (const v of p.variants) {
+          if (!isFaceLockVariant(v) && !v.promptLockedByUser) {
             v.prompt = '';
             v.promptHashSignature = undefined;
           }

@@ -19,6 +19,7 @@ import {
 } from './skills/characterStandard.js';
 import { getVisualStyleOverlayById } from './skills/skillRegistry.js';
 import { normalizeIpStrategy } from './ip/ipStrategy.js';
+import { formatBodyProfileSummary, normalizeBodyProfile } from './bodyProfile.js';
 
 let storeCache: AppStoreData | null = null;
 
@@ -504,6 +505,7 @@ export function createPersonaEntity(input: {
     visualStyle: resolvedStyle
       ? { category: resolvedStyle.category, presetId: resolvedStyle.id }
       : input.profile?.visualStyle || { category: 'realistic', presetId: 'realistic-film' },
+    bodyProfile: normalizeBodyProfile(input.profile?.bodyProfile),
     tags: input.profile?.tags || [],
     ipStrategy: normalizeIpStrategy(input.profile?.ipStrategy),
   };
@@ -607,6 +609,9 @@ export function buildPersonaExportMarkdown(persona: PersonaEntity): string {
     p.personalityAndTension ? `- **性格与戏剧张力**：${p.personalityAndTension}` : '',
     p.temperamentAndAppeal ? `- **气质与魅力方向**：${p.temperamentAndAppeal}` : '',
     p.facialAndBodyAnchor ? `- **防撞脸骨相与体态锚点**：${p.facialAndBodyAnchor}` : '',
+    formatBodyProfileSummary(p.bodyProfile, p.gender)
+      ? `- **身材比例与体态设定**：${formatBodyProfileSummary(p.bodyProfile, p.gender)}`
+      : '',
     p.hairstyleSummary.length ? `- **发型线索**：${p.hairstyleSummary.join('；')}` : '',
     p.outfitSummary.length ? `- **穿搭线索**：${p.outfitSummary.join('；')}` : '',
     p.tags.length ? `- **人设标签**：${p.tags.join(' / ')}` : '',

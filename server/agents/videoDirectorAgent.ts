@@ -18,6 +18,10 @@ import {
   VIDEO_SEEDANCE_SKILL_ID,
 } from '../skills/skillRegistry.js';
 import {
+  formatBodyProfileSummary,
+  hasConfiguredBodyProfile,
+} from '../bodyProfile.js';
+import {
   createSkillShelfTools,
   type SkillShelfTrace,
 } from './skillShelfTools.js';
@@ -82,12 +86,16 @@ function summarizePersonaForDirector(
   omitOutfitAndHair = false
 ): string {
   const pr = p.profile;
+  const bodySummary = hasConfiguredBodyProfile(pr.bodyProfile)
+    ? formatBodyProfileSummary(pr.bodyProfile, pr.gender)
+    : '';
   return [
     `角色名：${p.name}（${p.roleBadge}）`,
     p.tagline ? `定位：${p.tagline}` : '',
     pr.ageAndIdentity ? `身份年龄：${pr.ageAndIdentity}` : '',
     pr.personalityAndTension ? `性格气质：${pr.personalityAndTension}` : '',
     pr.facialAndBodyAnchor ? `骨相外貌：${pr.facialAndBodyAnchor}` : '',
+    bodySummary ? `身材比例与体态：${bodySummary}` : '',
     !omitOutfitAndHair && pr.hairstyleSummary.length
       ? `发型：${pr.hairstyleSummary.join('；')}`
       : '',
@@ -306,9 +314,10 @@ export async function buildSceneAnchorImagePrompt(params: {
   visualStylePresetId?: string;
   settings: ProviderSettings;
 }): Promise<{ prompt: string; overlayHash: string }> {
+  const hasBodyProfile = hasConfiguredBodyProfile(params.persona.profile.bodyProfile);
   const anchorOverlays = scanDiskOverlays({
     stage: 'character',
-    scopes: ['anchor'],
+    scopes: hasBodyProfile ? ['anchor', 'body_profile'] : ['anchor'],
   });
   const activeStyle = getVisualStyleOverlayById(
     params.visualStylePresetId || params.persona.profile.visualStyle?.presetId

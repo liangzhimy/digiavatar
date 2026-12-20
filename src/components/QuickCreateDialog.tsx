@@ -4,12 +4,18 @@ import type {
   IpIdentitySource,
   IpPlatformCardPublic,
   IpStrategy,
+  PersonaBodyProfile,
   PersonaGender,
   PersonaProfile,
   PersonaVisualStyle,
   VisualStylePresetPublic,
 } from '../types.js';
 import { IconCheck, IconClose, IconSparkles, IconUpload } from './Icons.js';
+import {
+  BodyProfileCollapsibleSection,
+  cleanBodyProfileForSubmit,
+  summarizeBodyProfileChips,
+} from './BodyProfileFields.js';
 import { emptyIpStrategy, IpStrategyFields } from './IpStrategyFields.js';
 import {
   resolveActiveStylePreset,
@@ -242,6 +248,7 @@ export const QuickCreateDialog: React.FC<QuickCreateDialogProps> = ({
   const [lookType, setLookType] = useState('');
   const [hair, setHair] = useState('');
   const [outfit, setOutfit] = useState('');
+  const [bodyProfile, setBodyProfile] = useState<PersonaBodyProfile>({});
   const [customNote, setCustomNote] = useState('');
   const [freeBrief, setFreeBrief] = useState('');
   const [imageUrl, setImageUrl] = useState<string | undefined>(undefined);
@@ -265,8 +272,9 @@ export const QuickCreateDialog: React.FC<QuickCreateDialogProps> = ({
       lookType,
       hair,
       outfit,
+      ...summarizeBodyProfileChips(bodyProfile, gender).slice(0, 2),
     ].filter(Boolean);
-  }, [activeStylePreset, gender, age, style, faceShape, eyes, lookType, hair, outfit]);
+  }, [activeStylePreset, gender, age, style, faceShape, eyes, lookType, hair, outfit, bodyProfile]);
 
   useEffect(() => {
     if (!open) return;
@@ -304,6 +312,7 @@ export const QuickCreateDialog: React.FC<QuickCreateDialogProps> = ({
     setLookType('');
     setHair('');
     setOutfit('');
+    setBodyProfile({});
     setCustomNote('');
     setFreeBrief('');
     setImageUrl(undefined);
@@ -411,15 +420,18 @@ export const QuickCreateDialog: React.FC<QuickCreateDialogProps> = ({
       }
 
       if (entryMode === 'free') {
+        const cleanBody = cleanBodyProfileForSubmit(bodyProfile);
         await onCreate({
           brief: freeBrief.trim() || '自定义参考人设',
           initialImageUrl: imageUrl,
           visualStyle: effectiveStyle,
           usedGuided: false,
           ipStrategy: strategyForSubmit,
+          profilePatch: cleanBody ? { bodyProfile: cleanBody } : undefined,
         });
       } else {
         const activeTpl = PERSONA_TEMPLATES.find((t) => t.id === selectedTemplateId);
+        const cleanBody = cleanBodyProfileForSubmit(bodyProfile);
         const genderLabel =
           gender === 'male' ? '男性' : gender === 'nonbinary' ? '中性气质' : '女性';
         const facialParts = [faceShape, eyes, lookType].filter(Boolean).join('、');
@@ -463,6 +475,7 @@ export const QuickCreateDialog: React.FC<QuickCreateDialogProps> = ({
             facialAndBodyAnchor: [faceShape, eyes, lookType, customNote.trim()]
               .filter(Boolean)
               .join('，'),
+            ...(cleanBody ? { bodyProfile: cleanBody } : {}),
             hairstyleSummary: hair ? [hair] : [],
             outfitSummary: outfit ? [outfit] : [],
             tags: [
@@ -892,6 +905,12 @@ export const QuickCreateDialog: React.FC<QuickCreateDialogProps> = ({
                     />
                   </div>
 
+                  <BodyProfileCollapsibleSection
+                    gender={gender}
+                    value={bodyProfile}
+                    onChange={setBodyProfile}
+                  />
+
                   <div className="field-group">
                     <label className="field-label">初始参考脸（可选）</label>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -996,6 +1015,12 @@ export const QuickCreateDialog: React.FC<QuickCreateDialogProps> = ({
                   placeholder={t('wizard.freePlaceholder')}
                 />
               </div>
+
+              <BodyProfileCollapsibleSection
+                gender={gender}
+                value={bodyProfile}
+                onChange={setBodyProfile}
+              />
 
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <label className="btn-flat" style={{ cursor: 'pointer', height: 34, fontSize: 12.5 }}>

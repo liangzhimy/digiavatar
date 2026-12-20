@@ -5,6 +5,7 @@ import type {
   RefineReferenceAttachment,
 } from '../types.js';
 import { isFaceLockVariant } from '../skills/characterStandard.js';
+import { hasConfiguredBodyProfile } from '../bodyProfile.js';
 
 export type RefineSlotRole =
   | 'face_lock_master'
@@ -14,6 +15,7 @@ export type RefineSlotRole =
   | 'external_outfit'
   | 'external_hair'
   | 'external_face'
+  | 'external_body'
   | 'external_general';
 
 export type FaceBlendRatioMode = 'balanced' | 'keep_more' | 'new_more';
@@ -40,6 +42,7 @@ export interface CompositionPlanResult {
   hasSelfBaseSlot: boolean;
   isFullOutfitSwap: boolean;
   isHairSwap: boolean;
+  isBodyAdjust: boolean;
   isFaceBlend: boolean;
   faceBlendRatio?: FaceBlendRatioMode;
   inputFidelity: 'high' | 'low';
@@ -76,6 +79,9 @@ export function detectFaceBlendRatioMode(instruction: string): FaceBlendRatioMod
 const FACE_SWAP_RE =
   /(?:换脸|换头|替换脸|替换头|换张脸|换个头|换掉脸|脸型|五官|骨相|头部)[^。；;\n]{0,16}(?:替换|更换|参考|改为|换成|造型)|^(?:换脸|换头)[：:\s]/i;
 
+const BODY_ADJUST_RE =
+  /身材|体型|身形|头身比|身高|娇小|高挑|丰满|丰腴|上围|胸(?:围|部|再|更大|更丰满|大一点|小一点|挺)|腰臀|臀(?:部|线|围|更饱满|翘|大一点)|屁股|梨形|沙漏|蜜桃臀|薄肌|宽肩|显瘦|微胖|曲线|修身显身材|体态|\b(?:body\s*proportion|hourglass|curvy|bust|hip|glute|petite|slender|athletic)\b/i;
+
 function inferRoleFromAttachment(
   att: RefineReferenceAttachment
 ): RefineSlotRole {
@@ -84,10 +90,12 @@ function inferRoleFromAttachment(
   const part: CharacterRefinePart | undefined = att.partHint;
   if (part === 'outfit') return 'external_outfit';
   if (part === 'hair') return 'external_hair';
+  if (part === 'body') return 'external_body';
   if (part === 'face' || part === 'eyes') return 'external_face';
 
   const n = (att.name || '').toLowerCase();
   if (/发型|盘发|马尾|卷发|短发|长发|刘海|hair/i.test(n)) return 'external_hair';
+  if (/身材|体型|体态|身形|body/i.test(n)) return 'external_body';
   if (/穿搭|礼服|服装|衣服|西装|裙|外套|套装|outfit|dress|suit/i.test(n)) {
     return 'external_outfit';
   }
@@ -150,6 +158,9 @@ export function buildCompositionPlan(params: {
   const hasExternalFace = categorizedExternals.some(
     (x) => x.role === 'external_face'
   );
+  const hasExternalBody = categorizedExternals.some(
+    (x) => x.role === 'external_body'
+  );
 
   const keepOutfit = KEEP_OUTFIT_RE.test(text);
   const isFaceBlend = FACE_BLEND_RE.test(text);
@@ -159,6 +170,8 @@ export function buildCompositionPlan(params: {
     !keepOutfit &&
     (hasExternalOutfit || FULL_OUTFIT_SWAP_RE.test(text));
   const isHairSwap = !isFaceBlend && (hasExternalHair || HAIR_SWAP_RE.test(text));
+  const isBodyAdjust =
+    !isFaceVar && !isFaceBlend && (hasExternalBody || BODY_ADJUST_RE.test(text));
   const isFaceSwap = !isFaceBlend && hasExternalFace && FACE_SWAP_RE.test(text);
 
   const slots: PlannedRefSlot[] = [];
@@ -252,6 +265,7 @@ export function buildCompositionPlan(params: {
       hasSelfBaseSlot: false,
       isFullOutfitSwap: false,
       isHairSwap: false,
+      isBodyAdjust: false,
       isFaceBlend: true,
       faceBlendRatio: ratioMode,
       // 融脸严格使用 low 保真度 + 紧裁双脸全新渲染，防止生图模型锁死旧底图像素
@@ -291,21 +305,27 @@ export function buildCompositionPlan(params: {
       imageUrl: activeSelfBase,
       role: 'self_base',
       cropRightFace: false,
-      descriptionForLlm: isHairSwap
-        ? '- <Picture {IDX}>：当前造型历史底图（保持原版服饰款式、配色、体态与面部五官不变，仅替换发型与发丝）'
-        : '- <Picture {IDX}>：当前造型历史底图（作为局部微调基线，保留未提及区域不变）',
+      descriptionForLlm: isBodyAdjust
+        ? '- <Picture {IDX}>：当前造型历史底图（仅延续原版服饰款式与配色，必须按本轮新身材比例要求同步重塑正/侧/背三列身形与胸腰臀体量，严禁锁死旧底图体型）'
+        : isHairSwap
+          ? '- <Picture {IDX}>：当前造型历史底图（保持原版服饰款式、配色、体态与面部五官不变，仅替换发型与发丝）'
+          : '- <Picture {IDX}>：当前造型历史底图（作为局部微调基线，保留未提及区域不变）',
     });
   }
 
   const hasFaceLockSlot = slots.some((s) => s.role === 'face_lock_master');
   const hasSelfBaseSlot = slots.some((s) => s.role === 'self_base');
+  const hasBodyLock = hasConfiguredBodyProfile(params.persona.profile.bodyProfile);
 
   // 3) 外部参考图（造型库素材 / 本地上传）
   for (const { att, role } of categorizedExternals) {
     const descMap: Record<RefineSlotRole, string> = {
-      external_outfit: `- <Picture {IDX}>：目标服装穿搭参考图（${att.name}）——仅提取整套上下装剪裁、面料、配色与鞋履，严禁照搬原模特脸部与背景`,
+      external_outfit: hasBodyLock
+        ? `- <Picture {IDX}>：目标服装穿搭参考图（${att.name}）——仅提取整套上下装剪裁、面料、配色与鞋履，严禁照搬原模特脸部、偏瘦或异样身材比例与背景（服装穿着后必须完整保留本角色已设定的身材比例与曲线体量）`
+        : `- <Picture {IDX}>：目标服装穿搭参考图（${att.name}）——仅提取整套上下装剪裁、面料、配色与鞋履，严禁照搬原模特脸部、身材比例与背景`,
       external_hair: `- <Picture {IDX}>：目标发型参考图（${att.name}）——仅提取发型结构、发长、刘海、发色与卷度，严禁改变人物五官骨相与服饰`,
       external_face: `- <Picture {IDX}>：目标人物五官/骨相参考图（${att.name}）——提取面部比例、骨相轮廓与气质神态`,
+      external_body: `- <Picture {IDX}>：目标身材体态参考图（${att.name}）——仅提取身高比例、骨架宽窄、胸腰臀体量与轮廓曲线，严禁借用该图人物脸部、发型、服装与背景`,
       external_general:
         !isFaceVar && hasFaceLockSlot && !hasSelfBaseSlot
           ? `- <Picture {IDX}>：用户附带造型参考图（${att.name}）——作为服装穿搭、配饰发型与整体风格参考来全新生成标准定妆照，严禁照搬该参考图原人物面部五官或生活照构图`
@@ -334,7 +354,13 @@ export function buildCompositionPlan(params: {
     hasSelfBaseSlot,
     isFullOutfitSwap,
     isHairSwap,
+    isBodyAdjust,
     isFaceBlend: false,
-    inputFidelity: hasFaceLockSlot || hasSelfBaseSlot ? 'high' : 'low',
+    inputFidelity:
+      isBodyAdjust && hasSelfBaseSlot
+        ? 'low'
+        : hasFaceLockSlot || hasSelfBaseSlot
+          ? 'high'
+          : 'low',
   };
 }
