@@ -26,7 +26,9 @@ import { computeSkillAndOverlayContentSignature } from '../skills/skillRegistry.
 import {
   buildCompositionPlan,
   resolveFaceLockImageForPersona,
+  type RefFaceCropMode,
 } from './compositionPlan.js';
+import { buildDirectFaceBlendPrompt } from './directFaceBlend.js';
 
 export function isVariantPromptStale(
   variant: PersonaVariant,
@@ -135,18 +137,38 @@ export async function chatAndPlanRefine(params: {
     params.skillIdOverride || variant.preferredSkillId || TT_CHARACTER_DESIGNER_SKILL_ID
   );
 
-  const agentOut = await runCharacterRefineAgent({
-    persona,
-    variant,
-    directorInstruction: cleanInstruction,
-    refSlotDescriptions: plan.refSlotDescriptions,
-    hasSelfBaseSlot: plan.hasSelfBaseSlot,
-    hasFaceLockSlot: plan.hasFaceLockSlot,
-    isFaceBlend: plan.isFaceBlend,
-    skillIdOverride: effectiveSkillId,
-    recentHistoryText: recentHistory,
-    settings,
-  });
+  // 3:4 锁脸大头照融脸：走 0-LLM 原图像素直通协议（零文本模型改写、零旧脸文字覆盖）
+  const directBlendOut =
+    plan.isFaceBlend &&
+    (isFaceLockVariant(variant) || variant.aspectRatio === '3:4') &&
+    plan.slots.length >= 2
+      ? buildDirectFaceBlendPrompt({
+          persona,
+          ratioMode: plan.faceBlendRatio || 'balanced',
+          directorInstruction: cleanInstruction,
+        })
+      : null;
+
+  const agentOut = directBlendOut
+    ? {
+        intent: 'generate_asset' as const,
+        reply: directBlendOut.reply,
+        prompt: directBlendOut.prompt,
+        skillIdUsed: effectiveSkillId,
+        trace: directBlendOut.trace,
+      }
+    : await runCharacterRefineAgent({
+        persona,
+        variant,
+        directorInstruction: cleanInstruction,
+        refSlotDescriptions: plan.refSlotDescriptions,
+        hasSelfBaseSlot: plan.hasSelfBaseSlot,
+        hasFaceLockSlot: plan.hasFaceLockSlot,
+        isFaceBlend: plan.isFaceBlend,
+        skillIdOverride: effectiveSkillId,
+        recentHistoryText: recentHistory,
+        settings,
+      });
 
   const now = new Date().toISOString();
   const targetAspectRatio: AspectRatio = isFaceLockVariant(variant)
@@ -192,7 +214,7 @@ export async function chatAndPlanRefine(params: {
     const p = s.personas.find((x) => x.id === params.personaId)!;
     const v = p.variants.find((x) => x.id === params.variantId)!;
     p.chatMessages.push(assistantMsg);
-    if (proposal && !v.promptLockedByUser) {
+    if (proposal && !v.promptLockedByUser && !plan.isFaceBlend) {
       v.prompt = proposal.prompt;
       v.preferredSkillId = proposal.skillId;
       v.promptHashSignature = hashSig;
@@ -207,7 +229,10 @@ export async function chatAndPlanRefine(params: {
       personaId: params.personaId,
       proposalId: proposal.id,
       cropRightFaceUrls: plan.cropRightFaceUrls,
+      faceCropModes: plan.faceCropModes,
       inputFidelity: plan.inputFidelity,
+      preferInputFidelitySupport: plan.isFaceBlend,
+      preserveVariantPrompt: plan.isFaceBlend,
     });
     return {
       persona: execRes.persona,
@@ -228,7 +253,10 @@ export async function executeRefineProposal(params: {
   overridePrompt?: string;
   overrideBatchCount?: 1 | 2 | 4;
   cropRightFaceUrls?: Set<string>;
+  faceCropModes?: Map<string, RefFaceCropMode>;
   inputFidelity?: 'high' | 'low';
+  preferInputFidelitySupport?: boolean;
+  preserveVariantPrompt?: boolean;
 }): Promise<{
   persona: PersonaEntity;
   candidates: CandidateImage[];
@@ -279,8 +307,10 @@ export async function executeRefineProposal(params: {
           aspectRatio: proposal.aspectRatio,
           referenceUrls: refUrls,
           cropRightFaceUrls: params.cropRightFaceUrls,
+          faceCropModes: params.faceCropModes,
           inputFidelity:
             params.inputFidelity || (refUrls.length > 0 ? 'high' : 'low'),
+          preferInputFidelitySupport: params.preferInputFidelitySupport,
           settings,
         });
         const cand: CandidateImage = {
@@ -314,8 +344,10 @@ export async function executeRefineProposal(params: {
       const m = p.chatMessages.find((x) => x.proposal?.id === params.proposalId);
 
       v.candidates.unshift(...results);
-      v.prompt = finalPrompt;
-      v.promptHashSignature = skillHash;
+      if (!params.preserveVariantPrompt) {
+        v.prompt = finalPrompt;
+        v.promptHashSignature = skillHash;
+      }
       v.generationStatus = 'ready';
       v.generationError = undefined;
       if (!v.committedImageUrl && results[0]) {

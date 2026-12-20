@@ -29,8 +29,11 @@ export interface PreparedRefImage {
   ext: 'jpg' | 'png';
 }
 
+export type RefFaceCropMode = 'studio_headshot' | 'external_face';
+
 const IMAGE_HEADERS_TIMEOUT_MS = 300_000;
 const DEFAULT_REF_MAX_EDGE = 1024;
+const FACE_BLEND_REF_SIZE = 512;
 const DEFAULT_REF_JPEG_QUALITY = 88;
 const REF_CACHE_MAX_ENTRIES = 32;
 
@@ -288,7 +291,8 @@ export function getImageChannelHealthSnapshot(
 export function orderImageChannelsForAttempt(
   channels: ImageChannelConfig[],
   strategy: ImageRoutingStrategy = 'round-robin',
-  now = Date.now()
+  now = Date.now(),
+  opts?: { preferInputFidelitySupport?: boolean }
 ): ImageChannelConfig[] {
   if (channels.length <= 1) return [...channels];
 
@@ -315,6 +319,19 @@ export function orderImageChannelsForAttempt(
   }
 
   cooling.sort((a, b) => a.until - b.until);
+
+  if (opts?.preferInputFidelitySupport && healthy.length > 1) {
+    const fidelityHealthy: ImageChannelConfig[] = [];
+    const nonFidelityHealthy: ImageChannelConfig[] = [];
+    for (const ch of healthy) {
+      const baseUrl = normalizeBaseUrl(ch.baseUrl);
+      const supports = ch.supportsInputFidelity !== false && !channelNoFidelityHosts.has(baseUrl);
+      if (supports) fidelityHealthy.push(ch);
+      else nonFidelityHealthy.push(ch);
+    }
+    return [...fidelityHealthy, ...nonFidelityHealthy, ...cooling.map((x) => x.channel)];
+  }
+
   return [...healthy, ...cooling.map((x) => x.channel)];
 }
 
@@ -468,30 +485,33 @@ export async function prepareRefImageBuffer(
   opts?: {
     maxEdge?: number;
     cropRightFace?: boolean;
+    faceCropMode?: RefFaceCropMode;
     jpegQuality?: number;
     forcePng?: boolean;
   }
 ): Promise<PreparedRefImage> {
   const maxEdge = opts?.maxEdge ?? DEFAULT_REF_MAX_EDGE;
   const cropRightFace = Boolean(opts?.cropRightFace);
+  const faceCropMode = opts?.faceCropMode;
   const jpegQuality = opts?.jpegQuality ?? DEFAULT_REF_JPEG_QUALITY;
   const forcePng = Boolean(opts?.forcePng);
 
   const rawHash = crypto.createHash('sha1').update(rawBuf).digest('hex');
-  const cacheKey = `${rawHash}|${maxEdge}|${cropRightFace ? 1 : 0}|${jpegQuality}|${forcePng ? 1 : 0}`;
+  const cacheKey = `${rawHash}|${maxEdge}|${cropRightFace ? 1 : 0}|${faceCropMode || 'none'}|${jpegQuality}|${forcePng ? 1 : 0}`;
   const cached = getCachedPreparedRef(cacheKey);
   if (cached) return cached;
 
   let pipeline = sharp(rawBuf).rotate();
   const meta = await pipeline.metadata();
-  const width = meta.width || 0;
-  const height = meta.height || 0;
+  let curWidth = meta.width || 0;
+  let curHeight = meta.height || 0;
 
-  if (cropRightFace && width > height * 1.35 && width >= 400 && height >= 200) {
+  if (cropRightFace && curWidth > curHeight * 1.35 && curWidth >= 400 && curHeight >= 200) {
     // 16:9 标准三视图右侧为唯一正面头部大特写区域，仅在作为锁脸参考且原图是横版三视图时裁取右侧头特区
-    const cropLeft = Math.floor(width * 0.62);
-    const cropWidth = Math.max(1, width - cropLeft);
-    pipeline = pipeline.extract({ left: cropLeft, top: 0, width: cropWidth, height });
+    const cropLeft = Math.floor(curWidth * 0.62);
+    const cropWidth = Math.max(1, curWidth - cropLeft);
+    pipeline = pipeline.extract({ left: cropLeft, top: 0, width: cropWidth, height: curHeight });
+    curWidth = cropWidth;
   }
 
   let hasMeaningfulAlpha = false;
@@ -507,12 +527,42 @@ export async function prepareRefImageBuffer(
     }
   }
 
-  const resized = pipeline.resize({
-    width: maxEdge,
-    height: maxEdge,
-    fit: 'inside',
-    withoutEnlargement: true,
-  });
+  let resized: ReturnType<typeof sharp>;
+  if (faceCropMode === 'studio_headshot') {
+    // 融脸场景：剥离 3:4 棚拍原图的头顶大留白、肩膀与素领，标准化为 512×512 纯面部参考，彻底破除 /images/edits 原地底图锁死
+    if (curHeight > curWidth * 1.15 && curWidth >= 200 && curHeight >= 240) {
+      const side = Math.max(1, Math.min(curWidth, Math.round(curWidth * 0.68)));
+      const left = Math.max(0, Math.round((curWidth - side) / 2));
+      const top = Math.max(0, Math.min(curHeight - side, Math.round(curHeight * 0.13)));
+      pipeline = pipeline.extract({ left, top, width: side, height: side });
+      resized = pipeline.resize(FACE_BLEND_REF_SIZE, FACE_BLEND_REF_SIZE, {
+        fit: 'cover',
+        position: 'centre',
+      });
+    } else {
+      resized = pipeline.resize(FACE_BLEND_REF_SIZE, FACE_BLEND_REF_SIZE, {
+        fit: 'cover',
+        position: 'attention',
+      });
+    }
+  } else if (faceCropMode === 'external_face') {
+    // 外部人脸参考：若为细长半身/全身竖图先聚焦上半身头像区，再统一规范为等大 512×512 方形参考（小图同步放大以获得对等视觉权重）
+    if (curHeight > curWidth * 1.45 && curWidth >= 160 && curHeight >= 240) {
+      const topHeight = Math.max(1, Math.min(curHeight, Math.round(curWidth * 1.15)));
+      pipeline = pipeline.extract({ left: 0, top: 0, width: curWidth, height: topHeight });
+    }
+    resized = pipeline.resize(FACE_BLEND_REF_SIZE, FACE_BLEND_REF_SIZE, {
+      fit: 'cover',
+      position: 'attention',
+    });
+  } else {
+    resized = pipeline.resize({
+      width: maxEdge,
+      height: maxEdge,
+      fit: 'inside',
+      withoutEnlargement: true,
+    });
+  }
 
   let result: PreparedRefImage;
   if (forcePng || hasMeaningfulAlpha) {
@@ -595,7 +645,9 @@ export async function generateImageWithProvider(params: {
   referenceUrls?: string[];
   requireAllReferences?: boolean;
   cropRightFaceUrls?: Set<string>;
+  faceCropModes?: Map<string, RefFaceCropMode>;
   inputFidelity?: 'high' | 'low';
+  preferInputFidelitySupport?: boolean;
   quality?: ImageGenerationQuality;
   realismDegrade?: {
     preset: PhotoDegradePreset;
@@ -622,6 +674,7 @@ export async function generateImageWithProvider(params: {
       return prepareRefImageBuffer(raw, {
         maxEdge: DEFAULT_REF_MAX_EDGE,
         cropRightFace: params.cropRightFaceUrls?.has(url),
+        faceCropMode: params.faceCropModes?.get(url),
       });
     })
   );
@@ -634,7 +687,9 @@ export async function generateImageWithProvider(params: {
 
   const strategy: ImageRoutingStrategy =
     params.settings.imageRoutingStrategy === 'failover' ? 'failover' : 'round-robin';
-  const attemptOrder = orderImageChannelsForAttempt(channels, strategy, nowFn());
+  const attemptOrder = orderImageChannelsForAttempt(channels, strategy, nowFn(), {
+    preferInputFidelitySupport: Boolean(params.preferInputFidelitySupport && isEdit && params.inputFidelity),
+  });
   const attemptErrors: string[] = [];
 
   let outBuf: Buffer | null = null;

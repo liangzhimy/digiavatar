@@ -82,7 +82,7 @@ export async function runCharacterRefineAgent(params: {
   });
 
   const refGuard = params.isFaceBlend
-    ? '· 参考图规则（融脸模式）：本轮传入 <Picture 1>（当前人物脸部）与 <Picture 2>（第二张融合参考脸），必须严格遵循已加载的「双脸融合（融脸）全新高清重绘准则 Overlay」——明确要求生图模型基于两张脸的特征全新重新渲染生成一张高清新图，严禁在原图底图上直接叠绘修改以免发糊！'
+    ? '· 参考图规则（融脸模式）：本轮传入 <Picture 1> 与 <Picture 2> 两张等尺面部参考图，必须严格遵循已加载的「双脸融合（融脸）Overlay」——严禁复述旧人设具体五官/年龄/痣点或旧版提示词来覆盖参考图，必须让生图模型直接从两张参考图按比例全新渲染融合面孔！'
     : params.hasSelfBaseSlot
       ? '· 参考图规则：本轮已传入角色当前历史底图，请明确写清哪张 <Picture N> 保留哪些特征、调整哪些局部。'
       : params.hasFaceLockSlot
@@ -121,12 +121,12 @@ ${refGuard}
     `人设名：${persona.name}（${persona.roleBadge}）`,
     persona.tagline ? `一句话定位：${persona.tagline}` : '',
     p.archetype ? `原型气质：${p.archetype}` : '',
-    p.countryAndEthnicity ? `国家地域与族裔肤色：${p.countryAndEthnicity}` : '',
-    p.ageAndIdentity ? `年龄与身份：${p.ageAndIdentity}` : '',
+    p.countryAndEthnicity && !params.isFaceBlend ? `国家地域与族裔肤色：${p.countryAndEthnicity}` : '',
+    p.ageAndIdentity && !params.isFaceBlend ? `年龄与身份：${p.ageAndIdentity}` : '',
     p.backgroundAndOrigin ? `出身背景：${p.backgroundAndOrigin}` : '',
     p.personalityAndTension ? `性格与张力：${p.personalityAndTension}` : '',
     p.temperamentAndAppeal ? `气质魅力方向：${p.temperamentAndAppeal}` : '',
-    p.facialAndBodyAnchor ? `防撞脸骨相与体态锚点：${p.facialAndBodyAnchor}` : '',
+    p.facialAndBodyAnchor && !params.isFaceBlend ? `防撞脸骨相与体态锚点：${p.facialAndBodyAnchor}` : '',
     p.hairstyleSummary.length ? `发型线索：${p.hairstyleSummary.join('；')}` : '',
     p.outfitSummary.length ? `服装线索：${p.outfitSummary.join('；')}` : '',
     p.colorPaletteNotes ? `色系偏好：${p.colorPaletteNotes}` : '',
@@ -143,7 +143,7 @@ ${profileLines}
 任务类型：${isFaceLock ? '3:4 竖版单张定脸正面照（锁脸母版）' : `${variant.aspectRatio} 标准化人物造型资产图`}
 画幅与规格：${variant.aspectRatio} · ${variant.viewSpec}
 造型要点：${variant.contextNote || '遵循人设档案'}
-${variant.prompt ? `当前旧版提示词参考：\n${variant.prompt.slice(0, 900)}` : ''}
+${variant.prompt && !params.isFaceBlend ? `当前旧版提示词参考：\n${variant.prompt.slice(0, 900)}` : ''}
 
 === 本轮真实参考图槽位 ===
 ${

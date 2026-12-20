@@ -539,3 +539,84 @@ test('同条件对照脚本（P0 Task 02）：默认 dry-run 零外部请求，�
   assert.equal(priced.plannedRequests.qaCalls, 12);
   assert.equal(priced.estimatedCostUsd, 1.2);
 });
+
+test('多通道路由 6：preferInputFidelitySupport 优先命中支持 input_fidelity=low 的通道并保留自动降级', async () => {
+  resetImageChannelRouterState();
+  const tinyB64 = await makeTinyPngBase64();
+  const createdUrls: string[] = [];
+  const hitChannels: string[] = [];
+  let beeapiBroken = false;
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const form = init?.body as FormData;
+    const isBee = url.includes('beeapi.ai');
+    hitChannels.push(isBee ? `beeapi:${form.get('input_fidelity') ?? 'none'}` : `kkai:${form.get('input_fidelity') ?? 'none'}`);
+    if (isBee && beeapiBroken) {
+      return new Response(JSON.stringify({ error: { message: 'busy' } }), { status: 429 });
+    }
+    return new Response(JSON.stringify({ data: [{ b64_json: tinyB64 }] }), { status: 200 });
+  };
+
+  const settings = makeBaseSettings(
+    [
+      {
+        id: 'kkai',
+        baseUrl: 'https://image.kkai.win/v1',
+        apiKey: 'sk-kkai',
+        model: 'gpt-image-2.6-sunburst',
+        supportsInputFidelity: false,
+      },
+      {
+        id: 'beeapi',
+        baseUrl: 'https://beeapi.ai/v1',
+        apiKey: 'sk-beeapi',
+        model: 'gpt-image-2.6-sunburst',
+      },
+    ],
+    'round-robin'
+  );
+
+  try {
+    // 连续两次都应优先路由到支持 input_fidelity=low 的 beeapi，不被 kkai 抢走
+    const r1 = await generateImageWithProvider({
+      prompt: 'Blend <Picture 1> and <Picture 2>',
+      aspectRatio: '3:4',
+      referenceUrls: [`data:image/png;base64,${tinyB64}`, `data:image/png;base64,${tinyB64}`],
+      inputFidelity: 'low',
+      preferInputFidelitySupport: true,
+      settings,
+      fetchImpl: mockFetch,
+    });
+    const r2 = await generateImageWithProvider({
+      prompt: 'Blend <Picture 1> and <Picture 2>',
+      aspectRatio: '3:4',
+      referenceUrls: [`data:image/png;base64,${tinyB64}`, `data:image/png;base64,${tinyB64}`],
+      inputFidelity: 'low',
+      preferInputFidelitySupport: true,
+      settings,
+      fetchImpl: mockFetch,
+    });
+    createdUrls.push(r1.imageUrl, r2.imageUrl);
+    assert.equal(r1.channelId, 'beeapi');
+    assert.equal(r2.channelId, 'beeapi');
+
+    // 当 beeapi 繁忙 429 时仍自动无缝降级到 kkai
+    beeapiBroken = true;
+    const r3 = await generateImageWithProvider({
+      prompt: 'Blend <Picture 1> and <Picture 2>',
+      aspectRatio: '3:4',
+      referenceUrls: [`data:image/png;base64,${tinyB64}`, `data:image/png;base64,${tinyB64}`],
+      inputFidelity: 'low',
+      preferInputFidelitySupport: true,
+      settings,
+      fetchImpl: mockFetch,
+    });
+    createdUrls.push(r3.imageUrl);
+    assert.equal(r3.channelId, 'kkai');
+    assert.deepEqual(hitChannels, ['beeapi:low', 'beeapi:low', 'beeapi:low', 'kkai:none']);
+  } finally {
+    await Promise.all(createdUrls.map(cleanupMediaUrl));
+    resetImageChannelRouterState();
+  }
+});
