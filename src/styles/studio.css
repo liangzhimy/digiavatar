@@ -12092,3 +12092,148 @@ button {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==================== 高级：身材比例与体态（默认折叠，零负担） ==================== */
+.body-advanced-box {
+  border: 1px dashed var(--line-subtle, rgba(128, 128, 128, 0.25));
+  border-radius: 12px;
+  background: var(--surface-subtle, rgba(128, 128, 128, 0.04));
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.body-advanced-box.expanded {
+  border-style: solid;
+  border-color: var(--line-strong, rgba(128, 128, 128, 0.35));
+}
+
+.body-advanced-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+}
+
+.body-advanced-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  flex: 1;
+}
+
+.body-advanced-toggle:hover {
+  color: var(--ink-primary);
+}
+
+.body-advanced-chevron {
+  font-size: 11px;
+  width: 12px;
+  display: inline-flex;
+  justify-content: center;
+  opacity: 0.75;
+}
+
+.body-advanced-title {
+  font-weight: 600;
+}
+
+.body-advanced-badge {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(217, 165, 70, 0.16);
+  color: var(--ink-primary);
+  font-weight: 500;
+}
+
+.body-advanced-clear {
+  background: transparent;
+  border: none;
+  color: var(--ink-muted, var(--ink-secondary));
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.body-advanced-clear:hover {
+  color: var(--ink-primary);
+  background: rgba(128, 128, 128, 0.1);
+}
+
+.body-advanced-body {
+  padding: 4px 12px 12px;
+  border-top: 1px solid var(--line-subtle, rgba(128, 128, 128, 0.14));
+}
+
+.body-profile-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 8px;
+}
+
+.body-profile-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.body-profile-modal {
+  max-width: 600px;
+  width: min(600px, calc(100vw - 32px));
+}
+
+.body-modal-sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.body-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.topbar-body-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line-subtle, rgba(128, 128, 128, 0.24));
+  background: var(--surface-elevated, transparent);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.topbar-body-btn:hover:not(:disabled) {
+  color: var(--ink-primary);
+  border-color: var(--line-strong, rgba(128, 128, 128, 0.45));
+}
+
+.topbar-body-btn.configured {
+  border-color: rgba(217, 165, 70, 0.55);
+  background: rgba(217, 165, 70, 0.12);
+  color: var(--ink-primary);
+}
+
+.topbar-body-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

@@ -24,6 +24,10 @@ import {
 } from '../skills/characterStandard.js';
 import { computeSkillAndOverlayContentSignature } from '../skills/skillRegistry.js';
 import {
+  computeBodyProfileSignature,
+  hasConfiguredBodyProfile,
+} from '../bodyProfile.js';
+import {
   buildCompositionPlan,
   resolveFaceLockImageForPersona,
   type RefFaceCropMode,
@@ -32,12 +36,16 @@ import { buildDirectFaceBlendPrompt } from './directFaceBlend.js';
 
 export function isVariantPromptStale(
   variant: PersonaVariant,
-  stylePresetId?: string
+  stylePresetId?: string,
+  bodyProfileSignature?: string
 ): boolean {
   if (!variant.prompt || !variant.promptHashSignature) return false;
   if (variant.promptLockedByUser) return false;
+  const effectiveBodySig = isFaceLockVariant(variant) ? '' : bodyProfileSignature || '';
   const currentHash = computeSkillAndOverlayContentSignature(variant.preferredSkillId, {
     stylePresetId,
+    includeBodyOverlay: Boolean(effectiveBodySig),
+    bodyProfileSignature: effectiveBodySig || undefined,
   });
   return variant.promptHashSignature !== currentHash;
 }
@@ -64,6 +72,8 @@ function triggerAsyncVisionQa(params: {
       isFaceLockMaster: isFaceLockVariant(variant),
       skillId: cand.skillIdUsed,
       visualStyle: persona.profile.visualStyle,
+      bodyProfile: persona.profile.bodyProfile,
+      gender: persona.profile.gender,
       settings,
     });
 
@@ -165,6 +175,8 @@ export async function chatAndPlanRefine(params: {
         hasSelfBaseSlot: plan.hasSelfBaseSlot,
         hasFaceLockSlot: plan.hasFaceLockSlot,
         isFaceBlend: plan.isFaceBlend,
+        isBodyAdjust: plan.isBodyAdjust,
+        isFullOutfitSwap: plan.isFullOutfitSwap,
         skillIdOverride: effectiveSkillId,
         recentHistoryText: recentHistory,
         settings,
@@ -206,8 +218,13 @@ export async function chatAndPlanRefine(params: {
     createdAt: now,
   };
 
+  const bodyProfileSig = isFaceLockVariant(variant)
+    ? ''
+    : computeBodyProfileSignature(persona.profile.bodyProfile);
   const hashSig = computeSkillAndOverlayContentSignature(agentOut.skillIdUsed, {
     stylePresetId: persona.profile.visualStyle?.presetId,
+    includeBodyOverlay: Boolean(bodyProfileSig),
+    bodyProfileSignature: bodyProfileSig || undefined,
   });
 
   const updatedPersona = mutateStore((s) => {
@@ -280,8 +297,13 @@ export async function executeRefineProposal(params: {
   );
   const batchCount = params.overrideBatchCount || proposal.batchCount || 1;
   const refUrls = proposal.referenceSlots.map((s) => s.imageUrl);
+  const execBodySig = isFaceLockVariant(variant)
+    ? ''
+    : computeBodyProfileSignature(persona.profile.bodyProfile);
   const skillHash = computeSkillAndOverlayContentSignature(proposal.skillId, {
     stylePresetId: persona.profile.visualStyle?.presetId,
+    includeBodyOverlay: Boolean(execBodySig),
+    bodyProfileSignature: execBodySig || undefined,
   });
 
   mutateStore((s) => {
@@ -419,10 +441,13 @@ export async function generateVariantDirectly(params: {
   const variant = persona.variants.find((v) => v.id === params.variantId);
   if (!variant) throw new Error('未找到目标造型卡片');
 
+  const directBodySig = isFaceLockVariant(variant)
+    ? ''
+    : computeBodyProfileSignature(persona.profile.bodyProfile);
   const needsPromptSynth =
     !variant.prompt.trim() ||
     Boolean(params.forceRefreshPrompt) ||
-    isVariantPromptStale(variant, persona.profile.visualStyle?.presetId);
+    isVariantPromptStale(variant, persona.profile.visualStyle?.presetId, directBodySig);
 
   if (needsPromptSynth) {
     const instruction = isFaceLockVariant(variant)
@@ -452,8 +477,11 @@ export async function generateVariantDirectly(params: {
   });
 
   const batchCount = params.batchCount || settings.defaultBatchCount || 1;
+  const hasBodyCfg = !isFaceLockVariant(variant) && hasConfiguredBodyProfile(persona.profile.bodyProfile);
   const skillHash = computeSkillAndOverlayContentSignature(variant.preferredSkillId, {
     stylePresetId: persona.profile.visualStyle?.presetId,
+    includeBodyOverlay: hasBodyCfg,
+    bodyProfileSignature: directBodySig || undefined,
   });
 
   mutateStore((s) => {

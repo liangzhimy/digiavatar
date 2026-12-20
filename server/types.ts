@@ -5,7 +5,43 @@ export type CharacterStandardId =
   | 'tt-face-master'
   | 'classic-white-8head';
 
-export type CharacterRefinePart = 'face' | 'hair' | 'eyes' | 'outfit';
+export type CharacterRefinePart = 'face' | 'hair' | 'eyes' | 'outfit' | 'body';
+
+export type BodyHeightRatio =
+  | 'petite'
+  | 'natural'
+  | 'tall_slender'
+  | 'runway_model';
+
+export type BodyBuildType =
+  | 'slim_delicate'
+  | 'balanced_soft'
+  | 'curvy_full'
+  | 'toned_lean'
+  | 'athletic_strong';
+
+export type BodyUpperVolume = 'light' | 'balanced' | 'full' | 'prominent';
+
+export type BodyLowerCurve =
+  | 'slim_straight'
+  | 'balanced'
+  | 'curvy_hip'
+  | 'athletic_glute';
+
+export type BodyPostureStyle = 'poised' | 'relaxed' | 'graceful';
+
+export type BodyGarmentFit = 'as_outfit' | 'tailored_contour' | 'fitted_base';
+
+/** 高级可选：结构化身材比例与体态设定（默认全部留空，不增加基础流程负担） */
+export interface PersonaBodyProfile {
+  heightRatio?: BodyHeightRatio;
+  build?: BodyBuildType;
+  upperVolume?: BodyUpperVolume;
+  lowerCurve?: BodyLowerCurve;
+  posture?: BodyPostureStyle;
+  garmentFit?: BodyGarmentFit;
+  detailsNote?: string;
+}
 
 export type PersonaGender = 'female' | 'male' | 'nonbinary' | 'unspecified';
 
@@ -76,6 +112,8 @@ export interface PersonaProfile {
   outfitSummary: string[];
   colorPaletteNotes?: string;
   visualStyle?: PersonaVisualStyle;
+  /** 高级可选：结构化身材比例与体态设定 */
+  bodyProfile?: PersonaBodyProfile;
   tags: string[];
   /** 个人 IP 运营定位（旧数据可缺省，默认视为虚拟主理人 IP） */
   ipStrategy?: IpStrategy;

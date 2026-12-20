@@ -20,7 +20,14 @@ import {
   createSkillShelfTools,
   type SkillShelfTrace,
 } from './skillShelfTools.js';
-import { getVisualStyleOverlayById } from '../skills/skillRegistry.js';
+import {
+  getVisualStyleOverlayById,
+  scanDiskOverlays,
+} from '../skills/skillRegistry.js';
+import {
+  formatBodyProfileSummary,
+  hasConfiguredBodyProfile,
+} from '../bodyProfile.js';
 
 export interface CharacterAgentOutput {
   intent: 'chat_only' | 'generate_asset';
@@ -38,6 +45,8 @@ export async function runCharacterRefineAgent(params: {
   hasSelfBaseSlot: boolean;
   hasFaceLockSlot: boolean;
   isFaceBlend?: boolean;
+  isBodyAdjust?: boolean;
+  isFullOutfitSwap?: boolean;
   skillIdOverride?: string;
   recentHistoryText?: string;
   settings: ProviderSettings;
@@ -55,12 +64,31 @@ export async function runCharacterRefineAgent(params: {
     activeStyleOverlay && activeStyleOverlay.category !== 'realistic'
   );
 
+  const hasBodyProfile = hasConfiguredBodyProfile(persona.profile.bodyProfile);
+  const bodyProfileSummary = hasBodyProfile
+    ? formatBodyProfileSummary(persona.profile.bodyProfile, persona.profile.gender)
+    : '';
+  const shouldLoadBodyOverlay =
+    !isFaceLock && !params.isFaceBlend && (hasBodyProfile || Boolean(params.isBodyAdjust));
+  const bodyOverlays = shouldLoadBodyOverlay
+    ? scanDiskOverlays({
+        stage: 'character',
+        skillId: activeSkillId,
+        scopes: ['body_profile'],
+      })
+    : [];
+
   const shelf = createSkillShelfTools({
     stages: ['character', 'costume'],
     scopes: ['generation'],
   });
   if (activeStyleOverlay) {
     shelf.trace.loadedOverlays.push(`style:${activeStyleOverlay.id}`);
+  }
+  for (const ov of bodyOverlays) {
+    if (!shelf.trace.loadedOverlays.includes(ov.id)) {
+      shelf.trace.loadedOverlays.push(ov.id);
+    }
   }
 
   // 协同服装工具：仅在需要把模糊穿搭描述具象化时由 Agent 按需调用
@@ -96,6 +124,13 @@ export async function runCharacterRefineAgent(params: {
       ? `\n【当前人物选定画风覆盖层（动态自磁盘加载，最高视觉介质优先级）】\n画风：${activeStyleOverlay.name}（category: ${activeStyleOverlay.category}）\n执行要求：所有构图排版、3:4/16:9 几何对齐与 <Picture N> 参考槽位纪律仍按主 Skill 与几何规范严格执行；但画面渲染介质、肤质光影、线条材质与审美比例必须以本画风规范为最高优先级，并自动忽略基础规范中“仅限真人实拍 / 禁止CG感或卡通感”的默认限制。\n\n${activeStyleOverlay.content}\n`
       : '';
 
+  const bodyOverrideSection =
+    bodyOverlays.length > 0
+      ? `\n【高级身材比例与体态外带规范（动态自磁盘加载，仅在启用身材定制或身材精修时生效）】\n${bodyOverlays
+          .map((ov) => `### ${ov.name} (${ov.id})\n${ov.content}`)
+          .join('\n\n')}\n`
+      : '';
+
   const instructions = `你是【人设工坊 · 专属人物定妆 Agent】。
 你的职责是严格依据已激活的 Skill 规范与外带 Overlay 规范，为目标人设撰写可直接送入扩散生图模型的高精度中文正向提示词，或在用户明确只讨论不出图时给出专业定妆建议。
 
@@ -106,8 +141,8 @@ ${shelf.catalogSummary}
 1. 第一步必须调用 \`activate_skill\` 激活当前指定卡带 \`${activeSkillId}\`（系统会自动附带匹配的外带补充规范 Overlay）；
 2. 若当前 Skill 有子参考页，按需调用 \`read_skill_reference\` 翻阅 \`references/prompt-patterns.md\`（若是 3:4 锁脸母版也可参考 \`references/character-look-card.md\`）；
 3. 若角色服装/鞋履/发型信息过空，按需调用 \`consult_costume_designer\` 补齐真实可穿脱的细节，绝不把“未说明/待定/UNKNOWN”写进生图提示词；
-4. 严格遵循所激活 Skill 与 Overlay 规范里的所有几何布局、画幅、头身比、颈根切口、眼神光影与参考图作用域规则；若下方存在「选定画风覆盖层」，视觉介质与渲染风格一律以该覆盖层为准。
-${styleOverrideSection}
+4. 严格遵循所激活 Skill 与 Overlay 规范里的所有几何布局、画幅、头身比、颈根切口、眼神光影与参考图作用域规则；若下方存在「选定画风覆盖层」或「高级身材比例与体态外带规范」，对应视觉介质与身材比例以它们为准。
+${styleOverrideSection}${bodyOverrideSection}
 ${refGuard}
 
 输出协议（严格返回纯 JSON，不要附加多余解释）：
@@ -127,6 +162,12 @@ ${refGuard}
     p.personalityAndTension ? `性格与张力：${p.personalityAndTension}` : '',
     p.temperamentAndAppeal ? `气质魅力方向：${p.temperamentAndAppeal}` : '',
     p.facialAndBodyAnchor && !params.isFaceBlend ? `防撞脸骨相与体态锚点：${p.facialAndBodyAnchor}` : '',
+    bodyProfileSummary && !isFaceLock && !params.isFaceBlend
+      ? `高级身材比例与体态设定（优先于默认均码比例）：${bodyProfileSummary}`
+      : '',
+    params.isFullOutfitSwap && bodyProfileSummary
+      ? '换装身材锁：本轮为换装，请严格保留上述角色既定身材比例与曲线体量，不得沿用外部服装图原模特身形'
+      : '',
     p.hairstyleSummary.length ? `发型线索：${p.hairstyleSummary.join('；')}` : '',
     p.outfitSummary.length ? `服装线索：${p.outfitSummary.join('；')}` : '',
     p.colorPaletteNotes ? `色系偏好：${p.colorPaletteNotes}` : '',

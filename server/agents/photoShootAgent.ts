@@ -42,6 +42,10 @@ import {
   createPhotoRealismShelfTools,
 } from './skillShelfTools.js';
 import { resolvePersonaIpStrategy } from '../ip/ipStrategy.js';
+import {
+  formatBodyProfileSummary,
+  hasConfiguredBodyProfile,
+} from '../bodyProfile.js';
 
 export interface PhotoShootReferenceSlot {
   index: number;
@@ -414,6 +418,19 @@ export function buildPhotoShootDirectorContext(params: {
 
   const strategy = resolvePersonaIpStrategy(params.persona, { platformDir: params.platformDir });
   const p = params.persona.profile;
+  const bodyProfileSummary = hasConfiguredBodyProfile(p.bodyProfile)
+    ? formatBodyProfileSummary(p.bodyProfile, p.gender)
+    : '';
+  const bodyOverlays = bodyProfileSummary
+    ? scanDiskOverlays({
+        stage: 'character',
+        scopes: ['body_profile'],
+        overlayDir: params.overlayDir,
+      })
+    : [];
+  for (const ov of bodyOverlays) {
+    sections.push(`## ${ov.name}\n${ov.content}`);
+  }
   const inputPayload = {
     ipName: params.persona.name,
     identitySource: strategy.identitySource,
@@ -438,6 +455,7 @@ export function buildPhotoShootDirectorContext(params: {
       archetype: p.archetype,
       temperamentAndAppeal: p.temperamentAndAppeal,
       facialAndBodyAnchor: p.facialAndBodyAnchor,
+      bodyProfileSummary: bodyProfileSummary || undefined,
       hairstyleSummary: p.hairstyleSummary,
       outfitSummary: p.outfitSummary,
       colorPaletteNotes: p.colorPaletteNotes,
@@ -462,6 +480,7 @@ export function buildPhotoShootDirectorContext(params: {
     input: JSON.stringify(inputPayload, null, 2),
     loadedOverlays: [
       ...overlays.map((o) => o.id),
+      ...bodyOverlays.map((o) => o.id),
       ...(realismSkill ? [`realism:${realismSkill.id}`] : []),
     ],
     sceneName: (params.campaignTitle || '').trim() || scene?.name || '自定义场景',
@@ -913,6 +932,19 @@ export function buildMultiShotPhotoDirectorContext(params: {
 
   const strategy = resolvePersonaIpStrategy(params.persona, { platformDir: params.platformDir });
   const p = params.persona.profile;
+  const bodyProfileSummary = hasConfiguredBodyProfile(p.bodyProfile)
+    ? formatBodyProfileSummary(p.bodyProfile, p.gender)
+    : '';
+  const bodyOverlays = bodyProfileSummary
+    ? scanDiskOverlays({
+        stage: 'character',
+        scopes: ['body_profile'],
+        overlayDir: params.overlayDir,
+      })
+    : [];
+  for (const ov of bodyOverlays) {
+    sections.push(`## ${ov.name}\n${ov.content}`);
+  }
   const effectivePlanned = Array.isArray(params.plannedShots)
     ? params.plannedShots
         .filter((s) => s && (s.shotTitle?.trim() || s.sceneDetail?.trim()))
@@ -937,6 +969,7 @@ export function buildMultiShotPhotoDirectorContext(params: {
       archetype: p.archetype,
       temperamentAndAppeal: p.temperamentAndAppeal,
       facialAndBodyAnchor: p.facialAndBodyAnchor,
+      bodyProfileSummary: bodyProfileSummary || undefined,
       hairstyleSummary: p.hairstyleSummary,
       outfitSummary: p.outfitSummary,
       colorPaletteNotes: p.colorPaletteNotes,
@@ -970,6 +1003,7 @@ export function buildMultiShotPhotoDirectorContext(params: {
     input: JSON.stringify(inputPayload, null, 2),
     loadedOverlays: [
       ...overlays.map((o) => o.id),
+      ...bodyOverlays.map((o) => o.id),
       ...(realismSkill ? [`realism:${realismSkill.id}`] : []),
     ],
     sceneName: (params.campaignTitle || '').trim() || scene?.name || '创意多场景写真',

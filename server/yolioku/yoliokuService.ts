@@ -612,7 +612,9 @@ export function queryYoliokuCatalog(params?: {
 
   const counts = { all: baseMatched.length, face: 0, hair: 0, eyes: 0, outfit: 0 };
   for (const it of baseMatched) {
-    counts[it.part] += 1;
+    if (it.part === 'face' || it.part === 'hair' || it.part === 'eyes' || it.part === 'outfit') {
+      counts[it.part] += 1;
+    }
   }
 
   const partMatched =

@@ -1,9 +1,15 @@
 import sharp from 'sharp';
 import type {
+  PersonaBodyProfile,
+  PersonaGender,
   PersonaVisualStyle,
   ProviderSettings,
   VisionQaReview,
 } from '../types.js';
+import {
+  formatBodyProfileSummary,
+  hasConfiguredBodyProfile,
+} from '../bodyProfile.js';
 import {
   createOpenAiSdkClient,
   tryParseJsonFromLlm,
@@ -13,6 +19,7 @@ import {
   getSkillById,
   getVisualStyleOverlayById,
   readSkillReferenceFile,
+  scanDiskOverlays,
 } from '../skills/skillRegistry.js';
 import { TT_CHARACTER_DESIGNER_SKILL_ID } from '../skills/characterStandard.js';
 
@@ -37,6 +44,8 @@ export async function runVisionQaCheck(params: {
   isFaceLockMaster: boolean;
   skillId: string;
   visualStyle?: PersonaVisualStyle;
+  bodyProfile?: PersonaBodyProfile;
+  gender?: PersonaGender;
   settings: ProviderSettings;
 }): Promise<VisionQaReview> {
   const checkedAt = new Date().toISOString();
@@ -48,6 +57,19 @@ export async function runVisionQaCheck(params: {
   const styleQaSection =
     activeStyle && activeStyle.category !== 'realistic'
       ? `\n=== 动态加载画风专项审图标准（${activeStyle.name} · 覆盖 Q03 真人实拍限制） ===\n${activeStyle.content}\n`
+      : '';
+  const bodySummary =
+    !params.isFaceLockMaster && hasConfiguredBodyProfile(params.bodyProfile)
+      ? formatBodyProfileSummary(params.bodyProfile, params.gender)
+      : '';
+  const bodyQaOverlays = bodySummary
+    ? scanDiskOverlays({ stage: 'character', scopes: ['body_qa'] })
+    : [];
+  const bodyQaSection =
+    bodySummary && bodyQaOverlays.length > 0
+      ? `\n=== 高级身材比例与三列一致性审图专项（已配置身材档案：${bodySummary}） ===\n${bodyQaOverlays
+          .map((o) => o.content)
+          .join('\n\n')}\n`
       : '';
 
   let clientPack;
@@ -96,14 +118,14 @@ ${params.faceLockMasterImageUrl && !params.isFaceLockMaster ? '已附上【参�
 
 === 动态加载审图规范（face-qa-rubric.md） ===
 ${rubricText}
-${styleQaSection}
+${styleQaSection}${bodyQaSection}
 请仅返回纯 JSON：
 {
   "status": "pass" | "warning",
   "summary": "20~40字简洁审图结论",
   "issues": [
     {
-      "category": "版式几何 / 五官一致 / 截颈规范 / 服装细节 / 皮肤质感",
+      "category": "版式几何 / 五官一致 / 身材比例 / 截颈规范 / 服装细节 / 皮肤质感",
       "severity": "high" | "medium" | "low",
       "description": "一句话指出具体可见问题",
       "fixHint": "一句话给出修复方向"

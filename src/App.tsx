@@ -8,6 +8,7 @@ import type {
   IpPhotoShootEntity,
   IpPlatformCardPublic,
   IpPostEntity,
+  PersonaBodyProfile,
   PersonaEntity,
   PersonaVariant,
   PhotoRealismSkillPublic,
@@ -74,10 +75,14 @@ import {
   type GuidedCreatePayload,
 } from './components/QuickCreateDialog.js';
 import { VisualStyleTopbarSwitcher } from './components/VisualStylePicker.js';
+import {
+  BodyProfileEditorModal,
+  countBodyProfileFields,
+} from './components/BodyProfileFields.js';
 
 const THEME_STORAGE_KEY = 'musea-studio-theme';
 
-type StagedRefIntent = 'auto' | SwapToolMode;
+type StagedRefIntent = 'auto' | SwapToolMode | 'body';
 
 interface StagedReference {
   id: string;
@@ -92,6 +97,7 @@ const STAGED_INTENT_KEYS: Array<{ id: StagedRefIntent; key: string }> = [
   { id: 'head', key: 'dock.head' },
   { id: 'hair', key: 'dock.hair' },
   { id: 'outfit', key: 'dock.outfit' },
+  { id: 'body', key: 'dock.body' },
 ];
 
 const BLEND_RATIO_CYCLE: Array<{ id: FaceBlendRatio; shortLabel: string }> = [
@@ -218,6 +224,7 @@ const StudioWorkspace: React.FC = () => {
   const [qaOpen, setQaOpen] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [bodyModalOpen, setBodyModalOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const notify = useCallback((msg: string) => setToast(msg), []);
@@ -887,6 +894,7 @@ const StudioWorkspace: React.FC = () => {
       head: `换头：保持当前服装与身材比例不变，将人物整个头部替换为参考图的人物头部${extraClause}`,
       hair: `换发型：保持人物面部五官与当前衣服不变，将发型替换为参考图中的发型${extraClause}`,
       outfit: `换衣服：严格锁死人物面部五官与发型不变，将全身穿搭与鞋履替换为参考图中的服装${extraClause}`,
+      body: `调整身材比例：严格锁死人物面部五官、发型与当前穿搭风格不变，参考附图的身高比例、骨架与胸腰臀曲线轮廓，同步重塑正/侧/背三视图身材体态${extraClause}`,
     };
     const modeLabels: Record<StagedRefIntent, string> = {
       auto: isFreshFromRef
@@ -899,6 +907,7 @@ const StudioWorkspace: React.FC = () => {
       head: '正在换头…',
       hair: '正在换发型…',
       outfit: '正在换衣服…',
+      body: '正在按参考身材重塑定妆照…',
     };
 
     setStagedRefs([]);
@@ -1047,6 +1056,7 @@ const StudioWorkspace: React.FC = () => {
             ...(patch.outfitSummary && patch.outfitSummary.length > 0
               ? { outfitSummary: patch.outfitSummary }
               : {}),
+            ...(patch.bodyProfile ? { bodyProfile: patch.bodyProfile } : {}),
             ...(patch.tags && patch.tags.length > 0 ? { tags: patch.tags } : {}),
           }
         : {
@@ -1092,6 +1102,62 @@ const StudioWorkspace: React.FC = () => {
       notify(t('toast.styleSwitched', { style: preset.name }));
     } catch (err) {
       notify(err instanceof Error ? err.message : '切换画风失败');
+    }
+  };
+
+  const handleSaveBodyProfile = async (
+    nextBody: PersonaBodyProfile | undefined,
+    regenerateTurnaround: boolean
+  ) => {
+    if (!activePersona || busyLabel) return;
+    try {
+      const res = await api.updatePersona(activePersona.id, {
+        profile: {
+          bodyProfile: nextBody || {},
+        },
+      });
+      let latestPersona = res.persona;
+      upsertPersona(latestPersona);
+
+      if (!regenerateTurnaround) {
+        notify(nextBody ? '已保存身材比例与体态设定' : '已恢复默认身材设定');
+        return;
+      }
+
+      let targetVariant = latestPersona.variants.find((v) => !v.isFaceLockMaster);
+      if (!targetVariant) {
+        const createdRes = await api.createVariant(latestPersona.id, {
+          variantLabel: '标准定妆照',
+          isFaceLockMaster: false,
+        });
+        latestPersona = createdRes.persona;
+        upsertPersona(latestPersona);
+        targetVariant = latestPersona.variants.find((v) => !v.isFaceLockMaster);
+      }
+      if (!targetVariant) return;
+
+      setActiveVariantId(targetVariant.id);
+      setStyleJustChanged(false);
+      setBusyLabel(t('busy.turnaround'));
+      try {
+        const genRes = await api.generateVariant(latestPersona.id, targetVariant.id, {
+          batchCount: 1,
+          forceRefreshPrompt: true,
+        });
+        upsertPersona(genRes.persona);
+        if (genRes.account) updateAccountUser(genRes.account);
+        if (genRes.candidates[0]) setSelectedCandidateId(genRes.candidates[0].id);
+        notify('已按新身材比例生成标准定妆照');
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 402 || err.code === 'QUOTA_EXCEEDED')) {
+          setMemberOpen(true);
+        }
+        notify(err instanceof Error ? err.message : '生成失败');
+      } finally {
+        setBusyLabel(null);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '保存身材设定失败');
     }
   };
 
@@ -1526,6 +1592,20 @@ const StudioWorkspace: React.FC = () => {
                   onSelect={(preset) => void handleSwitchPersonaVisualStyle(preset)}
                 />
               )}
+              {activePersona && !isPortraitMode && (() => {
+                const bodyCount = countBodyProfileFields(activePersona.profile.bodyProfile);
+                return (
+                  <button
+                    type="button"
+                    className={`topbar-body-btn ${bodyCount > 0 ? 'configured' : ''}`}
+                    disabled={Boolean(busyLabel)}
+                    title="高级可选：定制身高比例、胸腰臀曲线、仪态与版型贴合度"
+                    onClick={() => setBodyModalOpen(true)}
+                  >
+                    {bodyCount > 0 ? `身材体态 · 已选 ${bodyCount} 项` : '身材体态（高级）'}
+                  </button>
+                );
+              })()}
             </div>
 
             <div className="topbar-tools">
@@ -2111,6 +2191,18 @@ const StudioWorkspace: React.FC = () => {
         onClose={() => setCreateOpen(false)}
         onCreate={handleCreatePersona}
       />
+
+      {activePersona && (
+        <BodyProfileEditorModal
+          open={bodyModalOpen}
+          personaName={activePersona.name}
+          gender={activePersona.profile.gender}
+          initialValue={activePersona.profile.bodyProfile}
+          busy={Boolean(busyLabel)}
+          onClose={() => setBodyModalOpen(false)}
+          onSave={handleSaveBodyProfile}
+        />
+      )}
 
       <MemberCenterModal
         open={memberOpen}
