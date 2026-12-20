@@ -1,20 +1,27 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type {
   AspectRatio,
   CandidateImage,
+  GnmExpressionPriorKey,
+  GnmIdentityPackEntity,
   IpPhotoShootEntity,
   PersonaEntity,
   PhotoCampaignIdea,
   PhotoCampaignShotDraft,
   PhotoDegradePreset,
+  PhotoExpressionTweakPresetId,
   PhotoRealismRefinerStrength,
   PhotoReferenceDna,
   PhotoReferenceFusionMode,
+  PhotoShootAngleIntent,
   PhotoShootDirectorStrategy,
   PhotoShootShotPlan,
   ProviderSettings,
   VisionQaReview,
 } from '../types.js';
+import { GNM_LAB_DIR, OVERLAYS_DIR } from '../paths.js';
 import { getEffectiveSettings, loadStore, mutateStore } from '../store.js';
 import {
   computePhotoShootContentSignature,
@@ -22,15 +29,21 @@ import {
   getPhotoSceneTemplateById,
   getVisualStyleOverlayById,
   PHOTO_REALISM_NONE_ID,
+  renderPhotoShootOverlayTemplateFromDisk,
   resolvePhotoRealismSkill,
   resolvePhotoShootEffectiveFinish,
   scanDiskOverlays,
 } from '../skills/skillRegistry.js';
 import {
+  attachPerShotGnmReferenceSlots,
   buildPhotoShootReferenceSlots,
+  enforcePhotoShootSlotCap,
   extractReferencePhotoDna,
   formatReferenceDnaSummary,
+  MAX_PHOTO_SHOOT_REFERENCE_SLOTS,
+  normalizeGnmExpressionPriorKey,
   normalizePhotoReferenceFusionMode,
+  normalizePhotoShootAngleIntent,
   planMultiShotPhotoShoot,
   planPhotoCampaignIdeas,
   planPhotoShootPrompt,
@@ -46,6 +59,7 @@ import {
 } from '../agents/photoShootAgent.js';
 import {
   generateImageWithProvider,
+  loadImageUrlAsBuffer,
   saveDataUrlToMedia,
   type GeneratedImageResult,
 } from '../providers/imageProvider.js';
@@ -53,6 +67,17 @@ import {
   normalizePhotoRealismRefinerStrength,
   refinePhotoRealismViaComfy,
 } from '../providers/comfyPhotoRefiner.js';
+import {
+  getPersonaGnmIdentityPack,
+  getPersonaGnmIdentityVectorOffline,
+} from '../gnmLab/gnmIdentityPackService.js';
+import { evaluatePhotoShoot3dPoseDiversity } from '../gnmLab/gnmPoseDiversityQa.js';
+import {
+  callGnmAnalyzePose,
+  callGnmRenderPrior,
+  callGnmTransferPose,
+  probeGnmWorkerHealth,
+} from '../gnmLab/gnmWorkerClient.js';
 
 export interface PhotoShootDeps {
   planPromptFn?: typeof planPhotoShootPrompt;
@@ -64,6 +89,15 @@ export interface PhotoShootDeps {
   runQaFn?: typeof runPhotoShootVisionQa;
   customStorePath?: string;
   settingsOverride?: ProviderSettings;
+  gnmLabDir?: string;
+  overlayDir?: string;
+  gnmTunnelFile?: string;
+  gnmFetchFn?: typeof fetch;
+  loadImageBufferFn?: typeof loadImageUrlAsBuffer;
+  probeGnmWorkerFn?: typeof probeGnmWorkerHealth;
+  transferGnmPoseFn?: typeof callGnmTransferPose;
+  analyzeGnmPoseFn?: typeof callGnmAnalyzePose;
+  renderGnmPriorFn?: typeof callGnmRenderPrior;
 }
 
 const VALID_RATIOS = new Set<AspectRatio>(['16:9', '3:4', '4:3', '9:16', '1:1']);
@@ -95,7 +129,209 @@ function normalizePlannedShotsInput(raw?: PhotoCampaignShotDraft[]): PhotoCampai
       shotType: (s.shotType || '').trim().slice(0, 28) || '自然实拍',
       sceneDetail: (s.sceneDetail || '').trim().slice(0, 180) || (s.shotTitle || '').trim(),
       poseAndMood: (s.poseAndMood || '').trim().slice(0, 120) || '自然松弛的生活抓拍神态',
+      angleIntent: normalizePhotoShootAngleIntent(s.angleIntent),
+      expressionPreset: normalizeGnmExpressionPriorKey(s.expressionPreset),
     }));
+}
+
+interface ExpressionTweakPresetConfig {
+  id: PhotoExpressionTweakPresetId;
+  label: string;
+  instructionEn: string;
+  gnmExpressionPreset: string;
+  expressionIntensity: number;
+  yawDelta: number;
+  pitchDelta: number;
+  rollDelta: number;
+  eyeYawDelta: number;
+  eyePitchDelta: number;
+  offlinePriorKey: GnmExpressionPriorKey;
+  offlineMultiviewKey?: 'left_profile' | 'right_profile' | 'high_angle' | 'low_angle';
+}
+
+export const PHOTO_EXPRESSION_TWEAK_PRESETS: Record<
+  PhotoExpressionTweakPresetId,
+  ExpressionTweakPresetConfig
+> = {
+  more_smile: {
+    id: 'more_smile',
+    label: '再笑自然点',
+    instructionEn:
+      'warm relaxed natural candid smile with soft smiling eyes and relaxed cheeks, effortless joyful vibe',
+    gnmExpressionPreset: 'HAPPY',
+    expressionIntensity: 0.72,
+    yawDelta: 0,
+    pitchDelta: 0,
+    rollDelta: 0,
+    eyeYawDelta: 0,
+    eyePitchDelta: 0,
+    offlinePriorKey: 'natural_smile',
+  },
+  look_away: {
+    id: 'look_away',
+    label: '改看别处',
+    instructionEn:
+      'subtle candid glance away off-camera with gentle natural gaze shift, unposed film moment',
+    gnmExpressionPreset: 'NEUTRAL',
+    expressionIntensity: 0.35,
+    yawDelta: 12,
+    pitchDelta: 2,
+    rollDelta: 0,
+    eyeYawDelta: 20,
+    eyePitchDelta: 4,
+    offlinePriorKey: 'shy_look_down',
+  },
+  gentle_tilt: {
+    id: 'gentle_tilt',
+    label: '微微歪头侧颜',
+    instructionEn:
+      'slight graceful head tilt and gentle 3/4 turn showing a flattering profile angle with soft relaxed smile',
+    gnmExpressionPreset: 'HAPPY',
+    expressionIntensity: 0.45,
+    yawDelta: -20,
+    pitchDelta: 2,
+    rollDelta: 7,
+    eyeYawDelta: 10,
+    eyePitchDelta: 0,
+    offlinePriorKey: 'cool_glance',
+    offlineMultiviewKey: 'left_profile',
+  },
+  cool_calm: {
+    id: 'cool_calm',
+    label: '更清冷高级',
+    instructionEn:
+      'composed editorial calm expression with relaxed lips, subtle poised gaze, effortless high-fashion restraint',
+    gnmExpressionPreset: 'NEUTRAL',
+    expressionIntensity: 0.25,
+    yawDelta: 12,
+    pitchDelta: -3,
+    rollDelta: 0,
+    eyeYawDelta: -8,
+    eyePitchDelta: 0,
+    offlinePriorKey: 'cool_glance',
+    offlineMultiviewKey: 'right_profile',
+  },
+  soft_nod: {
+    id: 'soft_nod',
+    label: '微微低头',
+    instructionEn:
+      'gentle slight downward head tilt and soft averted gaze as if peacefully focused in the moment',
+    gnmExpressionPreset: 'HAPPY',
+    expressionIntensity: 0.4,
+    yawDelta: -8,
+    pitchDelta: 12,
+    rollDelta: 2,
+    eyeYawDelta: 6,
+    eyePitchDelta: 10,
+    offlinePriorKey: 'shy_look_down',
+    offlineMultiviewKey: 'high_angle',
+  },
+};
+
+export function normalizePhotoExpressionTweakPreset(
+  raw: unknown
+): PhotoExpressionTweakPresetId | null {
+  if (typeof raw !== 'string') return null;
+  const clean = raw.trim().toLowerCase() as PhotoExpressionTweakPresetId;
+  return clean in PHOTO_EXPRESSION_TWEAK_PRESETS ? clean : null;
+}
+
+function clampDeg(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, Math.round(v)));
+}
+
+function savePhotoShootPriorBinary(labDir: string, filename: string, buf: Buffer): string {
+  const dir = path.join(labDir, 'photoshoot-pose-priors');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, filename), buf);
+  return `/gnm-lab-media/photoshoot-pose-priors/${filename}`;
+}
+
+/**
+ * 判断实拍氛围参考图是否明显为远景/全身小脸/背影（若是则跳过 3D 偷神态，避免失真或无意义开销）。
+ */
+export function isStyleRefFullBodyOrSmallFace(dna?: PhotoReferenceDna | null): boolean {
+  if (!dna) return false;
+  const text = `${dna.cameraAndLens || ''} ${dna.poseAndMood || ''} ${dna.environmentTexture || ''}`;
+  if (/近景|特写|半身|大头|肩上|胸上|close[\s-]?up|portrait|half[\s-]?body|headshot/i.test(text)) {
+    return false;
+  }
+  return /全身|远景|背影|大远景|小人|极远|full[\s-]?body|wide\s+shot|distant\s+figure|back\s+view/i.test(
+    text
+  );
+}
+
+/**
+ * 模块 3：爆款实拍参考图「0 串脸偷神态」增强。
+ * 仅在近景/半身人像 + 角色已有 3D 骨相向量 + GNM Worker 在线时执行；
+ * 任何离线、全身小脸、未检出人脸或异常场景均静默返回 null，回退原有双轨融图。
+ */
+async function maybeExtractStyleRefGnmPosePrior(params: {
+  personaId: string;
+  styleReferenceImageUrl?: string;
+  styleReferenceDna?: PhotoReferenceDna | null;
+  useGnm3dGuidance: boolean;
+  deps: PhotoShootDeps;
+}): Promise<{
+  clayUrl: string;
+  depthUrl: string;
+  poseDeg: { yaw: number; pitch: number; roll: number };
+} | null> {
+  if (!params.styleReferenceImageUrl || !params.useGnm3dGuidance) return null;
+  if (isStyleRefFullBodyOrSmallFace(params.styleReferenceDna)) return null;
+
+  const labDir = params.deps.gnmLabDir || GNM_LAB_DIR;
+  const offlineId = getPersonaGnmIdentityVectorOffline(params.personaId, labDir);
+  if (!offlineId || offlineId.identity.length === 0) return null;
+
+  const probeFn = params.deps.probeGnmWorkerFn || probeGnmWorkerHealth;
+  const transferFn = params.deps.transferGnmPoseFn || callGnmTransferPose;
+  const loadBuf = params.deps.loadImageBufferFn || loadImageUrlAsBuffer;
+
+  try {
+    const health = await probeFn({
+      fetchFn: params.deps.gnmFetchFn,
+      tunnelFile: params.deps.gnmTunnelFile,
+    });
+    if (!health.reachable) return null;
+
+    const refBuf = await loadBuf(params.styleReferenceImageUrl);
+    if (!refBuf || refBuf.length === 0) return null;
+    const transferred = await transferFn(
+      {
+        referenceImageBase64: refBuf.toString('base64'),
+        targetIdentity: offlineId.identity,
+        expressionScale: 1.0,
+        width: 512,
+        height: 640,
+      },
+      {
+        fetchFn: params.deps.gnmFetchFn,
+        tunnelFile: params.deps.gnmTunnelFile,
+      }
+    );
+
+    if (!transferred?.clayPngBase64 || !transferred?.depthPngBase64) return null;
+    const stamp = `ps-steal-${crypto.randomUUID().slice(0, 8)}`;
+    const clayUrl = savePhotoShootPriorBinary(
+      labDir,
+      `${stamp}-clay.png`,
+      Buffer.from(transferred.clayPngBase64, 'base64')
+    );
+    const depthUrl = savePhotoShootPriorBinary(
+      labDir,
+      `${stamp}-depth.png`,
+      Buffer.from(transferred.depthPngBase64, 'base64')
+    );
+    return {
+      clayUrl,
+      depthUrl,
+      poseDeg: transferred.poseDeg,
+    };
+  } catch {
+    // 离线、无人脸、超时或任何异常一律静默降级至原双轨融图
+    return null;
+  }
 }
 
 async function runWithConcurrency<T>(
@@ -236,6 +472,8 @@ export async function previewPhotoIdeaShots(
     realismSkillId?: string;
     styleReferenceImageUrl?: string;
     styleReferenceMode?: PhotoReferenceFusionMode;
+    useGnm3dGuidance?: boolean;
+    candidStoryMode?: boolean;
   },
   deps: PhotoShootDeps = {}
 ): Promise<{
@@ -264,12 +502,20 @@ export async function previewPhotoIdeaShots(
       ? platform.defaultAspectRatio
       : '9:16';
   const aspectRatio = normalizePhotoAspectRatio(input.aspectRatio, fallbackRatio);
-  const shotCount = normalizePhotoBatchCount(input.shotCount, 4);
+  const candidStoryMode = Boolean(input.candidStoryMode);
+  const shotCount = candidStoryMode ? 4 : normalizePhotoBatchCount(input.shotCount, 4);
   const slots = buildPhotoShootReferenceSlots({
     persona,
     styleReferenceImageUrl,
     styleReferenceMode,
   });
+
+  const useGnm3dGuidance = input.useGnm3dGuidance !== false;
+  const gnmPack = useGnm3dGuidance
+    ? getPersonaGnmIdentityPack(persona.id, deps.gnmLabDir || GNM_LAB_DIR)
+    : null;
+  const availableMultiviewAngles =
+    gnmPack && gnmPack.status === 'ready' ? gnmPack.multiview.map((m) => m.angleKey) : undefined;
 
   const settings = deps.settingsOverride || getEffectiveSettings();
   const multiFn = deps.planMultiShotFn || planMultiShotPhotoShoot;
@@ -289,6 +535,9 @@ export async function previewPhotoIdeaShots(
     realismSkillId: input.realismSkillId,
     styleReferenceMode,
     styleReferenceDna,
+    gnmAngleProfile: gnmPack?.status === 'ready' ? gnmPack.anglePreference : null,
+    candidStoryMode,
+    availableMultiviewAngles,
     slots,
     settings,
   });
@@ -304,6 +553,8 @@ export async function previewPhotoIdeaShots(
       shotType: sh.shotType,
       sceneDetail: sh.sceneDetail,
       poseAndMood: sh.poseAndMood,
+      angleIntent: sh.angleIntent,
+      expressionPreset: sh.expressionPreset,
     })),
   };
 }
@@ -502,6 +753,81 @@ function qaInFlightKey(shootId: string, candidateId: string): string {
   return `${shootId}:${candidateId}`;
 }
 
+async function runAsync3dPoseDiversityQa(params: {
+  shootId: string;
+  candidates: CandidateImage[];
+  customStorePath?: string;
+  deps?: PhotoShootDeps;
+}): Promise<void> {
+  if (params.candidates.length === 0) return;
+  const deps = params.deps || {};
+  const probeFn = deps.probeGnmWorkerFn || probeGnmWorkerHealth;
+  const analyzeFn = deps.analyzeGnmPoseFn || callGnmAnalyzePose;
+  const loadBuf = deps.loadImageBufferFn || loadImageUrlAsBuffer;
+
+  try {
+    const health = await probeFn({
+      fetchFn: deps.gnmFetchFn,
+      tunnelFile: deps.gnmTunnelFile,
+    });
+    if (!health.reachable) return;
+
+    const latestShoot = getPhotoShootById(params.shootId, params.customStorePath);
+    const targetCandidates = (latestShoot?.candidates || params.candidates).slice(0, 6);
+    if (targetCandidates.length === 0) return;
+
+    const payloadImages: Array<{ id: string; label: string; imageBase64: string }> = [];
+    for (const cand of targetCandidates) {
+      try {
+        const loadedBuf = await loadBuf(cand.imageUrl);
+        if (!loadedBuf || loadedBuf.length === 0) continue;
+        payloadImages.push({
+          id: cand.id,
+          label: cand.shotTitle || cand.id,
+          imageBase64: loadedBuf.toString('base64'),
+        });
+      } catch {
+        // skip unreadable candidate
+      }
+    }
+    if (payloadImages.length === 0) return;
+
+    const resp = await analyzeFn(
+      { images: payloadImages },
+      { fetchFn: deps.gnmFetchFn, tunnelFile: deps.gnmTunnelFile }
+    );
+    const items = Array.isArray(resp?.items) ? resp.items : [];
+    if (items.length === 0) return;
+
+    const evaluated = evaluatePhotoShoot3dPoseDiversity(
+      items.map((it) => ({
+        candidateId: it.id,
+        detected: it.detected,
+        poseDeg: it.poseDeg,
+        tags: it.tags,
+        topOpenxr: it.topOpenxr,
+      }))
+    );
+
+    mutateStore((store) => {
+      const shoot = (store.photoShoots || []).find((s) => s.id === params.shootId);
+      if (!shoot) return;
+      for (const cand of shoot.candidates) {
+        const summary = evaluated.candidateSummaries.get(cand.id);
+        if (summary) {
+          cand.gnm3dPoseSummary = summary;
+        }
+      }
+      if (evaluated.groupQa) {
+        shoot.poseDiversityQa = evaluated.groupQa;
+      }
+      shoot.updatedAt = new Date().toISOString();
+    }, params.customStorePath);
+  } catch {
+    // Worker 离线或分析异常时静默跳过，绝不影响原有视觉 QA
+  }
+}
+
 function scheduleAsyncPhotoQa(params: {
   shootId: string;
   candidates: CandidateImage[];
@@ -518,6 +844,8 @@ function scheduleAsyncPhotoQa(params: {
   settings: ProviderSettings;
   runQaFn: typeof runPhotoShootVisionQa;
   customStorePath?: string;
+  deps?: PhotoShootDeps;
+  skip3dPoseQa?: boolean;
 }): Promise<void> {
   const tasks = params.candidates.map((cand) => {
     const key = qaInFlightKey(params.shootId, cand.id);
@@ -595,7 +923,16 @@ function scheduleAsyncPhotoQa(params: {
     return runPromise;
   });
 
-  return Promise.allSettled(tasks).then(() => undefined);
+  const poseQaTask = params.skip3dPoseQa
+    ? Promise.resolve()
+    : runAsync3dPoseDiversityQa({
+        shootId: params.shootId,
+        candidates: params.candidates,
+        customStorePath: params.customStorePath,
+        deps: params.deps,
+      });
+
+  return Promise.allSettled([...tasks, poseQaTask]).then(() => undefined);
 }
 
 /**
@@ -717,6 +1054,8 @@ export interface CreatePhotoShootInput {
   realismSkillId?: string;
   directorStrategy?: PhotoShootDirectorStrategy;
   colabRefinerStrength?: PhotoRealismRefinerStrength;
+  useGnm3dGuidance?: boolean;
+  candidStoryMode?: boolean;
   signal?: AbortSignal;
 }
 
@@ -750,6 +1089,10 @@ interface PreparedShootContext {
   effectiveFinishMode: 'original' | 'degrade' | 'colab_refiner';
   isRealisticStyle: boolean;
   colabRefinerStrength: PhotoRealismRefinerStrength;
+  useGnm3dGuidance: boolean;
+  candidStoryMode: boolean;
+  gnmIdentityPack: GnmIdentityPackEntity | null;
+  gnmPoseStealApplied: boolean;
   realismDegrade?: {
     preset: PhotoDegradePreset;
     strength?: number;
@@ -764,7 +1107,9 @@ interface PreparedShootContext {
 
 async function prepareShootContext(
   input: CreatePhotoShootInput,
-  customStorePath?: string
+  customStorePath?: string,
+  gnmLabDir?: string,
+  overlayDir?: string
 ): Promise<PreparedShootContext> {
   const store = loadStore(customStorePath);
   const persona = store.personas.find((p) => p.id === input.personaId);
@@ -828,12 +1173,15 @@ async function prepareShootContext(
     '9:16';
   const aspectRatio = normalizePhotoAspectRatio(input.aspectRatio, fallbackRatio);
 
+  const candidStoryMode = Boolean(input.candidStoryMode);
   const requestedCount =
     input.batchCount !== undefined
       ? normalizePhotoBatchCount(input.batchCount, 4)
-      : plannedShots.length > 0
-        ? Math.max(1, Math.min(6, plannedShots.length))
-        : 4;
+      : candidStoryMode
+        ? 4
+        : plannedShots.length > 0
+          ? Math.max(1, Math.min(6, plannedShots.length))
+          : 4;
   // 若传入了明确分镜列表且未指定更少张数，按张数裁切或扩展
   const effectivePlannedShots =
     plannedShots.length > requestedCount ? plannedShots.slice(0, requestedCount) : plannedShots;
@@ -878,6 +1226,11 @@ async function prepareShootContext(
         ? 'degrade'
         : 'original';
 
+  const useGnm3dGuidance = input.useGnm3dGuidance !== false;
+  const gnmIdentityPack = useGnm3dGuidance
+    ? getPersonaGnmIdentityPack(persona.id, gnmLabDir || GNM_LAB_DIR)
+    : null;
+
   const sceneName =
     campaignTitle ||
     scene?.name ||
@@ -885,7 +1238,9 @@ async function prepareShootContext(
       ? customNote.slice(0, 20)
       : styleReferenceImageUrl
         ? '实拍参考图重构'
-        : '创意多场景写真');
+        : candidStoryMode
+          ? '连续抓拍微剧情'
+          : '创意多场景写真');
   const title = `${sceneName}${platform ? ` · ${platform.shortLabel}` : ''}`;
   const contentSignature = computePhotoShootContentSignature({
     sceneId: scene?.id || (input.campaignId ? 'campaign' : 'custom'),
@@ -896,6 +1251,9 @@ async function prepareShootContext(
     hasStyleReference: Boolean(styleReferenceImageUrl),
     styleReferenceMode,
     colabRefinerStrength,
+    useGnm3dGuidance,
+    candidStoryMode,
+    overlayDir,
   });
 
   return {
@@ -919,9 +1277,13 @@ async function prepareShootContext(
     effectiveFinishMode,
     isRealisticStyle,
     colabRefinerStrength,
+    useGnm3dGuidance,
+    candidStoryMode,
+    gnmIdentityPack,
+    gnmPoseStealApplied: false,
     realismDegrade,
     plannedShots: effectivePlannedShots,
-    slots,
+    slots: enforcePhotoShootSlotCap(slots, MAX_PHOTO_SHOOT_REFERENCE_SLOTS),
     sceneName,
     title,
     contentSignature,
@@ -949,6 +1311,15 @@ async function resolveShotPlans(
       Boolean(prep.campaignTitle) ||
       Boolean(prep.sceneSetting));
 
+  const gnmAngleProfile =
+    prep.useGnm3dGuidance && prep.gnmIdentityPack?.status === 'ready'
+      ? prep.gnmIdentityPack.anglePreference
+      : null;
+  const availableMultiviewAngles =
+    prep.useGnm3dGuidance && prep.gnmIdentityPack?.status === 'ready'
+      ? prep.gnmIdentityPack.multiview.map((m) => m.angleKey)
+      : undefined;
+
   if (shouldUseMultiShot) {
     const multiFn = deps.planMultiShotFn || planMultiShotPhotoShoot;
     return multiFn({
@@ -966,6 +1337,9 @@ async function resolveShotPlans(
       directorStrategy: prep.directorStrategy,
       styleReferenceMode: prep.styleReferenceMode,
       styleReferenceDna: prep.styleReferenceDna,
+      gnmAngleProfile,
+      candidStoryMode: prep.candidStoryMode,
+      availableMultiviewAngles,
       plannedShots: prep.plannedShots.length > 0 ? prep.plannedShots : undefined,
       slots: prep.slots,
       settings,
@@ -985,6 +1359,9 @@ async function resolveShotPlans(
     directorStrategy: prep.directorStrategy,
     styleReferenceMode: prep.styleReferenceMode,
     styleReferenceDna: prep.styleReferenceDna,
+    gnmAngleProfile,
+    candidStoryMode: prep.candidStoryMode,
+    availableMultiviewAngles,
     slots: prep.slots,
     settings,
     signal: prep.signal,
@@ -998,6 +1375,8 @@ async function resolveShotPlans(
     poseAndMood: '自然松弛的生活状态',
     imagePrompt: single.imagePrompt,
     shotPlan: single.shotPlan,
+    angleIntent: single.angleIntent,
+    expressionPreset: single.expressionPreset,
   }));
 
   return {
@@ -1085,7 +1464,10 @@ async function executeSingleShotRequestAndPersist(params: {
     poseAndMood?: string;
     imagePrompt: string;
     shotPlan?: PhotoShootShotPlan;
+    angleIntent?: PhotoShootAngleIntent;
+    expressionPreset?: GnmExpressionPriorKey;
   };
+  shotSlotsOverride?: PhotoShootReferenceSlot[];
   settings: ProviderSettings;
   genFn: typeof generateImageWithProvider;
   refineFn: typeof refinePhotoRealismViaComfy;
@@ -1096,8 +1478,25 @@ async function executeSingleShotRequestAndPersist(params: {
   if (prep.signal?.aborted) {
     throw new Error('拍摄任务已取消');
   }
+  const routed = params.shotSlotsOverride
+    ? {
+        slots: enforcePhotoShootSlotCap(params.shotSlotsOverride, MAX_PHOTO_SHOOT_REFERENCE_SLOTS),
+        angleIntent: shot.angleIntent,
+        attachedAngleRef: params.shotSlotsOverride.some((s) => s.kind === 'face_angle_ref'),
+        attachedExpressionPrior: params.shotSlotsOverride.some((s) => s.kind === 'gnm_pose_prior'),
+      }
+    : attachPerShotGnmReferenceSlots({
+        baseSlots: prep.slots,
+        pack: prep.gnmIdentityPack,
+        shot,
+        useGnm3dGuidance: prep.useGnm3dGuidance,
+      });
+
   const req = buildPhotoShootImageRequest({
-    prep,
+    prep: {
+      ...prep,
+      slots: routed.slots,
+    },
     prompt: shot.imagePrompt,
     settings,
   });
@@ -1131,6 +1530,7 @@ async function executeSingleShotRequestAndPersist(params: {
     shotType: shot.shotType,
     sceneDetail: shot.sceneDetail,
     shotPlan: shot.shotPlan,
+    angleIntent: routed.angleIntent,
     generationDiagnostics: generated.diagnostics,
     realismRefiner: finalVisual.realismRefiner,
     qaReview: settings.enableVisionQa
@@ -1154,6 +1554,9 @@ async function executeSingleShotRequestAndPersist(params: {
     target.candidates.push(cand);
     if (!target.selectedCandidateId) {
       target.selectedCandidateId = cand.id;
+    }
+    if (routed.attachedAngleRef || routed.attachedExpressionPrior || prep.gnmPoseStealApplied) {
+      target.gnmGuidanceApplied = true;
     }
     target.completedShotCount = (target.completedShotCount || 0) + 1;
     params.onPersisted?.(target);
@@ -1265,6 +1668,12 @@ async function executePlannedShotsStreamingPipeline(params: {
       return;
     }
     try {
+      const routed = attachPerShotGnmReferenceSlots({
+        baseSlots: prep.slots,
+        pack: prep.gnmIdentityPack,
+        shot: draft,
+        useGnm3dGuidance: prep.useGnm3dGuidance,
+      });
       const single = await planPromptFn({
         persona: prep.persona,
         sceneId: prep.scene?.id,
@@ -1280,7 +1689,16 @@ async function executePlannedShotsStreamingPipeline(params: {
         directorStrategy: prep.directorStrategy,
         styleReferenceMode: prep.styleReferenceMode,
         styleReferenceDna: prep.styleReferenceDna,
-        slots: prep.slots,
+        gnmAngleProfile:
+          prep.useGnm3dGuidance && prep.gnmIdentityPack?.status === 'ready'
+            ? prep.gnmIdentityPack.anglePreference
+            : null,
+        candidStoryMode: prep.candidStoryMode,
+        availableMultiviewAngles:
+          prep.useGnm3dGuidance && prep.gnmIdentityPack?.status === 'ready'
+            ? prep.gnmIdentityPack.multiview.map((m) => m.angleKey)
+            : undefined,
+        slots: routed.slots,
         settings,
         signal: prep.signal,
       });
@@ -1298,7 +1716,10 @@ async function executePlannedShotsStreamingPipeline(params: {
           poseAndMood: draft.poseAndMood,
           imagePrompt: single.imagePrompt,
           shotPlan: single.shotPlan,
+          angleIntent: single.angleIntent || routed.angleIntent,
+          expressionPreset: single.expressionPreset || draft.expressionPreset,
         },
+        shotSlotsOverride: routed.slots,
         settings,
         genFn,
         refineFn,
@@ -1337,6 +1758,41 @@ async function executePlannedShotsStreamingPipeline(params: {
   };
 }
 
+async function applyStyleRefPoseStealToPrep(
+  prep: PreparedShootContext,
+  deps: PhotoShootDeps
+): Promise<void> {
+  if (!prep.styleReferenceImageUrl || !prep.useGnm3dGuidance) return;
+  const posePrior = await maybeExtractStyleRefGnmPosePrior({
+    personaId: prep.persona.id,
+    styleReferenceImageUrl: prep.styleReferenceImageUrl,
+    styleReferenceDna: prep.styleReferenceDna,
+    useGnm3dGuidance: prep.useGnm3dGuidance,
+    deps,
+  });
+  if (!posePrior) return;
+
+  const nextSlots = [...prep.slots];
+  if (nextSlots.length < MAX_PHOTO_SHOOT_REFERENCE_SLOTS) {
+    nextSlots.push({
+      index: nextSlots.length + 1,
+      kind: 'gnm_pose_prior',
+      label: `参考图 0 串脸 3D 头姿与微表情先验（已迁移至 ${prep.persona.name} 自身骨相：偏航 ${Math.round(posePrior.poseDeg.yaw)}° / 俯仰 ${Math.round(posePrior.poseDeg.pitch)}°，仅取结构绝不带入灰模质感）`,
+      imageUrl: posePrior.clayUrl,
+    });
+  }
+  if (nextSlots.length < MAX_PHOTO_SHOOT_REFERENCE_SLOTS) {
+    nextSlots.push({
+      index: nextSlots.length + 1,
+      kind: 'gnm_pose_prior',
+      label: `参考图 0 串脸 3D 深度结构先验（辅助还原头姿与立体神态）`,
+      imageUrl: posePrior.depthUrl,
+    });
+  }
+  prep.slots = enforcePhotoShootSlotCap(nextSlots, MAX_PHOTO_SHOOT_REFERENCE_SLOTS);
+  prep.gnmPoseStealApplied = true;
+}
+
 /**
  * 创建并并发生成一组个人 IP 场景写真（同步等待全部成片返回，QA 仍异步）：
  * - 多张时自动由多镜导演 Agent 为每张独立编排不同场景/机位/姿态提示词，告别同图抽卡。
@@ -1345,7 +1801,12 @@ export async function createAndGeneratePhotoShoot(
   input: CreatePhotoShootInput,
   deps: PhotoShootDeps = {}
 ): Promise<CreatePhotoShootOutput> {
-  const prep = await prepareShootContext(input, deps.customStorePath);
+  const prep = await prepareShootContext(
+    input,
+    deps.customStorePath,
+    deps.gnmLabDir,
+    deps.overlayDir
+  );
   const settings = deps.settingsOverride || getEffectiveSettings();
   const genFn = deps.generateImageFn || generateImageWithProvider;
   const refineFn = deps.refineRealismFn || refinePhotoRealismViaComfy;
@@ -1358,6 +1819,7 @@ export async function createAndGeneratePhotoShoot(
       imageUrl: prep.styleReferenceImageUrl,
       settings,
     });
+    await applyStyleRefPoseStealToPrep(prep, deps);
   }
   const styleReferenceSummary = formatReferenceDnaSummary(prep.styleReferenceDna);
 
@@ -1397,6 +1859,13 @@ export async function createAndGeneratePhotoShoot(
     effectiveFinishMode: prep.effectiveFinishMode,
     colabRefinerStrength:
       prep.colabRefinerStrength !== 'off' ? prep.colabRefinerStrength : undefined,
+    useGnm3dGuidance: prep.useGnm3dGuidance,
+    candidStoryMode: prep.candidStoryMode || undefined,
+    gnmGuidanceApplied:
+      Boolean(prep.gnmPoseStealApplied) ||
+      Boolean(prep.useGnm3dGuidance && prep.gnmIdentityPack?.status === 'ready') ||
+      undefined,
+    gnmPoseStealApplied: prep.gnmPoseStealApplied || undefined,
     directorPrompt: planned ? planned.shots.map((s) => s.imagePrompt).join('\n---\n') : undefined,
     contentSignature: prep.contentSignature,
     directorSummary:
@@ -1504,8 +1973,14 @@ export async function createAndGeneratePhotoShoot(
         settings,
         runQaFn: qaFn,
         customStorePath: deps.customStorePath,
+        deps,
       })
-    : Promise.resolve();
+    : runAsync3dPoseDiversityQa({
+        shootId,
+        candidates: executedCandidates,
+        customStorePath: deps.customStorePath,
+        deps,
+      });
 
   return {
     shoot: savedShoot,
@@ -1529,7 +2004,12 @@ export async function startPhotoShootBackgroundJob(
   } = {},
   deps: PhotoShootDeps = {}
 ): Promise<{ shoot: IpPhotoShootEntity; plannedShotCount: number; completionPromise: Promise<void> }> {
-  const prep = await prepareShootContext(input, deps.customStorePath);
+  const prep = await prepareShootContext(
+    input,
+    deps.customStorePath,
+    deps.gnmLabDir,
+    deps.overlayDir
+  );
   const { controller, cleanup } = createLinkedAbortController(prep.signal);
   prep.signal = controller.signal;
 
@@ -1571,6 +2051,10 @@ export async function startPhotoShootBackgroundJob(
     effectiveFinishMode: prep.effectiveFinishMode,
     colabRefinerStrength:
       prep.colabRefinerStrength !== 'off' ? prep.colabRefinerStrength : undefined,
+    useGnm3dGuidance: prep.useGnm3dGuidance,
+    candidStoryMode: prep.candidStoryMode || undefined,
+    gnmGuidanceApplied:
+      Boolean(prep.useGnm3dGuidance && prep.gnmIdentityPack?.status === 'ready') || undefined,
     contentSignature: prep.contentSignature,
     directorSummary: prep.styleReferenceImageUrl
       ? `AI 导演正在解析实拍参考图光影质感，并结合数字人重构 ${prep.batchCount} 张差异化实拍写真…`
@@ -1614,12 +2098,20 @@ export async function startPhotoShootBackgroundJob(
         if (prep.signal?.aborted) {
           throw new Error('已手动取消拍摄');
         }
+        await applyStyleRefPoseStealToPrep(prep, deps);
+        if (prep.signal?.aborted) {
+          throw new Error('已手动取消拍摄');
+        }
         const refSummary = formatReferenceDnaSummary(prep.styleReferenceDna);
-        if (refSummary) {
+        if (refSummary || prep.gnmPoseStealApplied) {
           mutateStore((s) => {
             const target = (s.photoShoots || []).find((x) => x.id === shootId);
             if (!target || target.generationStatus !== 'generating') return;
-            target.styleReferenceSummary = refSummary;
+            if (refSummary) target.styleReferenceSummary = refSummary;
+            if (prep.gnmPoseStealApplied) {
+              target.gnmPoseStealApplied = true;
+              target.gnmGuidanceApplied = true;
+            }
             target.updatedAt = new Date().toISOString();
           }, deps.customStorePath);
         }
@@ -1738,23 +2230,33 @@ export async function startPhotoShootBackgroundJob(
         failedCount: remainingFailedToRefund,
       });
 
-      if (finalCandidatesForQa.length > 0 && settings.enableVisionQa) {
-        const latestShoot = getPhotoShootById(shootId, deps.customStorePath);
-        await scheduleAsyncPhotoQa({
-          shootId,
-          candidates: finalCandidatesForQa,
-          faceLockImageUrl: getPersonaFaceLockUrl(prep.persona),
-          styleReferenceImageUrl: prep.styleReferenceImageUrl,
-          productImageUrl: prep.productImageUrl,
-          sceneName: prep.sceneName,
-          aspectRatio: prep.aspectRatio,
-          plannedShots: latestShoot?.plannedShots,
-          visualStyle: prep.persona.profile.visualStyle,
-          realismSkillId: prep.realismSkillId,
-          settings,
-          runQaFn: qaFn,
-          customStorePath: deps.customStorePath,
-        });
+      if (finalCandidatesForQa.length > 0) {
+        if (settings.enableVisionQa) {
+          const latestShoot = getPhotoShootById(shootId, deps.customStorePath);
+          await scheduleAsyncPhotoQa({
+            shootId,
+            candidates: finalCandidatesForQa,
+            faceLockImageUrl: getPersonaFaceLockUrl(prep.persona),
+            styleReferenceImageUrl: prep.styleReferenceImageUrl,
+            productImageUrl: prep.productImageUrl,
+            sceneName: prep.sceneName,
+            aspectRatio: prep.aspectRatio,
+            plannedShots: latestShoot?.plannedShots,
+            visualStyle: prep.persona.profile.visualStyle,
+            realismSkillId: prep.realismSkillId,
+            settings,
+            runQaFn: qaFn,
+            customStorePath: deps.customStorePath,
+            deps,
+          });
+        } else {
+          await runAsync3dPoseDiversityQa({
+            shootId,
+            candidates: finalCandidatesForQa,
+            customStorePath: deps.customStorePath,
+            deps,
+          });
+        }
       }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : '场景写真拍摄失败';
@@ -1834,6 +2336,7 @@ export async function startBatchCampaignShoots(
     realismSkillId?: string;
     directorStrategy?: PhotoShootDirectorStrategy;
     colabRefinerStrength?: PhotoRealismRefinerStrength;
+    useGnm3dGuidance?: boolean;
     items: BatchCampaignShootRequestItem[];
   },
   hooks: {
@@ -1899,9 +2402,12 @@ export async function startBatchCampaignShoots(
         realismSkillId: input.realismSkillId,
         directorStrategy: input.directorStrategy,
         colabRefinerStrength: input.colabRefinerStrength,
+        useGnm3dGuidance: input.useGnm3dGuidance,
         batchCount: item.shotCount,
       },
-      deps.customStorePath
+      deps.customStorePath,
+      deps.gnmLabDir,
+      deps.overlayDir
     );
     const controller = new AbortController();
     prep.signal = controller.signal;
@@ -1943,6 +2449,9 @@ export async function startBatchCampaignShoots(
       effectiveFinishMode: prep.effectiveFinishMode,
       colabRefinerStrength:
         prep.colabRefinerStrength !== 'off' ? prep.colabRefinerStrength : undefined,
+      useGnm3dGuidance: prep.useGnm3dGuidance,
+      gnmGuidanceApplied:
+        Boolean(prep.useGnm3dGuidance && prep.gnmIdentityPack?.status === 'ready') || undefined,
       contentSignature: prep.contentSignature,
       directorSummary: `批量运营排队中：将拍摄「${prep.sceneName}」${prep.batchCount} 张不同机位写真…`,
       plannedShotCount: prep.batchCount,
@@ -2127,6 +2636,7 @@ export async function startBatchCampaignShoots(
               settings,
               runQaFn: qaFn,
               customStorePath: deps.customStorePath,
+              deps,
             });
           }
         } catch (err) {
@@ -2469,6 +2979,299 @@ export async function refinePhotoShootCandidateRealism(
     : Promise.resolve();
 
   return { shoot: updatedShoot, refinedCandidate, qaPromise };
+}
+
+/**
+ * 模块 4：成片后置「一键微调神态 / 转个头」。
+ * - 保构图、保背景、保光影与穿搭，仅定向调整神态与微转头；
+ * - GNM Worker 在线且角色有 3D 骨相向量时：反推原图头姿并叠加轻量 3D 增量先验；
+ * - GNM Worker 离线时：自动复用本地离线包 priors/ 或 multiview/ + 约束重绘 Overlay；
+ * - 产出带 parentCandidateId 溯源的子候选图并自动进入异步视觉 QA。
+ */
+export async function adjustPhotoShootCandidateExpression(
+  params: {
+    shootId: string;
+    candidateId: string;
+    preset: PhotoExpressionTweakPresetId;
+  },
+  deps: PhotoShootDeps = {}
+): Promise<{
+  shoot: IpPhotoShootEntity;
+  adjustedCandidate: CandidateImage;
+  mode: 'gnm_3d_online' | 'offline_local';
+  qaPromise: Promise<void>;
+}> {
+  const presetKey = normalizePhotoExpressionTweakPreset(params.preset);
+  if (!presetKey) {
+    throw new Error('不支持的神态微调预设');
+  }
+  const presetCfg = PHOTO_EXPRESSION_TWEAK_PRESETS[presetKey];
+
+  const store = loadStore(deps.customStorePath);
+  const shoot = (store.photoShoots || []).find((s) => s.id === params.shootId);
+  if (!shoot) throw new Error('场景写真记录不存在');
+  const targetCand = shoot.candidates.find((c) => c.id === params.candidateId);
+  if (!targetCand) throw new Error('待微调的写真图片不存在');
+
+  const persona = store.personas.find((p) => p.id === shoot.personaId);
+  const faceUrl = persona ? getPersonaFaceLockUrl(persona) : undefined;
+  const labDir = deps.gnmLabDir || GNM_LAB_DIR;
+  const overlayDir = deps.overlayDir || OVERLAYS_DIR;
+  const settings = deps.settingsOverride || getEffectiveSettings();
+  const genFn = deps.generateImageFn || generateImageWithProvider;
+  const qaFn = deps.runQaFn || runPhotoShootVisionQa;
+  const loadBuf = deps.loadImageBufferFn || loadImageUrlAsBuffer;
+  const probeFn = deps.probeGnmWorkerFn || probeGnmWorkerHealth;
+  const analyzeFn = deps.analyzeGnmPoseFn || callGnmAnalyzePose;
+  const renderPriorFn = deps.renderGnmPriorFn || callGnmRenderPrior;
+
+  const referenceUrls: string[] = [targetCand.imageUrl];
+  let faceLockTag = '<Picture 1>';
+  if (faceUrl && !referenceUrls.includes(faceUrl)) {
+    referenceUrls.push(faceUrl);
+    faceLockTag = `<Picture ${referenceUrls.length}>`;
+  }
+
+  let mode: 'gnm_3d_online' | 'offline_local' = 'offline_local';
+  let prompt = '';
+  let tweakOverlayHash = '';
+
+  const offlineVector = persona
+    ? getPersonaGnmIdentityVectorOffline(persona.id, labDir)
+    : null;
+
+  if (offlineVector && offlineVector.identity.length > 0) {
+    try {
+      const health = await probeFn({
+        fetchFn: deps.gnmFetchFn,
+        tunnelFile: deps.gnmTunnelFile,
+      });
+      if (health.reachable) {
+        let basePose = { yaw: 0, pitch: 0, roll: 0 };
+        try {
+          const candBuf = await loadBuf(targetCand.imageUrl);
+          if (candBuf && candBuf.length > 0) {
+            const analyzed = await analyzeFn(
+              {
+                images: [
+                  {
+                    id: targetCand.id,
+                    label: targetCand.shotTitle || 'candidate',
+                    imageBase64: candBuf.toString('base64'),
+                  },
+                ],
+              },
+              { fetchFn: deps.gnmFetchFn, tunnelFile: deps.gnmTunnelFile }
+            );
+            const first = analyzed.items?.[0];
+            if (first?.detected && first.poseDeg) {
+              basePose = first.poseDeg;
+            }
+          }
+        } catch {
+          // 反推原图姿态失败时以 0° 为基准叠加增量
+        }
+
+        const targetYaw = clampDeg(basePose.yaw + presetCfg.yawDelta, -55, 55);
+        const targetPitch = clampDeg(basePose.pitch + presetCfg.pitchDelta, -25, 25);
+        const targetRoll = clampDeg(basePose.roll + presetCfg.rollDelta, -18, 18);
+
+        const rendered = await renderPriorFn(
+          {
+            identity: offlineVector.identity,
+            yawDeg: targetYaw,
+            pitchDeg: targetPitch,
+            rollDeg: targetRoll,
+            eyeYawDeg: presetCfg.eyeYawDelta,
+            eyePitchDeg: presetCfg.eyePitchDelta,
+            expressionPreset: presetCfg.gnmExpressionPreset,
+            expressionIntensity: presetCfg.expressionIntensity,
+            width: 512,
+            height: 640,
+            includeObj: false,
+          },
+          { fetchFn: deps.gnmFetchFn, tunnelFile: deps.gnmTunnelFile }
+        );
+
+        const stamp = `ps-tweak-${crypto.randomUUID().slice(0, 8)}`;
+        const priorTags: string[] = [];
+        if (rendered.clayPngBase64 && referenceUrls.length < MAX_PHOTO_SHOOT_REFERENCE_SLOTS) {
+          const clayUrl = savePhotoShootPriorBinary(
+            labDir,
+            `${stamp}-clay.png`,
+            Buffer.from(rendered.clayPngBase64, 'base64')
+          );
+          referenceUrls.push(clayUrl);
+          priorTags.push(`<Picture ${referenceUrls.length}>`);
+        }
+        if (rendered.depthPngBase64 && referenceUrls.length < MAX_PHOTO_SHOOT_REFERENCE_SLOTS) {
+          const depthUrl = savePhotoShootPriorBinary(
+            labDir,
+            `${stamp}-depth.png`,
+            Buffer.from(rendered.depthPngBase64, 'base64')
+          );
+          referenceUrls.push(depthUrl);
+          priorTags.push(`<Picture ${referenceUrls.length}>`);
+        }
+
+        if (priorTags.length > 0) {
+          const tpl = renderPhotoShootOverlayTemplateFromDisk({
+            scope: 'expression-tweak',
+            templateName: 'photo-expression-tweak-3d',
+            overlayDir,
+            slots: {
+              TWEAK_INSTRUCTION: presetCfg.instructionEn,
+              FACE_LOCK_TAG: faceLockTag,
+              PRIOR_TAGS: priorTags.join(' and '),
+              TARGET_YAW: String(targetYaw),
+              TARGET_PITCH: String(targetPitch),
+              TARGET_ROLL: String(targetRoll),
+            },
+          });
+          prompt = tpl.prompt;
+          tweakOverlayHash = tpl.overlaySignature;
+          mode = 'gnm_3d_online';
+        }
+      }
+    } catch {
+      // 在线 3D 增量失败时自动无缝回退至离线约束重绘模式
+    }
+  }
+
+  if (!prompt) {
+    const localPack = persona ? getPersonaGnmIdentityPack(persona.id, labDir) : null;
+    let extraRefClause = '';
+    if (localPack && localPack.status === 'ready') {
+      const mvRef = presetCfg.offlineMultiviewKey
+        ? localPack.multiview.find((m) => m.angleKey === presetCfg.offlineMultiviewKey)
+        : undefined;
+      const priorRef = localPack.priors.find((p) => p.presetKey === presetCfg.offlinePriorKey);
+
+      if (
+        mvRef?.realisticImageUrl &&
+        !referenceUrls.includes(mvRef.realisticImageUrl) &&
+        referenceUrls.length < MAX_PHOTO_SHOOT_REFERENCE_SLOTS
+      ) {
+        referenceUrls.push(mvRef.realisticImageUrl);
+        extraRefClause = ` (use <Picture ${referenceUrls.length}> as the side-angle facial bone reference for this persona)`;
+      } else if (
+        priorRef?.clayUrl &&
+        !referenceUrls.includes(priorRef.clayUrl) &&
+        referenceUrls.length < MAX_PHOTO_SHOOT_REFERENCE_SLOTS
+      ) {
+        referenceUrls.push(priorRef.clayUrl);
+        extraRefClause = ` (follow only the subtle head/expression structure in <Picture ${referenceUrls.length}> with zero gray clay shading)`;
+      }
+    }
+
+    const tpl = renderPhotoShootOverlayTemplateFromDisk({
+      scope: 'expression-tweak',
+      templateName: 'photo-expression-tweak-offline',
+      overlayDir,
+      slots: {
+        TWEAK_INSTRUCTION: presetCfg.instructionEn,
+        FACE_LOCK_TAG: faceLockTag,
+        EXTRA_REF_CLAUSE: extraRefClause,
+      },
+    });
+    prompt = tpl.prompt;
+    tweakOverlayHash = tpl.overlaySignature;
+    mode = 'offline_local';
+  }
+
+  const tweakRealism = resolvePhotoRealismSkill(shoot.realismSkillId);
+  const tweakStyleOverlay = getVisualStyleOverlayById(shoot.visualStyle?.presetId);
+  const tweakIsRealistic = !tweakStyleOverlay || tweakStyleOverlay.category === 'realistic';
+  const tweakDegrade = tweakIsRealistic
+    ? resolvePhotoShootEffectiveFinish(tweakRealism).realismDegrade
+    : undefined;
+
+  const result = await genFn({
+    requireAllReferences: true,
+    prompt,
+    aspectRatio: targetCand.aspectRatio || shoot.aspectRatio,
+    referenceUrls,
+    inputFidelity: tweakIsRealistic ? 'high' : undefined,
+    quality: tweakIsRealistic ? 'high' : undefined,
+    realismDegrade: tweakDegrade,
+    settings,
+  });
+
+  const now = new Date().toISOString();
+  const baseShotTitle = (targetCand.shotTitle || shoot.sceneName || '场景写真').replace(
+    /（(?:再笑自然点|改看别处|微微歪头侧颜|更清冷高级|微微低头)）$/,
+    ''
+  );
+  const adjustedCandidate: CandidateImage = {
+    id: `pcand-${crypto.randomUUID().slice(0, 8)}`,
+    imageUrl: result.imageUrl,
+    prompt,
+    viewSpec: `${shoot.sceneName} · ${presetCfg.label} (${targetCand.aspectRatio || shoot.aspectRatio})`,
+    aspectRatio: targetCand.aspectRatio || shoot.aspectRatio,
+    skillIdUsed: targetCand.skillIdUsed,
+    skillHashSignature: `${shoot.contentSignature || targetCand.skillHashSignature}:${tweakOverlayHash}`,
+    modelLabel: result.modelLabel,
+    referenceUrls,
+    shotTitle: `${baseShotTitle}（${presetCfg.label}）`,
+    shotType: targetCand.shotType,
+    sceneDetail: targetCand.sceneDetail,
+    shotPlan: targetCand.shotPlan,
+    angleIntent: targetCand.angleIntent,
+    expressionTweakPreset: presetKey,
+    generationDiagnostics: result.diagnostics,
+    editScope: 'whole_image_constrained',
+    parentCandidateId: targetCand.id,
+    qaReview: settings.enableVisionQa
+      ? {
+          status: 'pending',
+          summary: '正在后台复核神态微调效果，成片已可直接使用…',
+          issues: [],
+          runVersion: 1,
+          checkedAt: now,
+          rubricSource: 'ip-photo-qa',
+        }
+      : undefined,
+    createdAt: now,
+  };
+
+  let updatedShoot: IpPhotoShootEntity = shoot;
+  mutateStore((s) => {
+    const target = (s.photoShoots || []).find((x) => x.id === params.shootId);
+    if (!target) return;
+    target.candidates = [adjustedCandidate, ...target.candidates];
+    target.selectedCandidateId = adjustedCandidate.id;
+    target.generationStatus = 'ready';
+    target.generationError = undefined;
+    target.updatedAt = now;
+    updatedShoot = { ...target, candidates: [...target.candidates] };
+  }, deps.customStorePath);
+
+  const qaPromise = settings.enableVisionQa
+    ? scheduleAsyncPhotoQa({
+        shootId: shoot.id,
+        candidates: [adjustedCandidate],
+        faceLockImageUrl: faceUrl,
+        styleReferenceImageUrl: shoot.styleReferenceImageUrl,
+        productImageUrl: shoot.productImageUrl,
+        sceneName: shoot.sceneName,
+        aspectRatio: adjustedCandidate.aspectRatio,
+        plannedShots: shoot.plannedShots,
+        expectedRunVersions: new Map([[adjustedCandidate.id, 1]]),
+        visualStyle: shoot.visualStyle,
+        realismSkillId: shoot.realismSkillId,
+        settings,
+        runQaFn: qaFn,
+        customStorePath: deps.customStorePath,
+        deps,
+      })
+    : runAsync3dPoseDiversityQa({
+        shootId: shoot.id,
+        candidates: [adjustedCandidate],
+        customStorePath: deps.customStorePath,
+        deps,
+      });
+
+  return { shoot: updatedShoot, adjustedCandidate, mode, qaPromise };
 }
 
 export function updatePhotoShoot(

@@ -454,12 +454,117 @@ export interface PhotoRealismSkillPublic {
   photoShootFinishMode?: 'original' | 'degrade';
 }
 
+export type PhotoShootAngleIntent =
+  | 'front'
+  | 'left_profile'
+  | 'right_profile'
+  | 'high_angle'
+  | 'low_angle'
+  | 'closeup_expression';
+
+export type GnmMultiviewAngleKey =
+  | 'left_profile'
+  | 'right_profile'
+  | 'high_angle'
+  | 'low_angle';
+
+export type GnmExpressionPriorKey =
+  | 'natural_smile'
+  | 'bright_laugh'
+  | 'playful_wink'
+  | 'shy_look_down'
+  | 'cool_glance';
+
+export type PhotoExpressionTweakPresetId =
+  | 'more_smile'
+  | 'look_away'
+  | 'gentle_tilt'
+  | 'cool_calm'
+  | 'soft_nod';
+
+export interface GnmPhotogenicAngleProfile {
+  bestProfileSide: 'left' | 'right' | 'balanced';
+  bestYawDeg: number;
+  recommendedPitch: 'slight_high' | 'eye_level' | 'slight_low';
+  recommendedPitchDeg: number;
+  avoidAngles: string[];
+  gazeTips: string[];
+  faceShape?: string;
+  profileLabel?: string;
+  summary: string;
+}
+
+export interface GnmIdentityPackPublic {
+  personaId: string;
+  personaName: string;
+  sourceImageUrl: string;
+  status: 'none' | 'building' | 'ready' | 'error';
+  anglePreference?: GnmPhotogenicAngleProfile;
+  multiview: Array<{
+    angleKey: GnmMultiviewAngleKey;
+    label: string;
+    yawDeg: number;
+    pitchDeg: number;
+    realisticImageUrl: string;
+  }>;
+  priorCount: number;
+  priorLabels: string[];
+  builtAt?: string;
+  updatedAt?: string;
+  error?: string;
+}
+
+export interface GnmIdentityPackJobProgress {
+  personaId: string;
+  status: 'building' | 'ready' | 'error';
+  stage: string;
+  completedSteps: number;
+  totalSteps: number;
+  error?: string;
+  startedAt: string;
+  updatedAt: string;
+}
+
+export interface GnmIdentityPackStatusResponse {
+  pack: GnmIdentityPackPublic;
+  building: boolean;
+  progress?: GnmIdentityPackJobProgress;
+  deduped?: boolean;
+}
+
+export interface CandidateGnm3dPoseSummary {
+  detected: boolean;
+  yawDeg?: number;
+  pitchDeg?: number;
+  rollDeg?: number;
+  tags?: string[];
+  topExpression?: string;
+  summary: string;
+  checkedAt: string;
+}
+
+export interface PhotoShootPoseDiversityQa {
+  status: 'pass' | 'warning';
+  detectedCount: number;
+  totalCount: number;
+  yawSpreadDeg: number;
+  pitchSpreadDeg: number;
+  frontalClusterCount: number;
+  similarAnglePairs: number;
+  isFrontalCloneRisk: boolean;
+  summary: string;
+  suggestion?: string;
+  checkedAt: string;
+}
+
 export interface PhotoCampaignShotDraft {
   id: string;
   shotTitle: string;
   shotType: string;
   sceneDetail: string;
   poseAndMood: string;
+  angleIntent?: PhotoShootAngleIntent;
+  expressionPreset?: GnmExpressionPriorKey;
 }
 
 export interface PhotoCampaignIdea {
@@ -582,6 +687,11 @@ export interface IpPhotoShootEntity {
   realismSkillName?: string;
   effectiveFinishMode?: 'original' | 'degrade' | 'colab_refiner';
   colabRefinerStrength?: PhotoRealismRefinerStrength;
+  useGnm3dGuidance?: boolean;
+  candidStoryMode?: boolean;
+  gnmGuidanceApplied?: boolean;
+  gnmPoseStealApplied?: boolean;
+  poseDiversityQa?: PhotoShootPoseDiversityQa;
   directorSummary?: string;
   plannedShotCount?: number;
   completedShotCount?: number;
@@ -805,6 +915,9 @@ export interface CandidateImage {
   sceneDetail?: string;
   editScope?: PhotoEditScope;
   parentCandidateId?: string;
+  angleIntent?: PhotoShootAngleIntent;
+  expressionTweakPreset?: PhotoExpressionTweakPresetId;
+  gnm3dPoseSummary?: CandidateGnm3dPoseSummary;
   qaReview?: VisionQaReview;
   realismRefiner?: PhotoRealismRefinerMeta;
   favorite?: boolean;

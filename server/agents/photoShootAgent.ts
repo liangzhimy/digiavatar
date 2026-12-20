@@ -4,6 +4,10 @@ import { z } from 'zod';
 import sharp from 'sharp';
 import type {
   AspectRatio,
+  GnmExpressionPriorKey,
+  GnmIdentityPackEntity,
+  GnmMultiviewAngleKey,
+  GnmPhotogenicAngleProfile,
   PersonaEntity,
   PersonaVisualStyle,
   PhotoCampaignIdea,
@@ -12,6 +16,7 @@ import type {
   PhotoRealismSkillMetadata,
   PhotoReferenceDna,
   PhotoReferenceFusionMode,
+  PhotoShootAngleIntent,
   PhotoShootDirectorStrategy,
   PhotoShootShotPlan,
   PhotoShootShotPlanReference,
@@ -49,10 +54,257 @@ import {
 
 export interface PhotoShootReferenceSlot {
   index: number;
-  kind: 'face_lock' | 'style_ref' | 'outfit_look' | 'product';
+  kind:
+    | 'face_lock'
+    | 'face_angle_ref'
+    | 'gnm_pose_prior'
+    | 'style_ref'
+    | 'outfit_look'
+    | 'product';
   label: string;
   imageUrl: string;
   cropRightFace?: boolean;
+}
+
+export const MAX_PHOTO_SHOOT_REFERENCE_SLOTS = 6;
+
+const SLOT_PRIORITY: Record<PhotoShootReferenceSlot['kind'], number> = {
+  face_lock: 100,
+  product: 90,
+  style_ref: 80,
+  outfit_look: 70,
+  face_angle_ref: 60,
+  gnm_pose_prior: 50,
+};
+
+/**
+ * 保证参考图槽位总数永不超过上限（默认 6 张）且按确定性优先级裁剪与重编号 1..N。
+ */
+export function enforcePhotoShootSlotCap(
+  slots: PhotoShootReferenceSlot[],
+  maxSlots = MAX_PHOTO_SHOOT_REFERENCE_SLOTS
+): PhotoShootReferenceSlot[] {
+  const deduped: PhotoShootReferenceSlot[] = [];
+  const seen = new Set<string>();
+  for (const s of slots) {
+    const clean = (s.imageUrl || '').trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    deduped.push({ ...s, imageUrl: clean });
+  }
+  if (deduped.length <= maxSlots) {
+    return deduped.map((s, idx) => ({ ...s, index: idx + 1 }));
+  }
+  const ranked = deduped
+    .map((slot, origIdx) => ({ slot, origIdx, prio: SLOT_PRIORITY[slot.kind] ?? 10 }))
+    .sort((a, b) => b.prio - a.prio || a.origIdx - b.origIdx)
+    .slice(0, maxSlots)
+    .sort((a, b) => a.origIdx - b.origIdx)
+    .map((x, idx) => ({ ...x.slot, index: idx + 1 }));
+  return ranked;
+}
+
+const VALID_ANGLE_INTENTS = new Set<PhotoShootAngleIntent>([
+  'front',
+  'left_profile',
+  'right_profile',
+  'high_angle',
+  'low_angle',
+  'closeup_expression',
+]);
+
+const VALID_EXPR_PRIOR_KEYS = new Set<GnmExpressionPriorKey>([
+  'natural_smile',
+  'bright_laugh',
+  'playful_wink',
+  'shy_look_down',
+  'cool_glance',
+]);
+
+export function normalizePhotoShootAngleIntent(raw: unknown): PhotoShootAngleIntent | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const clean = raw.trim().toLowerCase() as PhotoShootAngleIntent;
+  return VALID_ANGLE_INTENTS.has(clean) ? clean : undefined;
+}
+
+export function normalizeGnmExpressionPriorKey(raw: unknown): GnmExpressionPriorKey | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const clean = raw.trim().toLowerCase() as GnmExpressionPriorKey;
+  return VALID_EXPR_PRIOR_KEYS.has(clean) ? clean : undefined;
+}
+
+/**
+ * 纯函数：从单镜文案/显式朝向推断头部朝向、景别（全身中景 vs 特写）与表情先验键。
+ */
+export function inferShotAngleAndFraming(shot: {
+  shotTitle?: string;
+  shotType?: string;
+  sceneDetail?: string;
+  poseAndMood?: string;
+  angleIntent?: PhotoShootAngleIntent;
+  expressionPreset?: GnmExpressionPriorKey;
+}): {
+  angleIntent: PhotoShootAngleIntent;
+  isFullOrMidShot: boolean;
+  isCloseUpShot: boolean;
+  expressionPreset?: GnmExpressionPriorKey;
+} {
+  const combined = [shot.shotTitle, shot.shotType, shot.sceneDetail, shot.poseAndMood]
+    .filter(Boolean)
+    .join(' ');
+  const lower = combined.toLowerCase();
+
+  const explicitFullOrWide =
+    /全身|远景|大环境|街角|街头行走|环境留白|中景|半身|过膝|坐姿|full[\s-]?body|wide[\s-]?shot|medium[\s-]?shot|environmental|street[\s-]?walk/i.test(
+      combined
+    );
+  const explicitCloseUp =
+    !explicitFullOrWide &&
+    /特写|怼脸|大头|面部近景|五官特写|close[\s-]?up|headshot|tight\s+portrait/i.test(combined);
+
+  let expressionPreset = normalizeGnmExpressionPriorKey(shot.expressionPreset);
+  if (!expressionPreset) {
+    if (/wink|眨眼|俏皮/i.test(combined)) expressionPreset = 'playful_wink';
+    else if (/大笑|笑场|露齿|开怀/i.test(combined)) expressionPreset = 'bright_laugh';
+    else if (/低头|避镜|看书|看手机|看杯|垂眸/i.test(combined)) expressionPreset = 'shy_look_down';
+    else if (/清冷|回眸|冷感|微瞥/i.test(combined)) expressionPreset = 'cool_glance';
+    else if (/浅笑|微笑|轻笑/i.test(combined)) expressionPreset = 'natural_smile';
+  }
+
+  let angleIntent = normalizePhotoShootAngleIntent(shot.angleIntent);
+  if (!angleIntent) {
+    if (explicitCloseUp) {
+      angleIntent = 'closeup_expression';
+    } else if (/回眸|回头|右脸|右侧|右转|right[\s-]?profile|look(?:ing)?\s+back/i.test(combined)) {
+      angleIntent = 'right_profile';
+    } else if (/侧颜|侧脸|左脸|左侧|侧身|left[\s-]?profile|side\s+profile/i.test(combined)) {
+      angleIntent = 'left_profile';
+    } else if (/俯拍|略俯|高机位|低头|high[\s-]?angle|overhead|from\s+above/i.test(combined)) {
+      angleIntent = 'high_angle';
+    } else if (/仰拍|低机位|微仰|low[\s-]?angle|from\s+below/i.test(combined)) {
+      angleIntent = 'low_angle';
+    } else if (lower.includes('wink') || lower.includes('大笑')) {
+      angleIntent = explicitFullOrWide ? 'front' : 'closeup_expression';
+    } else {
+      angleIntent = 'front';
+    }
+  }
+
+  const isCloseUpShot =
+    !explicitFullOrWide && (explicitCloseUp || angleIntent === 'closeup_expression');
+  const isFullOrMidShot = !isCloseUpShot;
+
+  return {
+    angleIntent,
+    isFullOrMidShot,
+    isCloseUpShot,
+    expressionPreset,
+  };
+}
+
+/**
+ * 按单镜朝向与景别自动从角色本地离线 3D 骨相包路由最匹配参考图：
+ * - 中景/全身/环境镜头：仅挂载 multiview/ 真人写实多角度底图（严禁挂载灰模，不伤构图）；
+ * - 特写/大表情镜头：优先按需挂载本地 priors/ 轻量先验（保留 ≤6 上限）；
+ * - 始终保持基础槽位 <Picture 1..baseLen> 编号不变，确保与导演输出标签 100% 兼容。
+ */
+export function attachPerShotGnmReferenceSlots(params: {
+  baseSlots: PhotoShootReferenceSlot[];
+  pack: GnmIdentityPackEntity | null;
+  shot: {
+    shotTitle?: string;
+    shotType?: string;
+    sceneDetail?: string;
+    poseAndMood?: string;
+    angleIntent?: PhotoShootAngleIntent;
+    expressionPreset?: GnmExpressionPriorKey;
+  };
+  useGnm3dGuidance?: boolean;
+}): {
+  slots: PhotoShootReferenceSlot[];
+  angleIntent: PhotoShootAngleIntent;
+  attachedAngleRef: boolean;
+  attachedExpressionPrior: boolean;
+} {
+  const inferred = inferShotAngleAndFraming(params.shot);
+  const cappedBase = enforcePhotoShootSlotCap(params.baseSlots, MAX_PHOTO_SHOOT_REFERENCE_SLOTS);
+  const { pack } = params;
+
+  if (params.useGnm3dGuidance === false || !pack || pack.status !== 'ready') {
+    return {
+      slots: cappedBase,
+      angleIntent: inferred.angleIntent,
+      attachedAngleRef: false,
+      attachedExpressionPrior: false,
+    };
+  }
+
+  const nextSlots = [...cappedBase];
+  const existingUrls = new Set(nextSlots.map((s) => s.imageUrl));
+  let attachedAngleRef = false;
+  let attachedExpressionPrior = false;
+
+  // 1. 特写/大表情镜头：在有空余槽位时按需挂载本地 priors/ 轻量先验（绝不应用于全身/中景）
+  if (inferred.isCloseUpShot && inferred.expressionPreset && nextSlots.length < MAX_PHOTO_SHOOT_REFERENCE_SLOTS) {
+    const matchedPrior = pack.priors.find((p) => p.presetKey === inferred.expressionPreset);
+    if (matchedPrior && matchedPrior.clayUrl && !existingUrls.has(matchedPrior.clayUrl)) {
+      existingUrls.add(matchedPrior.clayUrl);
+      nextSlots.push({
+        index: nextSlots.length + 1,
+        kind: 'gnm_pose_prior',
+        label: `本地 3D 特写头姿与表情先验（${matchedPrior.label}，仅提供头部三维角度与微表情结构，严禁带入灰模材质）`,
+        imageUrl: matchedPrior.clayUrl,
+      });
+      attachedExpressionPrior = true;
+      if (
+        matchedPrior.depthUrl &&
+        !existingUrls.has(matchedPrior.depthUrl) &&
+        nextSlots.length < MAX_PHOTO_SHOOT_REFERENCE_SLOTS
+      ) {
+        existingUrls.add(matchedPrior.depthUrl);
+        nextSlots.push({
+          index: nextSlots.length + 1,
+          kind: 'gnm_pose_prior',
+          label: `本地 3D 特写深度结构先验（${matchedPrior.label}，辅助面部立体层次）`,
+          imageUrl: matchedPrior.depthUrl,
+        });
+      }
+    }
+  }
+
+  // 2. 中景/全身/侧颜/俯仰镜头（或特写未命中先验时）：路由本地 multiview/ 真人写实多角度底图
+  const targetMultiviewKey: GnmMultiviewAngleKey | null =
+    inferred.angleIntent === 'left_profile' ||
+    inferred.angleIntent === 'right_profile' ||
+    inferred.angleIntent === 'high_angle' ||
+    inferred.angleIntent === 'low_angle'
+      ? inferred.angleIntent
+      : null;
+
+  if (
+    !attachedExpressionPrior &&
+    targetMultiviewKey &&
+    nextSlots.length < MAX_PHOTO_SHOOT_REFERENCE_SLOTS
+  ) {
+    const matchedMv = pack.multiview.find((m) => m.angleKey === targetMultiviewKey);
+    if (matchedMv && matchedMv.realisticImageUrl && !existingUrls.has(matchedMv.realisticImageUrl)) {
+      existingUrls.add(matchedMv.realisticImageUrl);
+      nextSlots.push({
+        index: nextSlots.length + 1,
+        kind: 'face_angle_ref',
+        label: `${pack.personaName} 本地预制多角度写实底图（${matchedMv.label}，协同锚定该角度的侧脸/俯仰骨相与下颌线）`,
+        imageUrl: matchedMv.realisticImageUrl,
+      });
+      attachedAngleRef = true;
+    }
+  }
+
+  return {
+    slots: enforcePhotoShootSlotCap(nextSlots, MAX_PHOTO_SHOOT_REFERENCE_SLOTS),
+    angleIntent: inferred.angleIntent,
+    attachedAngleRef,
+    attachedExpressionPrior,
+  };
 }
 
 export function normalizePhotoReferenceFusionMode(
@@ -74,7 +326,14 @@ export function resolvePhotoShootDirectorStrategy(
 
 const shotPlanRefSchema = z.object({
   tag: z.string().trim().min(1),
-  kind: z.enum(['face_lock', 'style_ref', 'outfit_look', 'product']),
+  kind: z.enum([
+    'face_lock',
+    'face_angle_ref',
+    'gnm_pose_prior',
+    'style_ref',
+    'outfit_look',
+    'product',
+  ]),
   role: z.string().trim().optional(),
 });
 
@@ -211,6 +470,8 @@ export interface PhotoShootPlanResult {
   directorSummary: string;
   imagePrompt: string;
   shotPlan?: PhotoShootShotPlan;
+  angleIntent?: PhotoShootAngleIntent;
+  expressionPreset?: GnmExpressionPriorKey;
   readRealismReferences?: string[];
 }
 
@@ -222,6 +483,8 @@ export interface MultiShotPlannedItem {
   poseAndMood: string;
   imagePrompt: string;
   shotPlan?: PhotoShootShotPlan;
+  angleIntent?: PhotoShootAngleIntent;
+  expressionPreset?: GnmExpressionPriorKey;
 }
 
 export interface MultiShotPhotoPlanResult {
@@ -355,6 +618,9 @@ export function buildPhotoShootDirectorContext(params: {
   directorStrategy?: PhotoShootDirectorStrategy;
   styleReferenceMode?: PhotoReferenceFusionMode;
   styleReferenceDna?: PhotoReferenceDna | null;
+  gnmAngleProfile?: GnmPhotogenicAngleProfile | null;
+  candidStoryMode?: boolean;
+  availableMultiviewAngles?: string[];
   slots: PhotoShootReferenceSlot[];
   sceneDir?: string;
   platformDir?: string;
@@ -373,10 +639,16 @@ export function buildPhotoShootDirectorContext(params: {
   directorStrategy: PhotoShootDirectorStrategy;
 } {
   const hasStyleRef = params.slots.some((s) => s.kind === 'style_ref');
+  const hasGnmSlots = params.slots.some(
+    (s) => s.kind === 'face_angle_ref' || s.kind === 'gnm_pose_prior'
+  );
   const directorStrategy = resolvePhotoShootDirectorStrategy(params.directorStrategy);
   const scopes = ['generation'];
   if (hasStyleRef) scopes.push('reference-fusion');
   if (directorStrategy === 'structured_plan') scopes.push('shot-plan');
+  if (params.gnmAngleProfile || params.candidStoryMode || hasGnmSlots) {
+    scopes.push('gnm-guidance');
+  }
   const overlays = scanDiskOverlays({
     stage: 'photo-shoot',
     scopes,
@@ -468,6 +740,12 @@ export function buildPhotoShootDirectorContext(params: {
           dna: params.styleReferenceDna || undefined,
         }
       : undefined,
+    gnmAngleProfile: params.gnmAngleProfile || undefined,
+    candidStoryMode: params.candidStoryMode || undefined,
+    availableMultiviewAngles:
+      params.availableMultiviewAngles && params.availableMultiviewAngles.length > 0
+        ? params.availableMultiviewAngles
+        : undefined,
     referenceSlots: params.slots.map((s) => ({
       tag: `<Picture ${s.index}>`,
       kind: s.kind,
@@ -507,6 +785,9 @@ export async function planPhotoShootPrompt(params: {
   directorStrategy?: PhotoShootDirectorStrategy;
   styleReferenceMode?: PhotoReferenceFusionMode;
   styleReferenceDna?: PhotoReferenceDna | null;
+  gnmAngleProfile?: GnmPhotogenicAngleProfile | null;
+  candidStoryMode?: boolean;
+  availableMultiviewAngles?: string[];
   slots: PhotoShootReferenceSlot[];
   settings: ProviderSettings;
   signal?: AbortSignal;
@@ -526,6 +807,9 @@ export async function planPhotoShootPrompt(params: {
     directorStrategy: params.directorStrategy,
     styleReferenceMode: params.styleReferenceMode,
     styleReferenceDna: params.styleReferenceDna,
+    gnmAngleProfile: params.gnmAngleProfile,
+    candidStoryMode: params.candidStoryMode,
+    availableMultiviewAngles: params.availableMultiviewAngles,
     slots: params.slots,
   });
 
@@ -562,6 +846,11 @@ export async function planPhotoShootPrompt(params: {
       `${ctx.sceneName}${ctx.platformName ? ` · ${ctx.platformName}` : ''}（${params.aspectRatio}）`,
     imagePrompt: parsed.imagePrompt.trim(),
     shotPlan,
+    angleIntent:
+      normalizePhotoShootAngleIntent(parsed.angleIntent) || params.shotBrief?.angleIntent,
+    expressionPreset:
+      normalizeGnmExpressionPriorKey(parsed.expressionPreset) ||
+      params.shotBrief?.expressionPreset,
     readRealismReferences:
       realismShelf.trace.readReferences.length > 0
         ? realismShelf.trace.readReferences
@@ -871,6 +1160,9 @@ export function buildMultiShotPhotoDirectorContext(params: {
   directorStrategy?: PhotoShootDirectorStrategy;
   styleReferenceMode?: PhotoReferenceFusionMode;
   styleReferenceDna?: PhotoReferenceDna | null;
+  gnmAngleProfile?: GnmPhotogenicAngleProfile | null;
+  candidStoryMode?: boolean;
+  availableMultiviewAngles?: string[];
   plannedShots?: PhotoCampaignShotDraft[];
   slots: PhotoShootReferenceSlot[];
   sceneDir?: string;
@@ -890,10 +1182,16 @@ export function buildMultiShotPhotoDirectorContext(params: {
   directorStrategy: PhotoShootDirectorStrategy;
 } {
   const hasStyleRef = params.slots.some((s) => s.kind === 'style_ref');
+  const hasGnmSlots = params.slots.some(
+    (s) => s.kind === 'face_angle_ref' || s.kind === 'gnm_pose_prior'
+  );
   const directorStrategy = resolvePhotoShootDirectorStrategy(params.directorStrategy);
   const scopes = ['multishot'];
   if (hasStyleRef) scopes.push('reference-fusion');
   if (directorStrategy === 'structured_plan') scopes.push('shot-plan');
+  if (params.gnmAngleProfile || params.candidStoryMode || hasGnmSlots) {
+    scopes.push('gnm-guidance');
+  }
   const overlays = scanDiskOverlays({
     stage: 'photo-shoot',
     scopes,
@@ -981,6 +1279,12 @@ export function buildMultiShotPhotoDirectorContext(params: {
           dna: params.styleReferenceDna || undefined,
         }
       : undefined,
+    gnmAngleProfile: params.gnmAngleProfile || undefined,
+    candidStoryMode: params.candidStoryMode || undefined,
+    availableMultiviewAngles:
+      params.availableMultiviewAngles && params.availableMultiviewAngles.length > 0
+        ? params.availableMultiviewAngles
+        : undefined,
     plannedShots:
       effectivePlanned.length > 0
         ? effectivePlanned.map((s, idx) => ({
@@ -1022,6 +1326,8 @@ interface RawMultiShotItem {
   poseAndMood?: string;
   imagePrompt?: string;
   shotPlan?: unknown;
+  angleIntent?: string;
+  expressionPreset?: string;
 }
 
 interface RawMultiShotPlan {
@@ -1045,6 +1351,9 @@ export async function planMultiShotPhotoShoot(params: {
   directorStrategy?: PhotoShootDirectorStrategy;
   styleReferenceMode?: PhotoReferenceFusionMode;
   styleReferenceDna?: PhotoReferenceDna | null;
+  gnmAngleProfile?: GnmPhotogenicAngleProfile | null;
+  candidStoryMode?: boolean;
+  availableMultiviewAngles?: string[];
   plannedShots?: PhotoCampaignShotDraft[];
   slots: PhotoShootReferenceSlot[];
   settings: ProviderSettings;
@@ -1070,6 +1379,9 @@ export async function planMultiShotPhotoShoot(params: {
     directorStrategy: params.directorStrategy,
     styleReferenceMode: params.styleReferenceMode,
     styleReferenceDna: params.styleReferenceDna,
+    gnmAngleProfile: params.gnmAngleProfile,
+    candidStoryMode: params.candidStoryMode,
+    availableMultiviewAngles: params.availableMultiviewAngles,
     plannedShots: params.plannedShots,
     slots: params.slots,
   });
@@ -1127,6 +1439,10 @@ export async function planMultiShotPhotoShoot(params: {
         '自然松弛的生活状态',
       imagePrompt: src.imagePrompt!.trim(),
       shotPlan,
+      angleIntent:
+        normalizePhotoShootAngleIntent(src.angleIntent) || userDraft?.angleIntent,
+      expressionPreset:
+        normalizeGnmExpressionPriorKey(src.expressionPreset) || userDraft?.expressionPreset,
     });
   }
 

@@ -16395,3 +16395,244 @@ button {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+
+/* ==================== GNM 3D 骨相多角度底图包 & 场景写真增强样式 ==================== */
+
+.gnm-pack-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-subtle, rgba(128, 128, 128, 0.25));
+  background: var(--surface-elevated, rgba(255, 255, 255, 0.72));
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.gnm-pack-badge:hover {
+  color: var(--ink-primary);
+  border-color: var(--line-strong, rgba(128, 128, 128, 0.45));
+}
+
+.gnm-pack-badge.ready {
+  border-color: rgba(114, 184, 74, 0.45);
+  background: rgba(114, 184, 74, 0.12);
+  color: var(--ink-primary);
+}
+
+.gnm-pack-badge.building {
+  border-color: rgba(217, 165, 70, 0.55);
+  background: rgba(217, 165, 70, 0.14);
+  color: var(--ink-primary);
+}
+
+.gnm-pack-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(15, 16, 20, 0.52);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.gnm-pack-modal {
+  width: 100%;
+  max-width: 560px;
+  max-height: 86vh;
+  overflow-y: auto;
+  border-radius: 16px;
+  border: 1px solid var(--line-subtle, rgba(128, 128, 128, 0.24));
+  background: var(--surface-card, #ffffff);
+  color: var(--ink-primary);
+  padding: 20px;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.gnm-pack-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.gnm-pack-modal-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.gnm-pack-modal-sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.gnm-pack-angle-card {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line-subtle, rgba(128, 128, 128, 0.2));
+  background: var(--surface-subtle, rgba(128, 128, 128, 0.06));
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gnm-pack-angle-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.gnm-pack-angle-summary {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.gnm-pack-angle-tip {
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+.gnm-pack-progress-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(217, 165, 70, 0.12);
+  border: 1px solid rgba(217, 165, 70, 0.35);
+  font-size: 12.5px;
+}
+
+.gnm-pack-error-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(217, 83, 79, 0.1);
+  border: 1px solid rgba(217, 83, 79, 0.35);
+  color: #b43c38;
+  font-size: 12px;
+}
+
+.gnm-pack-section-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  margin-bottom: 8px;
+}
+
+.gnm-pack-multiview-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.gnm-pack-mv-card {
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--line-subtle, rgba(128, 128, 128, 0.2));
+  background: var(--surface-subtle, rgba(128, 128, 128, 0.05));
+}
+
+.gnm-pack-mv-card img {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  object-fit: cover;
+  display: block;
+}
+
+.gnm-pack-mv-caption {
+  padding: 5px 6px;
+  font-size: 11px;
+  text-align: center;
+  color: var(--ink-secondary);
+}
+
+.gnm-pack-empty-box {
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px dashed var(--line-subtle, rgba(128, 128, 128, 0.28));
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-secondary);
+}
+
+.gnm-pack-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.ps-pose-diversity-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(217, 165, 70, 0.45);
+  background: rgba(217, 165, 70, 0.12);
+  color: var(--ink-primary);
+  font-size: 12px;
+}
+
+.ps-pose-diversity-text {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  line-height: 1.4;
+}
+
+.ps-tweak-pill-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line-subtle, rgba(128, 128, 128, 0.22));
+  background: var(--surface-subtle, rgba(128, 128, 128, 0.05));
+}
+
+.ps-tweak-bar-label {
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  margin-right: 2px;
+}
+
+.ps-tweak-pill {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-subtle, rgba(128, 128, 128, 0.28));
+  background: var(--surface-card, #ffffff);
+  color: var(--ink-primary);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.ps-tweak-pill:hover:not(:disabled) {
+  border-color: var(--ink-primary);
+  transform: translateY(-1px);
+}
+
+.ps-tweak-pill:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

@@ -42,6 +42,7 @@ import type {
   CharacterRefinePart,
   CharacterStandardId,
   ColabPhotoRefinerStatus,
+  GnmIdentityPackStatusResponse,
   IpAssetHubResponse,
   IpAssetKind,
   IpPhotoShootEntity,
@@ -69,6 +70,7 @@ import type {
   PersonaVisualStyle,
   PhotoCampaignIdea,
   PhotoCampaignShotDraft,
+  PhotoExpressionTweakPresetId,
   PhotoIdeaPreview,
   PhotoLookbookItemPublic,
   PhotoRealismRefinerStrength,
@@ -250,6 +252,8 @@ export const api = {
     realismSkillId?: string;
     styleReferenceImageUrl?: string;
     styleReferenceMode?: PhotoReferenceFusionMode;
+    useGnm3dGuidance?: boolean;
+    candidStoryMode?: boolean;
   }) =>
     requestJson<{ preview: PhotoIdeaPreview }>('/api/photo-shoots/preview-idea', {
       method: 'POST',
@@ -273,6 +277,7 @@ export const api = {
     styleReferenceMode?: PhotoReferenceFusionMode;
     realismSkillId?: string;
     colabRefinerStrength?: PhotoRealismRefinerStrength;
+    useGnm3dGuidance?: boolean;
     items: Array<{
       campaignId?: string;
       campaignTitle?: string;
@@ -324,6 +329,8 @@ export const api = {
     styleReferenceMode?: PhotoReferenceFusionMode;
     realismSkillId?: string;
     colabRefinerStrength?: PhotoRealismRefinerStrength;
+    useGnm3dGuidance?: boolean;
+    candidStoryMode?: boolean;
     batchCount?: number;
     async?: boolean;
   }) =>
@@ -400,6 +407,41 @@ export const api = {
       {
         method: 'POST',
         body: JSON.stringify({ strength }),
+      }
+    ),
+
+  adjustPhotoShootCandidateExpression: (
+    shootId: string,
+    candidateId: string,
+    preset: PhotoExpressionTweakPresetId
+  ) =>
+    requestJson<{
+      shoot: IpPhotoShootEntity;
+      adjustedCandidate: CandidateImage;
+      mode: 'gnm_3d_online' | 'offline_local';
+      user?: AccountProfile;
+    }>(
+      `/api/photo-shoots/${encodeURIComponent(shootId)}/candidates/${encodeURIComponent(candidateId)}/adjust-expression`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ preset }),
+      }
+    ),
+
+  getPersonaGnmIdentityPack: (personaId: string) =>
+    requestJson<GnmIdentityPackStatusResponse>(
+      `/api/personas/${encodeURIComponent(personaId)}/gnm-identity-pack`
+    ),
+
+  buildPersonaGnmIdentityPack: (
+    personaId: string,
+    opts?: { forceRebuild?: boolean; async?: boolean }
+  ) =>
+    requestJson<GnmIdentityPackStatusResponse>(
+      `/api/personas/${encodeURIComponent(personaId)}/gnm-identity-pack/build`,
+      {
+        method: 'POST',
+        body: JSON.stringify(opts || {}),
       }
     ),
 

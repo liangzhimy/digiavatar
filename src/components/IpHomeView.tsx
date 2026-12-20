@@ -13,6 +13,7 @@ import {
 } from './Icons.js';
 import { LanguageSwitcher } from './LanguageSwitcher.js';
 import { PersonaSwitcher } from './PersonaSwitcher.js';
+import { PersonaGnmPackBadge } from './PersonaGnmPackBadge.js';
 import { coerceIpStrategy, computeIpCompleteness, IpStrategyFields } from './IpStrategyFields.js';
 import { OperationCenterView } from './OperationCenterView.js';
 
@@ -312,6 +313,7 @@ export const IpHomeView: React.FC<IpHomeViewProps> = ({
               ) : (
                 <span className="ip-muted-note">还未选择主攻平台，在下方「运营定位」中设置</span>
               )}
+              <PersonaGnmPackBadge persona={persona} onNotify={onNotify} />
             </div>
             {!faceVariant?.committedImageUrl && (
               <div className="ip-warning-line">

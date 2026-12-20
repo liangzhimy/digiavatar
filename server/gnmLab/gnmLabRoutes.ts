@@ -45,6 +45,12 @@ import {
   type StickerComboGifRhythm,
   type StickerGifMotion,
 } from './gnmProductsService.js';
+import {
+  buildPersonaGnmIdentityPack,
+  getPersonaGnmIdentityPackStatus,
+  sanitizeGnmIdentityPackForClient,
+  startPersonaGnmIdentityPackBuildJob,
+} from './gnmIdentityPackService.js';
 
 export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void {
   const labDir = deps.labDir || GNM_LAB_DIR;
@@ -855,6 +861,53 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
       res.json({ session });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : '3D 多角度试镜失败' });
+    }
+  });
+
+  // ===== 角色离线 3D 骨相资产包（Offline Identity Pack）API =====
+  app.get('/api/personas/:id/gnm-identity-pack', (req, res) => {
+    try {
+      const personaId = String(req.params.id || '').trim();
+      if (!personaId) {
+        res.status(400).json({ error: '缺少 personaId' });
+        return;
+      }
+      const status = getPersonaGnmIdentityPackStatus(personaId, deps);
+      res.json(status);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : '获取 3D 骨相多角度底图包状态失败',
+      });
+    }
+  });
+
+  app.post('/api/personas/:id/gnm-identity-pack/build', async (req, res) => {
+    try {
+      const personaId = String(req.params.id || '').trim();
+      if (!personaId) {
+        res.status(400).json({ error: '缺少 personaId' });
+        return;
+      }
+      const forceRebuild = Boolean(req.body?.forceRebuild);
+      if (req.body?.async === true) {
+        const job = startPersonaGnmIdentityPackBuildJob({ personaId, forceRebuild }, deps);
+        void job.completionPromise.catch(() => {});
+        const status = getPersonaGnmIdentityPackStatus(personaId, deps);
+        res.status(202).json({
+          ...status,
+          deduped: job.deduped,
+        });
+        return;
+      }
+      const built = await buildPersonaGnmIdentityPack({ personaId, forceRebuild }, deps);
+      res.json({
+        pack: sanitizeGnmIdentityPackForClient(built.personaId, built.personaName, built),
+        building: false,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : '构建 3D 骨相多角度底图包失败',
+      });
     }
   });
 }

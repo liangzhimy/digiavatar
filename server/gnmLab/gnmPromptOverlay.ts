@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { OVERLAYS_DIR } from '../paths.js';
@@ -8,6 +9,7 @@ export type GnmLabTemplateName =
   | 'gnm-blend-3d-portrait'
   | 'gnm-original-3d-portrait'
   | 'gnm-pose-steal-shoot'
+  | 'gnm-multiview-realistic'
   | 'gnm-sticker-realistic'
   | 'gnm-sticker-film-anime'
   | 'gnm-sticker-chibi-3d'
@@ -75,4 +77,23 @@ export function renderGnmLabPromptFromDisk(params: {
     }
   }
   throw new Error(`GNM 实验室规范文件中缺少模板：${params.templateName}`);
+}
+
+export function computeGnmLabOverlaySignature(overlayDir = OVERLAYS_DIR): string {
+  const h = crypto.createHash('sha256');
+  if (!fs.existsSync(overlayDir)) {
+    return h.update('empty').digest('hex').slice(0, 16);
+  }
+  const files = fs
+    .readdirSync(overlayDir, { withFileTypes: true })
+    .filter((ent) => ent.isFile() && ent.name.endsWith('.md'))
+    .map((ent) => ent.name)
+    .sort();
+  for (const name of files) {
+    const raw = fs.readFileSync(path.join(overlayDir, name), 'utf8');
+    if (/^stage:\s*gnm-lab(?:-[a-z0-9-]+)?\s*$/m.test(raw)) {
+      h.update(`${name}:${raw}\n`);
+    }
+  }
+  return h.digest('hex').slice(0, 16);
 }

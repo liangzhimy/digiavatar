@@ -47,7 +47,9 @@ import {
   getPhotoShootById,
   listPhotoCampaigns,
   listPhotoShoots,
+  adjustPhotoShootCandidateExpression,
   normalizePhotoBatchCount,
+  normalizePhotoExpressionTweakPreset,
   previewPhotoIdeaShots,
   recoverOrphanGeneratingPhotoShoots,
   refinePhotoShootCandidateRealism,
@@ -153,6 +155,7 @@ import { registerAvatarStageLiveRoutes } from './video/stageLiveHub.js';
 import { registerAvatarStageProductionRoutes } from './video/stageBatchQueue.js';
 import { registerOperationRoutes } from './operation/routes.js';
 import { registerGnmLabRoutes } from './gnmLab/gnmLabRoutes.js';
+import { maybeTriggerSilentIdentityPackPrebuild } from './gnmLab/gnmIdentityPackService.js';
 import { getOperationDb } from './operation/db.js';
 import { recoverOperationsAfterRestart } from './operation/scheduler.js';
 import { buildDeterministicUgcMeta } from './billing/ugcAttribution.js';
@@ -429,6 +432,11 @@ export function sanitizePhotoShootForClient(shoot: IpPhotoShootEntity) {
     realismSkillName: shoot.realismSkillName,
     effectiveFinishMode: shoot.effectiveFinishMode,
     colabRefinerStrength: shoot.colabRefinerStrength,
+    useGnm3dGuidance: shoot.useGnm3dGuidance,
+    candidStoryMode: shoot.candidStoryMode,
+    gnmGuidanceApplied: shoot.gnmGuidanceApplied,
+    gnmPoseStealApplied: shoot.gnmPoseStealApplied,
+    poseDiversityQa: shoot.poseDiversityQa,
     directorSummary: shoot.directorSummary,
     plannedShotCount: shoot.plannedShotCount,
     completedShotCount: shoot.completedShotCount,
@@ -449,6 +457,9 @@ export function sanitizePhotoShootForClient(shoot: IpPhotoShootEntity) {
       sceneDetail: c.sceneDetail,
       editScope: c.editScope,
       parentCandidateId: c.parentCandidateId,
+      angleIntent: c.angleIntent,
+      expressionTweakPreset: c.expressionTweakPreset,
+      gnm3dPoseSummary: c.gnm3dPoseSummary,
       realismRefiner: c.realismRefiner,
       favorite: c.favorite,
       createdAt: c.createdAt,
@@ -826,6 +837,10 @@ app.post('/api/photo-shoots/preview-idea', async (req, res) => {
         body.styleReferenceMode === 'close_vibe' || body.styleReferenceMode === 'original'
           ? (body.styleReferenceMode as PhotoReferenceFusionMode)
           : undefined,
+      useGnm3dGuidance:
+        typeof body.useGnm3dGuidance === 'boolean' ? body.useGnm3dGuidance : undefined,
+      candidStoryMode:
+        typeof body.candidStoryMode === 'boolean' ? body.candidStoryMode : undefined,
     });
     res.json({ preview });
   } catch (err) {
@@ -902,6 +917,8 @@ app.post('/api/photo-shoots/batch-campaigns', async (req, res) => {
           body.colabRefinerStrength !== undefined
             ? normalizePhotoRealismRefinerStrength(body.colabRefinerStrength, 'off')
             : undefined,
+        useGnm3dGuidance:
+          typeof body.useGnm3dGuidance === 'boolean' ? body.useGnm3dGuidance : undefined,
         items: rawItems,
       },
       {
@@ -1012,6 +1029,10 @@ app.post('/api/photo-shoots', async (req, res) => {
         body.colabRefinerStrength !== undefined
           ? normalizePhotoRealismRefinerStrength(body.colabRefinerStrength, 'off')
           : undefined,
+      useGnm3dGuidance:
+        typeof body.useGnm3dGuidance === 'boolean' ? body.useGnm3dGuidance : undefined,
+      candidStoryMode:
+        typeof body.candidStoryMode === 'boolean' ? body.candidStoryMode : undefined,
       batchCount,
     };
 
@@ -1188,6 +1209,68 @@ app.post('/api/photo-shoots/:id/candidates/:candId/refine-realism', async (req, 
     });
   }
 });
+
+// 成片后置「一键微调神态 / 转个头」（同时支持 /api/photo-shoots 与 /api/ip/photo-shoots 路径）
+const handleAdjustPhotoExpression: express.RequestHandler = async (req, res) => {
+  const shootId = String(req.params.shootId || req.params.id || '').trim();
+  const candidateId = String(req.params.candidateId || req.params.candId || '').trim();
+  const preset = normalizePhotoExpressionTweakPreset(req.body?.preset);
+  if (!preset) {
+    res.status(400).json({ error: '请选择有效的神态微调预设' });
+    return;
+  }
+
+  const user = getRequestUser(req);
+  const charge = billingService.consumeCredit(user.id, 1, '场景写真成片微调神态');
+  if (!charge.ok) {
+    res.status(402).json({
+      error: '当前生图次数已用完，请使用兑换码充值或开通首月 1 折包月会员',
+      code: 'QUOTA_EXCEEDED',
+    });
+    return;
+  }
+
+  try {
+    const result = await adjustPhotoShootCandidateExpression({
+      shootId,
+      candidateId,
+      preset,
+    });
+    void result.qaPromise;
+    res.json({
+      shoot: sanitizePhotoShootForClient(result.shoot),
+      adjustedCandidate: {
+        id: result.adjustedCandidate.id,
+        imageUrl: result.adjustedCandidate.imageUrl,
+        aspectRatio: result.adjustedCandidate.aspectRatio,
+        shotTitle: result.adjustedCandidate.shotTitle,
+        shotType: result.adjustedCandidate.shotType,
+        sceneDetail: result.adjustedCandidate.sceneDetail,
+        editScope: result.adjustedCandidate.editScope,
+        parentCandidateId: result.adjustedCandidate.parentCandidateId,
+        angleIntent: result.adjustedCandidate.angleIntent,
+        expressionTweakPreset: result.adjustedCandidate.expressionTweakPreset,
+        gnm3dPoseSummary: result.adjustedCandidate.gnm3dPoseSummary,
+        createdAt: result.adjustedCandidate.createdAt,
+        qaReview: sanitizeVisionQaForClient(result.adjustedCandidate.qaReview),
+      },
+      mode: result.mode,
+      user: sanitizeUserForClient(billingService.getOrDefaultUser(user.id)),
+    });
+  } catch (err) {
+    billingService.refundCredit(user.id, 1, '场景写真微调神态失败自动退回');
+    res.status(500).json({
+      error: err instanceof Error ? err.message : '成片微调神态失败',
+      user: sanitizeUserForClient(billingService.getOrDefaultUser(user.id)),
+    });
+  }
+};
+
+app.post('/api/photo-shoots/:id/candidates/:candId/adjust-expression', handleAdjustPhotoExpression);
+app.post(
+  '/api/ip/photo-shoots/:shootId/candidates/:candidateId/adjust-expression',
+  handleAdjustPhotoExpression
+);
 
 app.post('/api/photo-shoots/:id/cancel', (req, res) => {
   const user = getRequestUser(req);
@@ -1865,6 +1948,7 @@ app.post('/api/personas/:id/variants/:variantId/qa-fix', async (req, res) => {
 app.post('/api/personas/:id/variants/:variantId/commit', (req, res) => {
   const candidateId = String(req.body?.candidateId || '');
   let updated: PersonaEntity | null = null;
+  let committedFaceMaster = false;
   mutateStore((s) => {
     const p = s.personas.find((x) => x.id === req.params.id);
     const v = p?.variants.find((x) => x.id === req.params.variantId);
@@ -1875,6 +1959,9 @@ app.post('/api/personas/:id/variants/:variantId/commit', (req, res) => {
     if (!p.coverImageUrl || v.isFaceLockMaster) {
       p.coverImageUrl = cand.imageUrl;
     }
+    if (v.isFaceLockMaster || v.id === p.faceLockVariantId) {
+      committedFaceMaster = true;
+    }
     v.updatedAt = new Date().toISOString();
     p.updatedAt = v.updatedAt;
     updated = p;
@@ -1882,6 +1969,9 @@ app.post('/api/personas/:id/variants/:variantId/commit', (req, res) => {
   if (!updated) {
     res.status(404).json({ error: '未找到对应候选图' });
     return;
+  }
+  if (committedFaceMaster) {
+    void maybeTriggerSilentIdentityPackPrebuild((updated as PersonaEntity).id);
   }
   res.json({ persona: sanitizePersonaForClient(updated) });
 });
@@ -1892,6 +1982,7 @@ app.post('/api/personas/:id/variants/:variantId/upload', async (req, res) => {
     const imageUrl = await saveDataUrlToMedia(dataUrl, 'upload');
     const now = new Date().toISOString();
     let updated: PersonaEntity | null = null;
+    let committedFaceMaster = false;
     mutateStore((s) => {
       const p = s.personas.find((x) => x.id === req.params.id);
       const v = p?.variants.find((x) => x.id === req.params.variantId);
@@ -1915,6 +2006,9 @@ app.post('/api/personas/:id/variants/:variantId/upload', async (req, res) => {
       if (!p.coverImageUrl || v.isFaceLockMaster) {
         p.coverImageUrl = imageUrl;
       }
+      if (v.isFaceLockMaster || v.id === p.faceLockVariantId) {
+        committedFaceMaster = true;
+      }
       v.updatedAt = now;
       p.updatedAt = now;
       updated = p;
@@ -1922,6 +2016,9 @@ app.post('/api/personas/:id/variants/:variantId/upload', async (req, res) => {
     if (!updated) {
       res.status(404).json({ error: '人物或造型不存在' });
       return;
+    }
+    if (committedFaceMaster) {
+      void maybeTriggerSilentIdentityPackPrebuild((updated as PersonaEntity).id);
     }
     res.json({ persona: sanitizePersonaForClient(updated) });
   } catch (err) {
