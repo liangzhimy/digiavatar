@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api/client.js';
 import type { PersonaEntity } from '../types.js';
 import type {
@@ -17,10 +17,10 @@ interface GnmMirrorViewProps {
   onNotify: (msg: string) => void;
 }
 
-const CATEGORY_TABS: Array<{ id: GnmMirrorCategory; label: string; desc: string }> = [
-  { id: 'hairstyle', label: '💇‍♀️ 发型与发色', desc: '看清刘海、颅顶与侧脸下颌修饰' },
-  { id: 'makeup', label: '💄 3D 立体试妆', desc: '看清不同角度修容、腮红与唇形' },
-  { id: 'accessory', label: '👓 眼镜与耳饰', desc: '看清 45° 侧颜鼻托与耳部轮廓' },
+const CATEGORY_TABS: Array<{ id: GnmMirrorCategory; label: string }> = [
+  { id: 'hairstyle', label: '发型发色' },
+  { id: 'makeup', label: '立体试妆' },
+  { id: 'accessory', label: '眼镜耳饰' },
 ];
 
 function fileToDataUrl(file: File): Promise<string> {
@@ -39,19 +39,24 @@ export const GnmMirrorView: React.FC<GnmMirrorViewProps> = ({
   onNotify,
 }) => {
   const [health, setHealth] = useState<GnmWorkerHealth | null>(null);
+  const [loadingInit, setLoadingInit] = useState(true);
   const [productsData, setProductsData] = useState<GnmProductsOverviewResponse | null>(null);
+
+  const [category, setCategory] = useState<GnmMirrorCategory>('hairstyle');
+  const [presetId, setPresetId] = useState('french-bangs-wave');
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [sourceMode, setSourceMode] = useState<'persona' | 'selfie'>('persona');
   const [selfieDataUrl, setSelfieDataUrl] = useState('');
   const [selfieName, setSelfieName] = useState('');
-  const [category, setCategory] = useState<GnmMirrorCategory>('hairstyle');
-  const [presetId, setPresetId] = useState('french-bangs-wave');
   const [customNote, setCustomNote] = useState('');
+
   const [running, setRunning] = useState(false);
   const [activeSession, setActiveSession] = useState<GnmMirrorSessionRecord | null>(null);
   const [showMolds, setShowMolds] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
+    setLoadingInit(true);
     try {
       const [labOv, prodOv] = await Promise.all([
         api.getGnmLabOverview(),
@@ -59,15 +64,32 @@ export const GnmMirrorView: React.FC<GnmMirrorViewProps> = ({
       ]);
       setHealth(labOv.health);
       setProductsData(prodOv);
-      setActiveSession((prev) => prev || prodOv.mirrorSessions[0] || null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '加载 3D 形象魔镜状态失败');
+    } finally {
+      setLoadingInit(false);
     }
   }, []);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const filteredSessions = useMemo(() => {
+    const all = productsData?.mirrorSessions || [];
+    if (!persona || sourceMode === 'selfie') return all;
+    const own = all.filter((s) => s.personaId === persona.id);
+    return own.length > 0 ? own : all;
+  }, [productsData, persona, sourceMode]);
+
+  useEffect(() => {
+    setActiveSession((prev) => {
+      if (prev && (!persona || sourceMode === 'selfie' || prev.personaId === persona.id)) {
+        return prev;
+      }
+      return filteredSessions[0] || null;
+    });
+  }, [filteredSessions, persona, sourceMode]);
 
   const currentPresets = productsData?.catalogs.mirrorPresets[category] || [];
   useEffect(() => {
@@ -80,11 +102,11 @@ export const GnmMirrorView: React.FC<GnmMirrorViewProps> = ({
 
   const handleRunMirror = async () => {
     if (sourceMode === 'persona' && !persona) {
-      setErrorMsg('请先选择一位数字人，或切换到「上传真人自拍」');
+      setErrorMsg('请先选择一位数字人，或在「高级配置」中上传自拍');
       return;
     }
     if (sourceMode === 'selfie' && !selfieDataUrl) {
-      setErrorMsg('请先上传一张清晰的正面自拍');
+      setErrorMsg('请先在高级配置中上传一张清晰正面自拍');
       return;
     }
     setRunning(true);
@@ -110,7 +132,7 @@ export const GnmMirrorView: React.FC<GnmMirrorViewProps> = ({
       setProductsData((prev) =>
         prev ? { ...prev, mirrorSessions: [session, ...prev.mirrorSessions].slice(0, 12) } : prev
       );
-      onNotify(`三视角 3D 试镜完成（${session.timingSec}s），已生成托尼老师沟通卡！`);
+      onNotify(`三视角 3D 试镜完成（${session.timingSec}s）`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '3D 多角度试镜失败');
     } finally {
@@ -119,7 +141,7 @@ export const GnmMirrorView: React.FC<GnmMirrorViewProps> = ({
   };
 
   return (
-    <section className="gnm-lab-shell" data-testid="gnm-mirror-view">
+    <main className="gnm-lab-shell" data-testid="gnm-mirror-view">
       <header className="gnm-lab-topbar">
         <div className="gnm-lab-title-group">
           <PersonaSwitcher
@@ -131,18 +153,24 @@ export const GnmMirrorView: React.FC<GnmMirrorViewProps> = ({
           />
           <div>
             <div className="gnm-card-title">
-              <span>3D 多角度形象魔镜</span>
-              <span className="gnm-lab-badge">实验产品 B · BETA</span>
+              <span>3D 形象魔镜</span>
+              <span className="gnm-lab-badge">Beta</span>
             </div>
             <div className="gnm-card-sub">
-              拒绝正脸照骗 · 同步生成「正面 0° + 左 30° + 右 45°」本人真实头骨试镜图与托尼沟通卡
+              同步呈现正面 0°、左侧颜 30°、右侧颜 45° 三视角真实效果与造型沟通卡
             </div>
           </div>
         </div>
 
-        <div className={`gnm-lab-status-pill ${isOnline ? 'online' : 'offline'}`}>
+        <div
+          className={`gnm-lab-status-pill ${loadingInit ? '' : isOnline ? 'online' : 'offline'}`}
+        >
           <span className="gnm-lab-dot" />
-          {isOnline ? `3D 算力就绪 · ${health?.gpu || 'GPU'}` : '3D 算力离线'}
+          {loadingInit
+            ? '检测 3D 算力中…'
+            : isOnline
+              ? `3D 算力就绪 · ${health?.gpu || 'GPU'}`
+              : '3D 算力离线'}
         </div>
       </header>
 
@@ -150,175 +178,158 @@ export const GnmMirrorView: React.FC<GnmMirrorViewProps> = ({
         {errorMsg && <div className="gnm-error-banner">{errorMsg}</div>}
 
         <div className="gnm-split-grid">
-          {/* 左侧：试镜配置 */}
+          {/* 左侧：3 列等宽品类 + 紧凑款式列表 + 1 个主按钮 */}
           <div className="gnm-card gnm-control-stack">
-            <div className="gnm-field">
-              <div className="gnm-field-label">
-                <span>1. 选择试镜对象</span>
-              </div>
-              <div className="gnm-chip-row">
+            <div className="gnm-segmented-3">
+              {CATEGORY_TABS.map((ct) => (
                 <button
+                  key={ct.id}
                   type="button"
-                  className={`gnm-chip ${sourceMode === 'persona' ? 'active' : ''}`}
-                  onClick={() => setSourceMode('persona')}
+                  className={`gnm-segmented-btn ${category === ct.id ? 'active' : ''}`}
+                  onClick={() => setCategory(ct.id)}
                 >
-                  当前数字人（{persona?.name || '未选'}）
+                  {ct.label}
                 </button>
+              ))}
+            </div>
+
+            <div className="gnm-control-stack" style={{ gap: 7 }}>
+              {currentPresets.map((p) => (
                 <button
+                  key={p.id}
                   type="button"
-                  className={`gnm-chip ${sourceMode === 'selfie' ? 'active' : ''}`}
-                  onClick={() => setSourceMode('selfie')}
+                  className={`gnm-compact-preset-row ${presetId === p.id ? 'active' : ''}`}
+                  onClick={() => setPresetId(p.id)}
                 >
-                  上传本人自拍试镜
+                  <span>{p.label}</span>
+                  <span className="gnm-tag">{p.tag}</span>
                 </button>
-              </div>
-              {sourceMode === 'selfie' && (
-                <div className="gnm-control-stack" style={{ marginTop: 6 }}>
-                  <input
-                    className="gnm-input"
-                    value={selfieName}
-                    onChange={(e) => setSelfieName(e.target.value)}
-                    placeholder="昵称（可选，会印在沟通卡标题上）"
-                  />
-                  <label className="gnm-btn small">
-                    {selfieDataUrl ? '更换正面自拍' : '上传 1 张清晰正面照'}
-                    <input
-                      type="file"
-                      accept="image/*"
-                      style={{ display: 'none' }}
-                      onChange={async (e) => {
-                        const f = e.target.files?.[0];
-                        if (!f) return;
-                        setSelfieDataUrl(await fileToDataUrl(f));
-                        if (!selfieName) setSelfieName(f.name.replace(/\.[^.]+$/, ''));
-                      }}
-                    />
-                  </label>
-                  {selfieDataUrl && (
-                    <img
-                      src={selfieDataUrl}
-                      alt="自拍预览"
-                      className="gnm-mini-thumb"
-                      style={{ width: 84, height: 104 }}
-                    />
-                  )}
-                </div>
-              )}
+              ))}
             </div>
 
-            <div className="gnm-field">
-              <div className="gnm-field-label">
-                <span>2. 选择试镜品类</span>
-              </div>
-              <div className="gnm-chip-row">
-                {CATEGORY_TABS.map((ct) => (
-                  <button
-                    key={ct.id}
-                    type="button"
-                    className={`gnm-chip ${category === ct.id ? 'active' : ''}`}
-                    onClick={() => setCategory(ct.id)}
-                  >
-                    {ct.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="gnm-field">
-              <div className="gnm-field-label">
-                <span>3. 选择款式方案</span>
-              </div>
-              <div className="gnm-control-stack" style={{ gap: 8 }}>
-                {currentPresets.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`gnm-pack-card ${presetId === p.id ? 'active' : ''}`}
-                    onClick={() => setPresetId(p.id)}
-                  >
-                    <div className="gnm-pack-card-title">
-                      <span>{p.label}</span>
-                      <span className="gnm-tag">{p.tag}</span>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="gnm-field">
-              <div className="gnm-field-label">
-                <span>个性化微调需求（可选）</span>
-              </div>
-              <input
-                className="gnm-input"
-                value={customNote}
-                onChange={(e) => setCustomNote(e.target.value)}
-                placeholder="例如：刘海再薄一点、发尾微外翻、换成暖棕色"
-              />
-            </div>
-
+            {/* 唯一醒目主按钮 */}
             <button
               type="button"
-              className="gnm-btn primary"
+              className="gnm-btn primary gnm-cta-hero"
               disabled={!isOnline || running}
               onClick={handleRunMirror}
             >
-              {running
-                ? '正在同步渲染正/左30°/右45°三视角 (~35s)…'
-                : '✨ 一键三视角试镜 + 生成托尼沟通卡'}
+              {running ? '正在同步生成三视角 (~30s)…' : '✨ 一键三视角试镜'}
             </button>
+
+            {/* 高级配置（默认折叠） */}
+            <button
+              type="button"
+              className="gnm-advanced-toggle"
+              onClick={() => setShowAdvanced((v) => !v)}
+            >
+              <span>高级配置（个性化微调 / 上传本人自拍）</span>
+              <span>{showAdvanced ? '收起 ▲' : '展开 ▼'}</span>
+            </button>
+
+            {showAdvanced && (
+              <div className="gnm-advanced-panel">
+                <div className="gnm-field">
+                  <div className="gnm-field-label">
+                    <span>个性化微调需求（可选）</span>
+                  </div>
+                  <input
+                    className="gnm-input"
+                    value={customNote}
+                    onChange={(e) => setCustomNote(e.target.value)}
+                    placeholder="例如：刘海再薄一点、发尾微外翻、换成暖棕色"
+                  />
+                </div>
+
+                <div className="gnm-field">
+                  <div className="gnm-field-label">
+                    <span>试镜对象</span>
+                  </div>
+                  <div className="gnm-chip-row">
+                    <button
+                      type="button"
+                      className={`gnm-chip ${sourceMode === 'persona' ? 'active' : ''}`}
+                      onClick={() => setSourceMode('persona')}
+                    >
+                      当前数字人
+                    </button>
+                    <button
+                      type="button"
+                      className={`gnm-chip ${sourceMode === 'selfie' ? 'active' : ''}`}
+                      onClick={() => setSourceMode('selfie')}
+                    >
+                      上传本人自拍
+                    </button>
+                  </div>
+                  {sourceMode === 'selfie' && (
+                    <div className="gnm-control-stack" style={{ marginTop: 6 }}>
+                      <input
+                        className="gnm-input"
+                        value={selfieName}
+                        onChange={(e) => setSelfieName(e.target.value)}
+                        placeholder="昵称（可选）"
+                      />
+                      <label className="gnm-btn small">
+                        {selfieDataUrl ? '更换正面自拍' : '选择正面自拍照片'}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          style={{ display: 'none' }}
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (!f) return;
+                            setSelfieDataUrl(await fileToDataUrl(f));
+                            if (!selfieName) setSelfieName(f.name.replace(/\.[^.]+$/, ''));
+                          }}
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* 右侧：3D 骨相美学诊断 + 三视角同步魔镜舞台 */}
-          <div className="gnm-control-stack">
+          {/* 右侧：固定三视角结果舞台 */}
+          <div className="gnm-sticky-stage">
             {activeSession ? (
               <div className="gnm-card gnm-control-stack">
                 <div className="gnm-card-header">
                   <div>
                     <div className="gnm-card-title">
                       {activeSession.subjectLabel} · {activeSession.presetLabel}
-                      <span className="gnm-tag">{activeSession.timingSec}s</span>
                     </div>
                     <div className="gnm-card-sub">
-                      三张视角严丝合缝锁定同一颗 3D 本人头骨，告别“正脸好看侧脸崩”
+                      {activeSession.faceMetrics.faceShape} · {activeSession.faceMetrics.profileLabel}{' '}
+                      ·{' '}
+                      <button
+                        type="button"
+                        className="gnm-text-link"
+                        onClick={() => setShowMolds((v) => !v)}
+                      >
+                        {showMolds ? '隐藏 3D 头骨' : '查看 3D 头骨'}
+                      </button>
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      className="gnm-btn small"
-                      onClick={() => setShowMolds((v) => !v)}
-                    >
-                      {showMolds ? '隐藏 3D 头骨模具' : '查看 3D 头骨基准'}
-                    </button>
-                    <a
-                      className="gnm-btn primary small"
-                      href={activeSession.tonyCardUrl}
-                      download={`${activeSession.subjectLabel}-3D三视角沟通卡.png`}
-                    >
-                      📥 下载托尼老师三视角沟通卡
-                    </a>
-                  </div>
+                  <a
+                    className="gnm-btn primary small"
+                    href={activeSession.tonyCardUrl}
+                    download={`${activeSession.subjectLabel}-3D三视角沟通卡.png`}
+                  >
+                    📥 下载托尼老师沟通卡
+                  </a>
                 </div>
 
-                {/* 3D 骨相美学诊断条 */}
                 <div className="gnm-action-bar">
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 600 }}>
-                      📐 {activeSession.faceMetrics.summary}
-                    </div>
-                    <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 4 }}>
-                      3D 骨相推荐方向：{activeSession.faceMetrics.recommendedHairstyles.join(' · ')}
-                      {'  ｜  '}避雷：{activeSession.faceMetrics.avoidHairstyles.join('、')}
-                    </div>
-                  </div>
-                  <div className="gnm-chip-row">
-                    <span className="gnm-tag">{activeSession.faceMetrics.faceShape}</span>
-                    <span className="gnm-tag">{activeSession.faceMetrics.profileLabel}</span>
+                  <div style={{ fontSize: 12, color: 'var(--ink-secondary)', lineHeight: 1.5 }}>
+                    <strong style={{ color: 'var(--ink-primary)' }}>3D 骨相推荐：</strong>
+                    {activeSession.faceMetrics.recommendedHairstyles.join(' · ')}
+                    {'　｜　'}
+                    <strong style={{ color: 'var(--ink-primary)' }}>避雷：</strong>
+                    {activeSession.faceMetrics.avoidHairstyles.join('、')}
                   </div>
                 </div>
 
-                {/* 正面 0° + 左 30° + 右 45° 三视角并排 */}
                 <div className="gnm-triple-preview">
                   {activeSession.views.map((v) => (
                     <div key={v.angleKey} className="gnm-media-card">
@@ -338,9 +349,6 @@ export const GnmMirrorView: React.FC<GnmMirrorViewProps> = ({
 
                 {showMolds && (
                   <div className="gnm-mold-strip">
-                    <span style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                      原图与三视角 3D 头骨基准：
-                    </span>
                     <img
                       className="gnm-mold-thumb"
                       src={activeSession.sourceImageUrl}
@@ -352,15 +360,14 @@ export const GnmMirrorView: React.FC<GnmMirrorViewProps> = ({
                         className="gnm-mold-thumb"
                         src={v.clayUrl}
                         alt={v.viewLabel}
-                        title={v.viewLabel}
                       />
                     ))}
                   </div>
                 )}
 
-                {productsData && productsData.mirrorSessions.length > 1 && (
+                {filteredSessions.length > 1 && (
                   <div className="gnm-history-strip">
-                    {productsData.mirrorSessions.map((s) => (
+                    {filteredSessions.slice(0, 5).map((s) => (
                       <button
                         key={s.id}
                         type="button"
@@ -368,9 +375,7 @@ export const GnmMirrorView: React.FC<GnmMirrorViewProps> = ({
                         onClick={() => setActiveSession(s)}
                       >
                         {s.views[0]?.imageUrl && <img src={s.views[0].imageUrl} alt={s.presetLabel} />}
-                        <span>
-                          {s.subjectLabel} · {s.presetLabel}
-                        </span>
+                        <span>{s.presetLabel}</span>
                       </button>
                     ))}
                   </div>
@@ -378,12 +383,12 @@ export const GnmMirrorView: React.FC<GnmMirrorViewProps> = ({
               </div>
             ) : (
               <div className="gnm-empty-box">
-                选一个角色或上传本人自拍，挑一款发型/妆容/眼镜，一键并排预览正面 0°、左侧颜 30°、右侧颜 45° 三视角真实效果并生成托尼老师沟通卡！
+                选一款发型、妆容或配饰，点左侧 <strong>「✨ 一键三视角试镜」</strong>，同步看清正面与左右侧颜的真实效果。
               </div>
             )}
           </div>
         </div>
       </div>
-    </section>
+    </main>
   );
 };
