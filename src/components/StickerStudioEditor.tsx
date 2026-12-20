@@ -91,6 +91,22 @@ export const GIF_MOTION_OPTIONS: Array<{
   { id: 'glitch-vibe', emoji: '🪫', label: '电量告急', hint: '故障闪烁社畜发疯' },
 ];
 
+const FEATURED_CAPTION_STYLE_IDS: StickerCaptionStyle[] = [
+  'meme-pop',
+  'wechat-classic',
+  'neon-glow',
+  'candy-bubble',
+];
+
+const FEATURED_DECAL_IDS: StickerDecalId[] = [
+  'none',
+  'sparkle',
+  'heart',
+  'blush',
+  'crown',
+  'tears',
+];
+
 const QUICK_SLANG_CHIPS = [
   '已老实 求放过',
   '老板在看吗',
@@ -224,6 +240,15 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
   const [styleConfig, setStyleConfig] = useState<StickerStyleConfig>(() =>
     resolveStyleConfig(item.styleConfig, defaultStyleConfig)
   );
+  const [showAllCaptionStyles, setShowAllCaptionStyles] = useState<boolean>(() => {
+    const initial = resolveStyleConfig(item.styleConfig, defaultStyleConfig);
+    return !FEATURED_CAPTION_STYLE_IDS.includes(initial.captionStyle);
+  });
+  const [showAllDecals, setShowAllDecals] = useState<boolean>(() => {
+    const initial = resolveStyleConfig(item.styleConfig, defaultStyleConfig);
+    return !FEATURED_DECAL_IDS.includes(initial.decal);
+  });
+  const [showLayoutDetails, setShowLayoutDetails] = useState(false);
 
   const initialPreset = useMemo(
     () => matchInitialPreset(item, catalogExpressions),
@@ -275,8 +300,15 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
 
   useEffect(() => {
     const matched = matchInitialPreset(item, catalogExpressions);
+    const resolved = resolveStyleConfig(item.styleConfig, defaultStyleConfig);
     setCaption(item.caption);
-    setStyleConfig(resolveStyleConfig(item.styleConfig, defaultStyleConfig));
+    setStyleConfig(resolved);
+    if (!FEATURED_CAPTION_STYLE_IDS.includes(resolved.captionStyle)) {
+      setShowAllCaptionStyles(true);
+    }
+    if (!FEATURED_DECAL_IDS.includes(resolved.decal)) {
+      setShowAllDecals(true);
+    }
     setSelectedPresetId(matched.id);
     setSelectedCameraAngle(item.cameraAngle || matched.cameraAngle || 'classic-bust');
     setPoseAngles({
@@ -326,6 +358,26 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
     if (reshootCategory === 'all') return catalogExpressions;
     return catalogExpressions.filter((p) => p.category === reshootCategory);
   }, [catalogExpressions, reshootCategory]);
+
+  const visibleCaptionStyles = useMemo(() => {
+    if (showAllCaptionStyles) return CAPTION_STYLE_OPTIONS;
+    return FEATURED_CAPTION_STYLE_IDS.map(
+      (id) => CAPTION_STYLE_OPTIONS.find((opt) => opt.id === id)!
+    ).filter(Boolean);
+  }, [showAllCaptionStyles]);
+
+  const visibleDecals = useMemo(() => {
+    if (showAllDecals) return DECAL_OPTIONS;
+    return FEATURED_DECAL_IDS.map((id) => DECAL_OPTIONS.find((opt) => opt.id === id)!).filter(
+      Boolean
+    );
+  }, [showAllDecals]);
+
+  const currentCutoutLabel =
+    CUTOUT_SHAPE_OPTIONS.find((s) => s.id === styleConfig.cutoutShape)?.shortLabel || '轮廓白边';
+  const currentLayoutSummary = `${currentCutoutLabel} · ${
+    styleConfig.textPosition === 'top' ? '顶部' : '底部'
+  } · ${styleConfig.textSize === 'large' ? '大号' : '标准'}`;
 
   const updateStyle = <K extends keyof StickerStyleConfig>(
     key: K,
@@ -547,7 +599,7 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
                     data-testid="sticker-ai-remix-captions-btn"
                     title="0 算力调用 AI 结合当前神态生成 5 句全新爆款热梗"
                   >
-                    {suggestingCaptions ? '🎲 思考热梗中…' : '🎲 AI 帮我想 5 句新梗'}
+                    {suggestingCaptions ? '🎲 换梗中…' : '🎲 AI 换梗'}
                   </button>
                 </span>
                 <span>{caption.length}/14</span>
@@ -584,9 +636,17 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
             <div className="gnm-field">
               <div className="gnm-field-label">
                 <span>花字风格</span>
+                <button
+                  type="button"
+                  className="gnm-subtle-toggle-link"
+                  onClick={() => setShowAllCaptionStyles((v) => !v)}
+                  data-testid="editor-more-caption-styles-btn"
+                >
+                  {showAllCaptionStyles ? '收起 ▴' : `全部 ${CAPTION_STYLE_OPTIONS.length} 款 ▾`}
+                </button>
               </div>
               <div className="gnm-style-pill-grid">
-                {CAPTION_STYLE_OPTIONS.map((opt) => (
+                {visibleCaptionStyles.map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
@@ -602,33 +662,20 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
               </div>
             </div>
 
-            <div className="gnm-studio-inline-row">
-              <div className="gnm-field" style={{ flex: 1 }}>
-                <div className="gnm-field-label">
-                  <span>贴纸底形</span>
-                </div>
-                <div className="gnm-segmented-3">
-                  {CUTOUT_SHAPE_OPTIONS.map((shape) => (
-                    <button
-                      key={shape.id}
-                      type="button"
-                      className={`gnm-segmented-btn ${styleConfig.cutoutShape === shape.id ? 'active' : ''}`}
-                      onClick={() => updateStyle('cutoutShape', shape.id)}
-                      disabled={busy}
-                    >
-                      {shape.shortLabel}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
             <div className="gnm-field">
               <div className="gnm-field-label">
                 <span>情绪小装饰</span>
+                <button
+                  type="button"
+                  className="gnm-subtle-toggle-link"
+                  onClick={() => setShowAllDecals((v) => !v)}
+                  data-testid="editor-more-decals-btn"
+                >
+                  {showAllDecals ? '收起 ▴' : `全部 ${DECAL_OPTIONS.length} 款 ▾`}
+                </button>
               </div>
               <div className="gnm-decal-row">
-                {DECAL_OPTIONS.map((d) => (
+                {visibleDecals.map((d) => (
                   <button
                     key={d.id}
                     type="button"
@@ -642,54 +689,92 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
               </div>
             </div>
 
-            <div className="gnm-studio-pos-size-row">
-              <div className="gnm-field">
-                <div className="gnm-field-label">
-                  <span>文案位置</span>
-                </div>
-                <div className="gnm-segmented-2">
-                  {(
-                    [
-                      { id: 'bottom', label: '底部' },
-                      { id: 'top', label: '顶部' },
-                    ] as Array<{ id: StickerTextPosition; label: string }>
-                  ).map((pos) => (
-                    <button
-                      key={pos.id}
-                      type="button"
-                      className={`gnm-segmented-btn ${styleConfig.textPosition === pos.id ? 'active' : ''}`}
-                      onClick={() => updateStyle('textPosition', pos.id)}
-                      disabled={busy}
-                    >
-                      {pos.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+            <div className="gnm-editor-details-section">
+              <button
+                type="button"
+                className="gnm-editor-details-toggle"
+                onClick={() => setShowLayoutDetails((v) => !v)}
+                aria-expanded={showLayoutDetails}
+                data-testid="editor-layout-details-toggle"
+              >
+                <span>更多排版细节</span>
+                <span className="gnm-editor-details-summary">
+                  {currentLayoutSummary} {showLayoutDetails ? '▴' : '▾'}
+                </span>
+              </button>
 
-              <div className="gnm-field">
-                <div className="gnm-field-label">
-                  <span>字号大小</span>
+              {showLayoutDetails && (
+                <div className="gnm-editor-details-body">
+                  <div className="gnm-field">
+                    <div className="gnm-field-label">
+                      <span>贴纸底形</span>
+                    </div>
+                    <div className="gnm-segmented-3">
+                      {CUTOUT_SHAPE_OPTIONS.map((shape) => (
+                        <button
+                          key={shape.id}
+                          type="button"
+                          className={`gnm-segmented-btn ${styleConfig.cutoutShape === shape.id ? 'active' : ''}`}
+                          onClick={() => updateStyle('cutoutShape', shape.id)}
+                          disabled={busy}
+                        >
+                          {shape.shortLabel}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="gnm-studio-pos-size-row">
+                    <div className="gnm-field">
+                      <div className="gnm-field-label">
+                        <span>文案位置</span>
+                      </div>
+                      <div className="gnm-segmented-2">
+                        {(
+                          [
+                            { id: 'bottom', label: '底部' },
+                            { id: 'top', label: '顶部' },
+                          ] as Array<{ id: StickerTextPosition; label: string }>
+                        ).map((pos) => (
+                          <button
+                            key={pos.id}
+                            type="button"
+                            className={`gnm-segmented-btn ${styleConfig.textPosition === pos.id ? 'active' : ''}`}
+                            onClick={() => updateStyle('textPosition', pos.id)}
+                            disabled={busy}
+                          >
+                            {pos.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="gnm-field">
+                      <div className="gnm-field-label">
+                        <span>字号大小</span>
+                      </div>
+                      <div className="gnm-segmented-2">
+                        {(
+                          [
+                            { id: 'normal', label: '标准' },
+                            { id: 'large', label: '大号' },
+                          ] as Array<{ id: StickerTextSize; label: string }>
+                        ).map((sz) => (
+                          <button
+                            key={sz.id}
+                            type="button"
+                            className={`gnm-segmented-btn ${styleConfig.textSize === sz.id ? 'active' : ''}`}
+                            onClick={() => updateStyle('textSize', sz.id)}
+                            disabled={busy}
+                          >
+                            {sz.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
                 </div>
-                <div className="gnm-segmented-2">
-                  {(
-                    [
-                      { id: 'normal', label: '标准' },
-                      { id: 'large', label: '大号' },
-                    ] as Array<{ id: StickerTextSize; label: string }>
-                  ).map((sz) => (
-                    <button
-                      key={sz.id}
-                      type="button"
-                      className={`gnm-segmented-btn ${styleConfig.textSize === sz.id ? 'active' : ''}`}
-                      onClick={() => updateStyle('textSize', sz.id)}
-                      disabled={busy}
-                    >
-                      {sz.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              )}
             </div>
 
             <div className="gnm-studio-action-row">
@@ -699,7 +784,7 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
                 disabled={busy}
                 onClick={() => handleSave(false)}
               >
-                {saving ? '保存中…' : '✅ 保存这枚'}
+                {saving ? '保存中…' : '保存修改'}
               </button>
               <button
                 type="button"
@@ -708,7 +793,7 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
                 onClick={() => handleSave(true)}
                 title="保留每张贴纸各自的文案，将当前花字/底形/位置/字号统一应用到整套"
               >
-                ✨ 统一样式应用整套
+                应用样式到全套
               </button>
             </div>
           </div>

@@ -4631,3 +4631,663 @@
   white-space: nowrap;
   box-shadow: 0 2px 6px rgba(219, 39, 119, 0.3);
 }
+
+/* ============================================================================
+   Sticker Factory V7: Radical UX Simplification (Atelier Light + Darkroom)
+   ============================================================================ */
+
+/* 左侧创作卡片呼吸感优化 */
+.gnm-sticker-left-card {
+  gap: 14px;
+}
+
+/* 1. 统一「一句话想法」输入框 */
+.gnm-smart-idea-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--amber);
+}
+
+.gnm-smart-idea-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.gnm-smart-idea-input {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 30px 10px 12px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.4;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-primary);
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.gnm-smart-idea-input:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.gnm-smart-idea-input:focus {
+  outline: none;
+  background: var(--bg-surface);
+  border-color: var(--ink-primary);
+  box-shadow: 0 0 0 3px rgba(22, 21, 19, 0.06);
+}
+
+[data-theme='darkroom'] .gnm-smart-idea-input:focus {
+  box-shadow: 0 0 0 3px rgba(255, 248, 236, 0.1);
+}
+
+.gnm-smart-idea-clear {
+  position: absolute;
+  right: 8px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: none;
+  background: var(--border-hairline);
+  color: var(--ink-secondary);
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.gnm-smart-idea-clear:hover {
+  background: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+/* 2. 热门场景 2×2 / 3列 轻量芯片网格 */
+.gnm-scene-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 2px;
+}
+
+.gnm-scene-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.gnm-scene-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface-soft);
+  color: var(--ink-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.gnm-scene-chip:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-surface);
+}
+
+.gnm-scene-chip.active {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
+  border-color: var(--btn-primary-bg);
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(22, 21, 19, 0.1);
+}
+
+.gnm-scene-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gnm-scene-more-chip {
+  color: var(--ink-secondary);
+  background: transparent;
+  border-style: dashed;
+}
+
+.gnm-scene-more-chip:hover:not(:disabled),
+.gnm-scene-more-chip.open {
+  color: var(--ink-primary);
+  border-style: solid;
+  border-color: var(--border-strong);
+  background: var(--bg-surface-soft);
+}
+
+.gnm-more-themes-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px;
+  margin-top: 2px;
+  border-radius: 11px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-hairline);
+}
+
+.gnm-mix-pick-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.gnm-mix-pick-pill:hover:not(:disabled) {
+  border-style: solid;
+  border-color: var(--ink-primary);
+}
+
+.gnm-mix-pick-pill.active {
+  border-style: solid;
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
+  border-color: var(--btn-primary-bg);
+}
+
+.gnm-mix-pick-pill-arrow {
+  font-size: 11.5px;
+  opacity: 0.78;
+  white-space: nowrap;
+}
+
+.gnm-mix-pick-summary-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 3. 精简画风选择器（单行 4 主推 + 标签右侧轻量展开其余 3 款） */
+.gnm-style-minimal-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.gnm-style-minimal-row .gnm-style-chip-btn {
+  min-width: 0;
+  padding: 7px 4px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.gnm-style-more-link {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+
+.gnm-style-more-link:hover:not(:disabled) {
+  color: var(--ink-primary);
+}
+
+.gnm-style-extra-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.gnm-style-extra-row .gnm-style-chip-btn {
+  min-width: 0;
+  padding: 6px 6px;
+  font-size: 12px;
+}
+
+/* 4. 左侧底部安静次级区：双人合体开关 + 统一高级设置 */
+.gnm-left-quiet-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.gnm-duo-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-hairline);
+}
+
+.gnm-duo-toggle-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.gnm-duo-toggle-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.gnm-duo-toggle-sub {
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+.gnm-switch-pill {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.gnm-switch-pill.on {
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-bg);
+}
+
+.gnm-switch-pill:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.gnm-switch-thumb {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--ink-secondary);
+  transform: translateX(0);
+  transition: transform 0.18s ease, background-color 0.18s ease;
+}
+
+.gnm-switch-pill.on .gnm-switch-thumb {
+  transform: translateX(16px);
+  background: var(--btn-primary-ink);
+}
+
+.gnm-advanced-toggle-meta {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  font-weight: 400;
+}
+
+.gnm-advanced-subfold {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-hairline);
+}
+
+.gnm-advanced-subfold-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 2px;
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.gnm-advanced-subfold-btn:hover {
+  color: var(--ink-primary);
+}
+
+.gnm-advanced-subfold-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 5. 右侧舞台极简两行头部（标题 + ≤3 按钮 / 下划线 Tabs） */
+.gnm-stage-header-v7 {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gnm-stage-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.gnm-stage-title-block {
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.gnm-stage-actions-3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.gnm-stage-menu-btn.open,
+.gnm-icon-menu-btn.open {
+  border-color: var(--ink-primary);
+  background: var(--bg-surface-soft);
+  color: var(--ink-primary);
+}
+
+.gnm-icon-menu-btn {
+  min-width: 32px;
+  padding-left: 8px;
+  padding-right: 8px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+/* 下划线轻盈视图切换栏 */
+.gnm-underline-tabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--border-hairline);
+  flex-wrap: wrap;
+}
+
+.gnm-underline-tabs {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.gnm-underline-tab {
+  position: relative;
+  padding: 7px 2px 10px;
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.14s ease;
+}
+
+.gnm-underline-tab:hover {
+  color: var(--ink-primary);
+}
+
+.gnm-underline-tab.active {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.gnm-underline-tab.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--ink-primary);
+}
+
+.gnm-stage-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 8px;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+/* 6. 极简弹出下拉菜单（顶栏 & 卡片 ⋯ 通用，双主题高对比） */
+.gnm-dropdown-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.gnm-dropdown-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 60;
+  min-width: 232px;
+  max-width: min(272px, calc(100vw - 32px));
+  padding: 5px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 32px rgba(22, 21, 19, 0.14), 0 2px 6px rgba(22, 21, 19, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+[data-theme='darkroom'] .gnm-dropdown-menu {
+  background: #23201c;
+  border-color: rgba(255, 248, 236, 0.16);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.gnm-card-dropdown-menu {
+  top: auto;
+  bottom: calc(100% + 6px);
+  min-width: 168px;
+}
+
+.gnm-dropdown-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.gnm-dropdown-item:hover:not(:disabled) {
+  background: var(--bg-surface-soft);
+}
+
+[data-theme='darkroom'] .gnm-dropdown-item:hover:not(:disabled) {
+  background: rgba(255, 248, 236, 0.08);
+}
+
+.gnm-dropdown-item.active {
+  background: var(--bg-surface-soft);
+  font-weight: 600;
+}
+
+.gnm-dropdown-item:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.gnm-dropdown-item.danger {
+  color: var(--crimson);
+}
+
+.gnm-dropdown-item.danger:hover:not(:disabled) {
+  background: rgba(197, 48, 48, 0.1);
+}
+
+.gnm-dropdown-item.danger.confirming {
+  background: var(--crimson);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.gnm-dropdown-hint {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-surface-soft);
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+[data-theme='darkroom'] .gnm-dropdown-hint {
+  background: rgba(255, 248, 236, 0.08);
+}
+
+.gnm-dropdown-divider {
+  height: 1px;
+  margin: 3px 6px;
+  background: var(--border-hairline);
+}
+
+.gnm-dropdown-status-row {
+  padding: 6px 10px 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--sage);
+}
+
+/* 7. 贴纸卡片画廊级极简态（菜单展开时提升层级，防止被邻卡遮挡） */
+.gnm-sticker-card.menu-open {
+  position: relative;
+  z-index: 30;
+}
+
+.gnm-card-more-wrap {
+  flex: 0 0 auto;
+}
+
+.gnm-fav-star-quiet {
+  opacity: 0.94;
+}
+
+/* 8. 内联精修工作台渐进披露控件 */
+.gnm-subtle-toggle-link {
+  border: none;
+  background: transparent;
+  padding: 0 2px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition: color 0.14s ease;
+}
+
+.gnm-subtle-toggle-link:hover {
+  color: var(--ink-primary);
+}
+
+.gnm-editor-details-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--border-hairline);
+  padding-top: 8px;
+}
+
+.gnm-editor-details-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.gnm-editor-details-toggle:hover {
+  border-color: var(--border-strong);
+}
+
+.gnm-editor-details-summary {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  font-weight: 400;
+}
+
+.gnm-editor-details-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+/* 9. 历史套包货架更紧凑安静 */
+.gnm-history-pill-meta {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 1px;
+  line-height: 1.25;
+}
+
+.gnm-history-pill-sub {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--ink-muted);
+}
+
+.gnm-history-pill-wrap .gnm-history-delete-btn {
+  opacity: 0.35;
+  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.gnm-history-pill-wrap:hover .gnm-history-delete-btn,
+.gnm-history-pill-wrap:focus-within .gnm-history-delete-btn,
+.gnm-history-pill-wrap .gnm-history-delete-btn.confirming {
+  opacity: 1;
+}
