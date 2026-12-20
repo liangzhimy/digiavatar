@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { api } from '../api/client.js';
 import type {
   GnmStickerItem,
   StickerCameraAngleId,
@@ -135,6 +136,7 @@ export interface StickerStudioEditorProps {
   item: GnmStickerItem;
   itemIndex: number;
   subjectLabel?: string;
+  personaId?: string;
   initialTab?: StickerStudioEditorTab;
   defaultStyleConfig?: StickerStyleConfig;
   expressions?: StickerExpressionPresetPublic[];
@@ -174,6 +176,7 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
   item,
   itemIndex,
   subjectLabel,
+  personaId,
   initialTab = 'craft',
   defaultStyleConfig,
   expressions,
@@ -203,6 +206,9 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
   const [previewBg, setPreviewBg] = useState<'checker' | 'wechat' | 'dark'>('checker');
 
   const [caption, setCaption] = useState(item.caption);
+  const [slangChips, setSlangChips] = useState<string[]>(QUICK_SLANG_CHIPS);
+  const [suggestingCaptions, setSuggestingCaptions] = useState(false);
+  const [suggestHint, setSuggestHint] = useState<string | null>(null);
   const [styleConfig, setStyleConfig] = useState<StickerStyleConfig>(() =>
     resolveStyleConfig(item.styleConfig, defaultStyleConfig)
   );
@@ -249,6 +255,11 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab, item.id]);
+
+  useEffect(() => {
+    setSlangChips(QUICK_SLANG_CHIPS);
+    setSuggestHint(null);
+  }, [item.id]);
 
   useEffect(() => {
     const matched = matchInitialPreset(item, catalogExpressions);
@@ -340,6 +351,29 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
       styleConfig,
       applyStyleToAll,
     });
+  };
+
+  const handleSuggestCaptions = async () => {
+    if (busy || suggestingCaptions) return;
+    setSuggestingCaptions(true);
+    setSuggestHint(null);
+    try {
+      const res = await api.suggestGnmStickerCaptions({
+        currentCaption: caption.trim() || item.caption,
+        moodLabel: item.moodLabel,
+        expressionPreset: item.expressionPreset,
+        cameraAngle: item.cameraAngle,
+        personaId,
+      });
+      if (Array.isArray(res.captions) && res.captions.length > 0) {
+        setSlangChips(res.captions.slice(0, 5));
+        setSuggestHint(res.source === 'llm' ? '✨ AI 已生成 5 句新梗，点选即填' : '✨ 已换一批热梗，点选即填');
+      }
+    } catch (err) {
+      setSuggestHint(err instanceof Error ? err.message : '换梗失败，请稍后重试');
+    } finally {
+      setSuggestingCaptions(false);
+    }
   };
 
   const handleReshoot = () => {
@@ -491,7 +525,19 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
           <div className="gnm-studio-controls-col">
             <div className="gnm-field">
               <div className="gnm-field-label">
-                <span>配字文案</span>
+                <span className="gnm-caption-label-group">
+                  <span>配字文案</span>
+                  <button
+                    type="button"
+                    className={`gnm-ai-remix-btn ${suggestingCaptions ? 'loading' : ''}`}
+                    disabled={busy || suggestingCaptions}
+                    onClick={() => void handleSuggestCaptions()}
+                    data-testid="sticker-ai-remix-captions-btn"
+                    title="0 算力调用 AI 结合当前神态生成 5 句全新爆款热梗"
+                  >
+                    {suggestingCaptions ? '🎲 思考热梗中…' : '🎲 AI 帮我想 5 句新梗'}
+                  </button>
+                </span>
                 <span>{caption.length}/14</span>
               </div>
               <input
@@ -503,8 +549,13 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
                 placeholder="输入 1~14 字网感配文…"
                 disabled={busy}
               />
-              <div className="gnm-chip-row">
-                {QUICK_SLANG_CHIPS.map((slang) => (
+              {suggestHint && (
+                <div className="gnm-ai-remix-hint" data-testid="sticker-ai-remix-hint">
+                  {suggestHint}
+                </div>
+              )}
+              <div className="gnm-chip-row" data-testid="sticker-slang-chips">
+                {slangChips.map((slang) => (
                   <button
                     key={slang}
                     type="button"

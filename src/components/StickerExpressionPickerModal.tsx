@@ -1189,7 +1189,9 @@ export const StickerExpressionPickerModal: React.FC<StickerExpressionPickerModal
                       )}
                       {preset.gestureProp && (
                         <span className="gnm-prop-badge" title={preset.gestureProp}>
-                          ✨ {preset.gestureProp}
+                          {/[\u4e00-\u9fff]/.test(preset.gestureProp)
+                            ? `✨ ${preset.gestureProp}`
+                            : '✨ 含手势/道具加戏'}
                         </span>
                       )}
                     </div>
