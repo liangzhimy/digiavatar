@@ -1,20 +1,30 @@
 import crypto from 'node:crypto';
 import sharp from 'sharp';
 import type {
+  DailyPhotoPickCard,
   PersonaEntity,
   PersonaFeedSummary,
   PhotoChannelPublic,
   PhotoChannelTopic,
   PhotoFeedChannelsResponse,
+  PhotoReferenceDna,
+  ProviderSettings,
   RealPhotoFeedItem,
   RealPhotoFeedSearchResult,
+  SimilarPhotoFeedResult,
 } from '../types.js';
 import { loadPhotoChannels, loadPhotoLookbookItems } from '../skills/skillRegistry.js';
+import { getEffectiveSettings } from '../store.js';
+import {
+  extractReferencePhotoDna,
+  formatReferenceDnaSummary,
+} from '../agents/photoShootAgent.js';
 import {
   ALLOWED_IMAGE_MIMES,
   assertSafeExternalUrl,
   BROWSER_IMAGE_USER_AGENT,
   buildExternalImageRequestHeaders,
+  importReferenceImageFromUrl,
   type DnsLookupAllFn,
   readResponseBufferWithLimit,
 } from './photoReferenceService.js';
@@ -35,7 +45,7 @@ const MIN_PHOTO_WIDTH = 420;
 const MIN_PHOTO_HEIGHT = 420;
 
 const NON_REAL_PHOTO_TITLE_RE =
-  /(?:漫画|二次元|插画|手绘|简笔画|铅笔画|豆包|即梦|Midjourney|Stable|AIGC|AI绘画|AI生成|AI美女|AI写真|AI绘图|3D建模|2\.5D|CG|游戏|娱乐平台|博彩|彩票|网页版|app下载|怎么穿|显瘦|微胖|穿搭教程|对比图|三格|四格|六格|九宫格|拼图|水印|公众号|头像|壁纸|表情包|文字|海报|模板|PSD|矢量|素材|教程|步骤|证件照|截图|二维码|广告|动漫|卡通|水彩|油画|素描|线稿|涂鸦|图标|PPT)/i;
+  /(?:漫画|二次元|插画|手绘|简笔画|铅笔画|豆包|即梦|Midjourney|Stable|AIGC|AI绘画|AI生成|AI美女|AI写真|AI绘图|3D建模|2\.5D|CG|游戏|娱乐平台|博彩|彩票|网页版|app下载|怎么穿|显瘦|微胖|穿搭教程|对比图|三格|四格|六格|九宫格|拼图|水印|公众号|头像|壁纸|表情包|文字|海报|模板|PSD|矢量|素材|教程|步骤|证件照|截图|二维码|广告|动漫|卡通|水彩|油画|素描|线稿|涂鸦|图标|PPT|口罩)/i;
 
 /** 检测明显乱码标题（替换符、私用区字符、UTF-8/GBK 错码串、或成片生僻乱码字） */
 const GARBLED_MOJIBAKE_RE =
@@ -224,6 +234,7 @@ export function cleanFeedPhotoTitle(rawTitle: string, fallback = '真人实拍�
   if (!rawTitle) return fallback;
   let text = decodeBasicHtmlEntities(rawTitle)
     .replace(/<[^>]+>/g, '')
+    .replace(/\\[nrt]/gi, ' ')
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\s*[-–—|_·]+\s*(?:小红书|抖音|花瓣网|花瓣|堆糖|百度图片|站酷|视觉中国|图虫|小红书笔记|微博|知乎).*$/i, '')
     .replace(/[#【】\[\]()（）]/g, ' ')
@@ -1500,4 +1511,387 @@ export async function proxyFeedImage(
   } finally {
     clearTimeout(timer);
   }
+}
+
+// ==================== 以图反搜全网同类真拍（0 生图额度消耗） ====================
+
+const DNA_VISUAL_KEYWORD_RULES: Array<{ re: RegExp; term: string; group: 'scene' | 'light' | 'vibe' }> = [
+  // 场景空间
+  { re: /咖啡馆|咖啡厅|咖啡店|cafe|coffee\s*shop/i, term: '咖啡馆', group: 'scene' },
+  { re: /窗边|落地窗|木窗|window/i, term: '窗边', group: 'scene' },
+  { re: /海边|沙滩|海岸|海风|beach|coast|ocean|sea/i, term: '海边', group: 'scene' },
+  { re: /美术馆|画廊|展厅|博物馆|gallery|museum/i, term: '美术馆', group: 'scene' },
+  { re: /书店|图书馆|书架|bookstore|library/i, term: '书店', group: 'scene' },
+  { re: /清吧|酒吧|微醺|吧台|lounge|cocktail|bar\b/i, term: '清吧', group: 'scene' },
+  { re: /街角|街头|街道|马路|巷|胡同|street|alley|sidewalk/i, term: '街拍', group: 'scene' },
+  { re: /公园|树林|草地|森林|绿植|park|forest|trees/i, term: '公园绿植', group: 'scene' },
+  { re: /居家|客厅|卧室|沙发|室内|home|apartment|sofa|living\s*room/i, term: '居家', group: 'scene' },
+  { re: /办公|书桌|工位|写字楼|office|desk|workspace/i, term: '办公', group: 'scene' },
+  { re: /酒店|阳台|露台|hotel|balcony|terrace/i, term: '酒店阳台', group: 'scene' },
+  { re: /雪地|雪景|冬日|snow|winter/i, term: '雪景', group: 'scene' },
+  { re: /餐厅|西餐|餐桌|bistro|restaurant/i, term: '餐厅', group: 'scene' },
+  { re: /天台|楼顶|rooftop/i, term: '天台', group: 'scene' },
+  { re: /车内|汽车|副驾|car\s*interior/i, term: '车内', group: 'scene' },
+  { re: /花店|花束|鲜花|flower/i, term: '花店', group: 'scene' },
+  { re: /网球|普拉提|瑜伽|健身|tennis|pilates|yoga|gym/i, term: '运动', group: 'scene' },
+  // 光线与色彩
+  { re: /日落|夕阳|黄昏|余晖|golden\s*hour|sunset/i, term: '日落逆光', group: 'light' },
+  { re: /逆光|轮廓光|发丝光|backlight|rim\s*light/i, term: '逆光', group: 'light' },
+  { re: /自然光|日光|斜阳|阳光|树影|斑驳|sunlight|natural\s*light|dappled/i, term: '自然光', group: 'light' },
+  { re: /蓝调|暮色|夜晚|夜景|霓虹|夜色|blue\s*hour|night|neon/i, term: '夜景氛围', group: 'light' },
+  { re: /直闪|闪光灯|ccd|flash/i, term: '闪光灯CCD', group: 'light' },
+  { re: /阴天|漫射|柔光|overcast|soft\s*diffused/i, term: '柔光', group: 'light' },
+  { re: /暖调|暖黄|琥珀|焦糖|warm\s*tone|amber/i, term: '暖调', group: 'light' },
+  { re: /冷调|清冷|灰蓝|低饱和|cool\s*tone|muted|desaturated/i, term: '清冷色调', group: 'light' },
+  // 摄影介质与情绪
+  { re: /胶片|颗粒|复古|柯达|富士|film|analog|grain|vintage|retro/i, term: '胶片', group: 'vibe' },
+  { re: /港风|王家卫|霓虹港风/i, term: '港风', group: 'vibe' },
+  { re: /法式|慵懒|french/i, term: '法式', group: 'vibe' },
+  { re: /日系|清新|通透|japanese/i, term: '日系', group: 'vibe' },
+  { re: /松弛|随手|抓拍|自然|生活感|candid|relaxed|effortless/i, term: '松弛抓拍', group: 'vibe' },
+  { re: /侧颜|回眸|低头|安静|profile|looking\s*back/i, term: '氛围感', group: 'vibe' },
+];
+
+const DNA_STOP_PHRASES_RE =
+  /^(?:画面|照片|背景|人物|整体|质感|光影|光线|色调|镜头|机位|采用|使用|带有|呈现|没有|明显|自然|真实|拍摄|风格|效果|状态|感觉|环境|空间|主体)$/;
+
+/**
+ * 从 4 维摄影基因中提炼干净简洁的中文高审美摄影搜索词（如 `女生 咖啡馆 窗边 自然光 胶片人像 实拍`）。
+ */
+export function deriveChinesePhotoQueryFromDna(
+  dna: PhotoReferenceDna | null | undefined,
+  personaProfile: PersonaFeedProfile
+): string {
+  const fallbackQuery =
+    personaProfile.personalizedChannel.topics[0]?.query || personaProfile.subjectQualifier;
+  if (!dna) return fallbackQuery;
+
+  const combined = [
+    dna.environmentTexture,
+    dna.lightingAndColor,
+    dna.poseAndMood,
+    dna.cameraAndLens,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  if (!combined.trim()) return fallbackQuery;
+
+  const sceneTerms: string[] = [];
+  const lightTerms: string[] = [];
+  const vibeTerms: string[] = [];
+  const seen = new Set<string>();
+
+  for (const rule of DNA_VISUAL_KEYWORD_RULES) {
+    if (!rule.re.test(combined)) continue;
+    if (seen.has(rule.term)) continue;
+    seen.add(rule.term);
+    if (rule.group === 'scene' && sceneTerms.length < 2) {
+      sceneTerms.push(rule.term);
+    } else if (rule.group === 'light' && lightTerms.length < 2) {
+      lightTerms.push(rule.term);
+    } else if (rule.group === 'vibe' && vibeTerms.length < 1) {
+      vibeTerms.push(rule.term);
+    }
+  }
+
+  let picked = [...sceneTerms, ...lightTerms, ...vibeTerms];
+
+  // 若规则词较少，从中文 DNA 片段提取高信息量短词补充
+  if (picked.length < 2) {
+    const rawPieces = [dna.environmentTexture, dna.lightingAndColor, dna.poseAndMood]
+      .filter(Boolean)
+      .join(' ')
+      .split(/[，,、。；;·/|()（）\s]+/)
+      .map((s) => s.replace(/[^\u4e00-\u9fa5]/g, '').trim())
+      .filter((s) => s.length >= 2 && s.length <= 5 && !DNA_STOP_PHRASES_RE.test(s));
+
+    for (const piece of rawPieces) {
+      if (picked.length >= 3) break;
+      if (seen.has(piece) || NON_REAL_PHOTO_TITLE_RE.test(piece)) continue;
+      seen.add(piece);
+      picked.push(piece);
+    }
+  }
+
+  if (picked.length === 0) return fallbackQuery;
+
+  const hasFilmTerm = picked.some((t) => t.includes('胶片'));
+  const filteredPicked = hasFilmTerm ? picked.filter((t) => t !== '胶片') : picked;
+  const suffix = hasFilmTerm ? '胶片人像 实拍' : '人像 实拍';
+
+  const parts = [personaProfile.genderPrefix, ...filteredPicked.slice(0, 4), suffix].filter(Boolean);
+  return dedupeSpaceWords(parts.join(' '));
+}
+
+function unwrapProxyImageUrl(rawUrl: string): string {
+  const clean = (rawUrl || '').trim();
+  if (!clean.startsWith('/api/photo-feed/proxy-image?')) return clean;
+  try {
+    const parsed = new URL(clean, 'http://localhost');
+    const inner = parsed.searchParams.get('url');
+    return inner && /^https?:\/\//i.test(inner) ? inner : clean;
+  } catch {
+    return clean;
+  }
+}
+
+export interface SimilarPhotoByImageDeps extends RealPhotoFeedDeps {
+  extractReferenceDnaFn?: typeof extractReferencePhotoDna;
+  importFromUrlFn?: typeof importReferenceImageFromUrl;
+  searchFeedFn?: typeof searchRealPhotoFeed;
+  settingsOverride?: ProviderSettings;
+}
+
+/**
+ * 以图反搜全网同类真拍（0 生图额度消耗）：
+ * - 支持 /media/、/lookbook/、data:image/ 或外部 http(s) 图片 URL；
+ * - 外部 URL 走 SSRF 安全 importReferenceImageFromUrl；
+ * - 调用 extractReferencePhotoDna 拆解 4 维摄影基因，模型不可用时优雅降级到人设默认高审美词；
+ * - 推导干净简洁的中文高审美摄影词并召回同氛围高清真人实拍图流。
+ */
+export async function findSimilarRealPhotosByImage(
+  input: {
+    imageUrl: string;
+    persona?: PersonaEntity | null;
+    limit?: number;
+  },
+  deps: SimilarPhotoByImageDeps = {}
+): Promise<SimilarPhotoFeedResult> {
+  const rawImageUrl = unwrapProxyImageUrl(input.imageUrl || '');
+  if (!rawImageUrl) {
+    throw new Error('请提供要反搜同类的参考图地址');
+  }
+
+  const limit = Math.max(1, Math.min(48, Math.round(Number(input.limit) || 24)));
+  const personaProfile = buildPersonaFeedProfile(input.persona, deps.channelsDir);
+
+  let analyzableUrl = rawImageUrl;
+  if (/^https?:\/\//i.test(rawImageUrl)) {
+    const importFn = deps.importFromUrlFn || importReferenceImageFromUrl;
+    try {
+      const imported = await importFn({
+        url: rawImageUrl,
+        saveToCollection: false,
+        sourceType: 'web',
+      });
+      analyzableUrl = imported.imageUrl;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (/安全拦截|无效的图片链接|非安全协议/.test(msg)) {
+        throw err;
+      }
+      analyzableUrl = '';
+    }
+  }
+
+  let dna: PhotoReferenceDna | null = null;
+  if (analyzableUrl) {
+    const extractFn = deps.extractReferenceDnaFn || extractReferencePhotoDna;
+    const settings = deps.settingsOverride || getEffectiveSettings();
+    try {
+      dna = await extractFn({
+        imageUrl: analyzableUrl,
+        settings,
+      });
+    } catch {
+      dna = null;
+    }
+  }
+
+  const derivedQuery = deriveChinesePhotoQueryFromDna(dna, personaProfile);
+  const dnaSummary = formatReferenceDnaSummary(dna);
+
+  const searchFn = deps.searchFeedFn || searchRealPhotoFeed;
+  const feedRes = await searchFn(
+    {
+      persona: input.persona,
+      query: derivedQuery,
+      page: 1,
+      limit,
+    },
+    deps
+  );
+
+  return {
+    items: feedRes.items,
+    derivedQuery,
+    dnaSummary,
+    source: feedRes.source,
+  };
+}
+
+// ==================== 今日灵感精选 3 卡（按人设 + 日期当日内存缓存） ====================
+
+const DAILY_PICK_TAGLINES = [
+  '一套今日穿搭，拍出从午后到傍晚的连贯生活切片',
+  '高成片率真实自然光，换脸即出松弛感大片',
+  '原相机呼吸感抓拍，最契合人设的今日出片灵感',
+];
+
+const dailyPhotoPicksCache = new Map<string, { date: string; picks: DailyPhotoPickCard[] }>();
+
+export function clearDailyPhotoPicksCache(): void {
+  dailyPhotoPicksCache.clear();
+}
+
+function formatDateKey(nowDate?: Date | string): string {
+  if (typeof nowDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(nowDate.trim())) {
+    return nowDate.trim();
+  }
+  const d = nowDate instanceof Date ? nowDate : new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function stableHashInt(seed: string): number {
+  const hex = crypto.createHash('sha256').update(seed).digest('hex').slice(0, 8);
+  return parseInt(hex, 16) >>> 0;
+}
+
+export interface DailyPhotoPicksDeps extends RealPhotoFeedDeps {
+  searchFeedFn?: typeof searchRealPhotoFeed;
+  nowDate?: Date | string;
+}
+
+/**
+ * 今日懒人灵感 3 卡：
+ * - 按人设专属推荐频道与当天日期（YYYY-MM-DD）稳定选出 3 个差异化高审美真实人像主题；
+ * - 并行拉取各主题 Top 1 高清真人封面图，带按 `personaId + YYYY-MM-DD` 的当日内存缓存；
+ * - 任一主题搜图失败时自动降级到本地 Lookbook 兜底，永远保证稳定产出 3 张卡片。
+ */
+export async function getDailyPhotoPicksForPersona(
+  persona?: PersonaEntity | null,
+  deps: DailyPhotoPicksDeps = {}
+): Promise<{ date: string; picks: DailyPhotoPickCard[] }> {
+  const dateKey = formatDateKey(deps.nowDate);
+  const personaKey = persona?.id || 'guest';
+  const cacheKey = `${personaKey}::${dateKey}`;
+
+  if (!deps.bypassCache) {
+    const cached = dailyPhotoPicksCache.get(cacheKey);
+    if (cached) {
+      return {
+        date: cached.date,
+        picks: cached.picks.map((p) => ({ ...p })),
+      };
+    }
+  }
+
+  const personaProfile = buildPersonaFeedProfile(persona, deps.channelsDir);
+  const candidatePool: PhotoChannelTopic[] = [...personaProfile.personalizedChannel.topics];
+
+  if (candidatePool.length < 3) {
+    const channels = loadPhotoChannels(deps.channelsDir);
+    const seenLabels = new Set(candidatePool.map((t) => t.label));
+    for (const ch of channels) {
+      for (const tp of ch.topics) {
+        if (seenLabels.has(tp.label)) continue;
+        seenLabels.add(tp.label);
+        candidatePool.push({
+          ...tp,
+          query: pickTopicQueryForGender(tp, personaProfile.gender),
+        });
+        if (candidatePool.length >= 6) break;
+      }
+      if (candidatePool.length >= 6) break;
+    }
+  }
+
+  const offset =
+    candidatePool.length > 0 ? stableHashInt(`${personaKey}::${dateKey}`) % candidatePool.length : 0;
+  const selectedTopics: PhotoChannelTopic[] = [];
+  const usedLabels = new Set<string>();
+
+  for (let i = 0; i < candidatePool.length && selectedTopics.length < 3; i += 1) {
+    const idx = (offset + i * 2) % candidatePool.length;
+    const tp = candidatePool[idx];
+    if (!tp || usedLabels.has(tp.label)) continue;
+    usedLabels.add(tp.label);
+    selectedTopics.push(tp);
+  }
+  for (let i = 0; i < candidatePool.length && selectedTopics.length < 3; i += 1) {
+    const tp = candidatePool[i];
+    if (!tp || usedLabels.has(tp.label)) continue;
+    usedLabels.add(tp.label);
+    selectedTopics.push(tp);
+  }
+
+  // 极端空目录保底
+  while (selectedTopics.length < 3) {
+    const n = selectedTopics.length + 1;
+    selectedTopics.push({
+      id: `daily-fallback-${n}`,
+      label: n === 1 ? '午后咖啡窗边' : n === 2 ? '街角胶片漫步' : '日落自然光人像',
+      query: personaProfile.subjectQualifier,
+    });
+  }
+
+  const fallbackLookbook = loadPhotoLookbookItems(deps.lookbookDir);
+  const searchFn = deps.searchFeedFn || searchRealPhotoFeed;
+
+  const picks = await Promise.all(
+    selectedTopics.slice(0, 3).map(async (topic, idx): Promise<DailyPhotoPickCard> => {
+      let previewUrl = '';
+      let sourceUrl = '';
+      try {
+        const res = await searchFn(
+          {
+            persona,
+            query: topic.query,
+            page: 1,
+            limit: 4,
+          },
+          deps
+        );
+        const top = res.items?.[0];
+        if (top && top.previewUrl && top.sourceUrl) {
+          previewUrl = top.previewUrl;
+          sourceUrl = top.sourceUrl;
+        }
+      } catch {
+        // graceful fallback below
+      }
+
+      if (!previewUrl || !sourceUrl) {
+        const lb = fallbackLookbook[idx % Math.max(1, fallbackLookbook.length)];
+        previewUrl = lb?.imageUrl || '/lookbook/cafe-window.jpg';
+        sourceUrl = lb?.imageUrl || '/lookbook/cafe-window.jpg';
+      }
+
+      const isStoryline = idx === 0;
+      const recommendedShots: 2 | 4 | 6 = 4;
+      const title = topic.label;
+      const tagline = DAILY_PICK_TAGLINES[idx] || DAILY_PICK_TAGLINES[1]!;
+
+      return {
+        id: `daily-${dateKey}-${idx + 1}-${topic.id}`,
+        title,
+        tagline,
+        topicLabel: topic.label,
+        query: topic.query,
+        previewUrl,
+        sourceUrl,
+        recommendedShots,
+        storylineMode: isStoryline,
+      };
+    })
+  );
+
+  const result = { date: dateKey, picks };
+  if (!deps.bypassCache) {
+    // 清理过期日期，保持缓存轻盈
+    if (dailyPhotoPicksCache.size > 64) {
+      const oldestKey = dailyPhotoPicksCache.keys().next().value;
+      if (oldestKey !== undefined) dailyPhotoPicksCache.delete(oldestKey);
+    }
+    dailyPhotoPicksCache.set(cacheKey, result);
+  }
+
+  return {
+    date: result.date,
+    picks: result.picks.map((p) => ({ ...p })),
+  };
 }

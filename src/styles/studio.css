@@ -18215,3 +18215,556 @@ button {
     max-height: 240px;
   }
 }
+
+/* ==================== 场景写真 V3 第二阶段：情绪板 / 故事线 / 以图反搜 / 今日 3 灵感卡 ==================== */
+
+/* 今日懒人 3 灵感卡（仅默认「为 TA 推荐」展示，紧凑单排 ~76px） */
+.ps-daily-picks-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.ps-daily-pick-card {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  height: 74px;
+  padding: 8px 12px 8px 8px;
+  border-radius: 14px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  cursor: pointer;
+  transition: transform 0.2s var(--ease-silk), border-color 0.2s ease, box-shadow 0.2s ease;
+  min-width: 0;
+}
+
+.ps-daily-pick-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--border-strong);
+  box-shadow: 0 12px 24px -16px rgba(24, 21, 18, 0.25);
+}
+
+[data-theme='darkroom'] .ps-daily-pick-card:hover {
+  border-color: rgba(235, 208, 148, 0.36);
+  box-shadow: 0 14px 28px -14px rgba(0, 0, 0, 0.7);
+}
+
+.ps-daily-pick-thumb {
+  width: 56px;
+  height: 56px;
+  border-radius: 10px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--bg-surface-soft);
+}
+
+.ps-daily-pick-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ps-daily-pick-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ps-daily-pick-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-daily-pick-story-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(212, 168, 72, 0.16);
+  color: #9a6d12;
+}
+
+[data-theme='darkroom'] .ps-daily-pick-story-tag {
+  background: rgba(235, 208, 148, 0.18);
+  color: #ebd094;
+}
+
+.ps-daily-pick-tagline {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-daily-pick-cta {
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.ps-daily-pick-card:hover .ps-daily-pick-cta {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
+  border-color: transparent;
+}
+
+[data-theme='darkroom'] .ps-daily-pick-card:hover .ps-daily-pick-cta {
+  background: #ebd094;
+  color: #16130f;
+}
+
+/* 瀑布流卡片：左上角多图情绪板圆形选框（未选时仅 Hover 可见，零首屏噪音） */
+.ps-feed-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ps-feed-moodboard-check {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.72);
+  background: rgba(18, 16, 14, 0.44);
+  backdrop-filter: blur(8px);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+}
+
+.ps-feed-moodboard-check:hover {
+  transform: scale(1.08);
+  background: rgba(18, 16, 14, 0.72);
+}
+
+.ps-feed-moodboard-check.selected {
+  background: #ebd094;
+  border-color: #fff6dc;
+  color: #16130f;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.ps-feed-card.is-moodboard-selected {
+  box-shadow: 0 0 0 2.5px #d4a848, 0 14px 28px -14px rgba(24, 21, 18, 0.32);
+}
+
+.ps-feed-card.is-moodboard-selected .ps-feed-card-overlay {
+  opacity: 1;
+  background: linear-gradient(
+    to bottom,
+    rgba(16, 14, 12, 0.22) 0%,
+    rgba(16, 14, 12, 0) 32%,
+    rgba(16, 14, 12, 0) 70%,
+    rgba(16, 14, 12, 0.32) 100%
+  );
+}
+
+.ps-feed-card.is-moodboard-selected:not(:hover) .ps-feed-mimic-pill {
+  opacity: 0;
+}
+
+.ps-feed-scroll.has-moodboard-dock {
+  padding-bottom: 88px;
+}
+
+/* 底部居中毛玻璃情绪板悬浮条 */
+.ps-moodboard-dock {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 35;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px 8px 16px;
+  border-radius: 999px;
+  background: rgba(252, 249, 242, 0.92);
+  border: 1px solid rgba(24, 21, 18, 0.14);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 18px 42px -12px rgba(20, 17, 13, 0.34);
+  max-width: calc(100% - 32px);
+}
+
+[data-theme='darkroom'] .ps-moodboard-dock {
+  background: rgba(24, 21, 17, 0.92);
+  border-color: rgba(235, 208, 148, 0.3);
+  box-shadow: 0 22px 48px -10px rgba(0, 0, 0, 0.85);
+}
+
+.ps-moodboard-dock-label {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.ps-moodboard-dock-label strong {
+  color: var(--ink-primary);
+}
+
+.ps-moodboard-dock-thumbs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ps-moodboard-dock-thumb {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  overflow: visible;
+}
+
+.ps-moodboard-dock-thumb img {
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+  object-fit: cover;
+  display: block;
+  border: 1px solid var(--border-strong);
+}
+
+.ps-moodboard-dock-rm {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: none;
+  background: #1d1a16;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ps-moodboard-dock-cta {
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: none;
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform 0.16s ease, opacity 0.16s ease;
+}
+
+.ps-moodboard-dock-cta:hover {
+  transform: translateY(-1px);
+}
+
+[data-theme='darkroom'] .ps-moodboard-dock-cta {
+  background: linear-gradient(135deg, #f5e6c4 0%, #e7c67e 100%);
+  color: #16130f;
+}
+
+.ps-moodboard-dock-clear {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ps-moodboard-dock-clear:hover {
+  color: var(--ink-primary);
+}
+
+/* 以图反搜全网同类真拍状态条 */
+.ps-feed-similar-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+}
+
+.ps-feed-similar-thumb {
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--border-hairline);
+}
+
+.ps-feed-similar-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ps-feed-similar-main {
+  font-size: 12.5px;
+  color: var(--ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-feed-similar-sub {
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-feed-similar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ps-feed-similar-back-btn {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface-soft);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ps-feed-similar-back-btn:hover {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
+  border-color: transparent;
+}
+
+/* QuickMimicModal：单图底部操作区（收藏灵感 + 找全网同类真拍） */
+.ps-v3-mimic-img-actions {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ps-v3-mimic-action-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 31px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(18, 16, 14, 0.64);
+  backdrop-filter: blur(10px);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.16s ease, transform 0.16s ease;
+}
+
+.ps-v3-mimic-action-pill:hover:not(:disabled) {
+  background: rgba(18, 16, 14, 0.84);
+  transform: translateY(-1px);
+}
+
+.ps-v3-mimic-action-pill.saved {
+  color: #ffd166;
+  border-color: rgba(255, 209, 102, 0.52);
+}
+
+/* QuickMimicModal：2 拼 / 3 拼情绪板预览 */
+.ps-v3-moodboard-grid {
+  width: 100%;
+  height: 100%;
+  max-height: 560px;
+  display: grid;
+  gap: 10px;
+}
+
+.ps-v3-moodboard-grid.count-2 {
+  grid-template-columns: 1fr 1fr;
+}
+
+.ps-v3-moodboard-grid.count-3 {
+  grid-template-columns: 1.12fr 1fr;
+  grid-template-rows: 1fr 1fr;
+}
+
+.ps-v3-moodboard-grid.count-3 .ps-v3-moodboard-tile:first-child {
+  grid-row: 1 / 3;
+}
+
+.ps-v3-moodboard-tile {
+  position: relative;
+  border-radius: 14px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.08);
+  min-height: 160px;
+}
+
+.ps-v3-moodboard-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ps-v3-moodboard-badge {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(18, 16, 14, 0.68);
+  backdrop-filter: blur(8px);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ps-v3-moodboard-rm {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(18, 16, 14, 0.62);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ps-v3-moodboard-rm:hover {
+  background: rgba(18, 16, 14, 0.88);
+}
+
+/* 一日生活故事线轻切换与提示 */
+.ps-v3-storyline-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ps-v3-storyline-pill:not(.active) {
+  color: #7a4f06;
+  font-weight: 600;
+  border-color: rgba(160, 108, 16, 0.28);
+  background: rgba(212, 168, 72, 0.08);
+}
+
+.ps-v3-storyline-pill:not(.active):hover:not(:disabled) {
+  color: #5c3a02;
+  border-color: rgba(160, 108, 16, 0.48);
+  background: rgba(212, 168, 72, 0.14);
+}
+
+[data-theme='darkroom'] .ps-v3-storyline-pill:not(.active) {
+  color: #ebd094;
+  border-color: rgba(235, 208, 148, 0.28);
+  background: rgba(235, 208, 148, 0.08);
+}
+
+[data-theme='darkroom'] .ps-v3-storyline-pill:not(.active):hover:not(:disabled) {
+  color: #f6e4b8;
+  border-color: rgba(235, 208, 148, 0.45);
+  background: rgba(235, 208, 148, 0.14);
+}
+
+.ps-v3-storyline-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-muted);
+}
+
+/* 暗房与相册里的温和「故事线」角标 */
+.ps-storyline-badge-pill {
+  background: rgba(212, 168, 72, 0.2) !important;
+  color: #8c600b !important;
+  border-color: rgba(212, 168, 72, 0.42) !important;
+}
+
+[data-theme='darkroom'] .ps-storyline-badge-pill {
+  background: rgba(235, 208, 148, 0.2) !important;
+  color: #ebd094 !important;
+  border-color: rgba(235, 208, 148, 0.4) !important;
+}
+
+.ps-album-title-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ps-album-story-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: rgba(212, 168, 72, 0.16);
+  color: #9a6d12;
+}
+
+[data-theme='darkroom'] .ps-album-story-tag {
+  background: rgba(235, 208, 148, 0.18);
+  color: #ebd094;
+}
+
+@media (max-width: 980px) {
+  .ps-daily-picks-row {
+    grid-template-columns: 1fr;
+  }
+}

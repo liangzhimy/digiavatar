@@ -59,6 +59,7 @@ export interface PhotoShootReferenceSlot {
     | 'face_angle_ref'
     | 'gnm_pose_prior'
     | 'style_ref'
+    | 'moodboard_ref'
     | 'outfit_look'
     | 'product';
   label: string;
@@ -72,6 +73,7 @@ const SLOT_PRIORITY: Record<PhotoShootReferenceSlot['kind'], number> = {
   face_lock: 100,
   product: 90,
   style_ref: 80,
+  moodboard_ref: 78,
   outfit_look: 70,
   face_angle_ref: 60,
   gnm_pose_prior: 50,
@@ -331,6 +333,7 @@ const shotPlanRefSchema = z.object({
     'face_angle_ref',
     'gnm_pose_prior',
     'style_ref',
+    'moodboard_ref',
     'outfit_look',
     'product',
   ]),
@@ -521,6 +524,7 @@ function coerceAspectRatio(raw: unknown, fallback: AspectRatio = '9:16'): Aspect
 export function buildPhotoShootReferenceSlots(params: {
   persona: PersonaEntity;
   styleReferenceImageUrl?: string;
+  extraStyleReferenceUrls?: string[];
   styleReferenceMode?: PhotoReferenceFusionMode;
   outfitVariantId?: string;
   productImageUrl?: string;
@@ -564,6 +568,23 @@ export function buildPhotoShootReferenceSlots(params: {
           : '实拍氛围参考图（原创重构模式：仅提取真实光线、色温影调、镜头透视与松弛空气感，重新生成新穿搭与新构图，严禁照搬原人物或水印）',
       imageUrl: cleanStyleRefUrl,
     });
+  }
+
+  if (Array.isArray(params.extraStyleReferenceUrls) && params.extraStyleReferenceUrls.length > 0) {
+    let moodboardCount = 0;
+    for (const rawUrl of params.extraStyleReferenceUrls) {
+      if (moodboardCount >= 2) break;
+      const cleanExtra = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+      if (!cleanExtra || seenUrls.has(cleanExtra)) continue;
+      seenUrls.add(cleanExtra);
+      moodboardCount += 1;
+      slots.push({
+        index: slots.length + 1,
+        kind: 'moodboard_ref',
+        label: `情绪板补充参考图 ${moodboardCount}（抽取光影色温、穿搭松弛感或空间构图层次与主参考图有机融合，严禁拼贴或借用原图人脸与水印）`,
+        imageUrl: cleanExtra,
+      });
+    }
   }
 
   if (params.outfitVariantId) {
@@ -618,6 +639,7 @@ export function buildPhotoShootDirectorContext(params: {
   directorStrategy?: PhotoShootDirectorStrategy;
   styleReferenceMode?: PhotoReferenceFusionMode;
   styleReferenceDna?: PhotoReferenceDna | null;
+  storylineMode?: boolean;
   gnmAngleProfile?: GnmPhotogenicAngleProfile | null;
   candidStoryMode?: boolean;
   availableMultiviewAngles?: string[];
@@ -638,13 +660,16 @@ export function buildPhotoShootDirectorContext(params: {
   realismSkill: PhotoRealismSkillMetadata | null;
   directorStrategy: PhotoShootDirectorStrategy;
 } {
-  const hasStyleRef = params.slots.some((s) => s.kind === 'style_ref');
+  const hasMoodboardRefs = params.slots.some((s) => s.kind === 'moodboard_ref');
+  const hasStyleRef = params.slots.some((s) => s.kind === 'style_ref') || hasMoodboardRefs;
   const hasGnmSlots = params.slots.some(
     (s) => s.kind === 'face_angle_ref' || s.kind === 'gnm_pose_prior'
   );
   const directorStrategy = resolvePhotoShootDirectorStrategy(params.directorStrategy);
   const scopes = ['generation'];
   if (hasStyleRef) scopes.push('reference-fusion');
+  if (hasMoodboardRefs) scopes.push('moodboard');
+  if (params.storylineMode) scopes.push('storyline');
   if (directorStrategy === 'structured_plan') scopes.push('shot-plan');
   if (params.gnmAngleProfile || params.candidStoryMode || hasGnmSlots) {
     scopes.push('gnm-guidance');
@@ -738,8 +763,13 @@ export function buildPhotoShootDirectorContext(params: {
       ? {
           mode: normalizePhotoReferenceFusionMode(params.styleReferenceMode),
           dna: params.styleReferenceDna || undefined,
+          moodboardCount: hasMoodboardRefs
+            ? params.slots.filter((s) => s.kind === 'style_ref' || s.kind === 'moodboard_ref')
+                .length
+            : undefined,
         }
       : undefined,
+    storylineMode: params.storylineMode || undefined,
     gnmAngleProfile: params.gnmAngleProfile || undefined,
     candidStoryMode: params.candidStoryMode || undefined,
     availableMultiviewAngles:
@@ -785,6 +815,7 @@ export async function planPhotoShootPrompt(params: {
   directorStrategy?: PhotoShootDirectorStrategy;
   styleReferenceMode?: PhotoReferenceFusionMode;
   styleReferenceDna?: PhotoReferenceDna | null;
+  storylineMode?: boolean;
   gnmAngleProfile?: GnmPhotogenicAngleProfile | null;
   candidStoryMode?: boolean;
   availableMultiviewAngles?: string[];
@@ -807,6 +838,7 @@ export async function planPhotoShootPrompt(params: {
     directorStrategy: params.directorStrategy,
     styleReferenceMode: params.styleReferenceMode,
     styleReferenceDna: params.styleReferenceDna,
+    storylineMode: params.storylineMode,
     gnmAngleProfile: params.gnmAngleProfile,
     candidStoryMode: params.candidStoryMode,
     availableMultiviewAngles: params.availableMultiviewAngles,
@@ -1160,6 +1192,7 @@ export function buildMultiShotPhotoDirectorContext(params: {
   directorStrategy?: PhotoShootDirectorStrategy;
   styleReferenceMode?: PhotoReferenceFusionMode;
   styleReferenceDna?: PhotoReferenceDna | null;
+  storylineMode?: boolean;
   gnmAngleProfile?: GnmPhotogenicAngleProfile | null;
   candidStoryMode?: boolean;
   availableMultiviewAngles?: string[];
@@ -1181,13 +1214,16 @@ export function buildMultiShotPhotoDirectorContext(params: {
   realismSkill: PhotoRealismSkillMetadata | null;
   directorStrategy: PhotoShootDirectorStrategy;
 } {
-  const hasStyleRef = params.slots.some((s) => s.kind === 'style_ref');
+  const hasMoodboardRefs = params.slots.some((s) => s.kind === 'moodboard_ref');
+  const hasStyleRef = params.slots.some((s) => s.kind === 'style_ref') || hasMoodboardRefs;
   const hasGnmSlots = params.slots.some(
     (s) => s.kind === 'face_angle_ref' || s.kind === 'gnm_pose_prior'
   );
   const directorStrategy = resolvePhotoShootDirectorStrategy(params.directorStrategy);
   const scopes = ['multishot'];
   if (hasStyleRef) scopes.push('reference-fusion');
+  if (hasMoodboardRefs) scopes.push('moodboard');
+  if (params.storylineMode) scopes.push('storyline');
   if (directorStrategy === 'structured_plan') scopes.push('shot-plan');
   if (params.gnmAngleProfile || params.candidStoryMode || hasGnmSlots) {
     scopes.push('gnm-guidance');
@@ -1277,8 +1313,13 @@ export function buildMultiShotPhotoDirectorContext(params: {
       ? {
           mode: normalizePhotoReferenceFusionMode(params.styleReferenceMode),
           dna: params.styleReferenceDna || undefined,
+          moodboardCount: hasMoodboardRefs
+            ? params.slots.filter((s) => s.kind === 'style_ref' || s.kind === 'moodboard_ref')
+                .length
+            : undefined,
         }
       : undefined,
+    storylineMode: params.storylineMode || undefined,
     gnmAngleProfile: params.gnmAngleProfile || undefined,
     candidStoryMode: params.candidStoryMode || undefined,
     availableMultiviewAngles:
@@ -1351,6 +1392,7 @@ export async function planMultiShotPhotoShoot(params: {
   directorStrategy?: PhotoShootDirectorStrategy;
   styleReferenceMode?: PhotoReferenceFusionMode;
   styleReferenceDna?: PhotoReferenceDna | null;
+  storylineMode?: boolean;
   gnmAngleProfile?: GnmPhotogenicAngleProfile | null;
   candidStoryMode?: boolean;
   availableMultiviewAngles?: string[];
@@ -1379,6 +1421,7 @@ export async function planMultiShotPhotoShoot(params: {
     directorStrategy: params.directorStrategy,
     styleReferenceMode: params.styleReferenceMode,
     styleReferenceDna: params.styleReferenceDna,
+    storylineMode: params.storylineMode,
     gnmAngleProfile: params.gnmAngleProfile,
     candidStoryMode: params.candidStoryMode,
     availableMultiviewAngles: params.availableMultiviewAngles,

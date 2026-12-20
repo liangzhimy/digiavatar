@@ -42,6 +42,7 @@ import type {
   CharacterRefinePart,
   CharacterStandardId,
   ColabPhotoRefinerStatus,
+  DailyPhotoPickCard,
   GnmIdentityPackStatusResponse,
   IpAssetHubResponse,
   IpAssetKind,
@@ -83,6 +84,7 @@ import type {
   PhotoSceneTemplatePublic,
   PromoConfig,
   RealPhotoFeedSearchResult,
+  SimilarPhotoFeedResult,
   RefineReferenceAttachment,
   StageActionTemplatePublic,
   StageCommandPriority,
@@ -169,6 +171,23 @@ export const api = {
         ? `/api/photo-feed/channels?personaId=${encodeURIComponent(personaId)}`
         : '/api/photo-feed/channels'
     ),
+
+  getDailyPhotoPicks: (personaId?: string) =>
+    requestJson<{ date: string; picks: DailyPhotoPickCard[] }>(
+      personaId
+        ? `/api/photo-feed/daily-picks?personaId=${encodeURIComponent(personaId)}`
+        : '/api/photo-feed/daily-picks'
+    ),
+
+  findSimilarPhotosByImage: (payload: {
+    imageUrl: string;
+    personaId?: string;
+    limit?: number;
+  }) =>
+    requestJson<SimilarPhotoFeedResult>('/api/photo-feed/similar-by-image', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   searchRealPhotoFeed: (params: {
     personaId?: string;
@@ -279,7 +298,9 @@ export const api = {
     shotCount?: number;
     realismSkillId?: string;
     styleReferenceImageUrl?: string;
+    extraStyleReferenceUrls?: string[];
     styleReferenceMode?: PhotoReferenceFusionMode;
+    storylineMode?: boolean;
     useGnm3dGuidance?: boolean;
     candidStoryMode?: boolean;
   }) =>
@@ -354,7 +375,9 @@ export const api = {
     productImageUrl?: string;
     productName?: string;
     styleReferenceImageUrl?: string;
+    extraStyleReferenceUrls?: string[];
     styleReferenceMode?: PhotoReferenceFusionMode;
+    storylineMode?: boolean;
     realismSkillId?: string;
     colabRefinerStrength?: PhotoRealismRefinerStrength;
     useGnm3dGuidance?: boolean;

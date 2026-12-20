@@ -718,6 +718,25 @@ export interface PhotoFeedChannelsResponse {
   personaSummary?: PersonaFeedSummary;
 }
 
+export interface DailyPhotoPickCard {
+  id: string;
+  title: string;
+  tagline: string;
+  topicLabel: string;
+  query: string;
+  previewUrl: string;
+  sourceUrl: string;
+  recommendedShots: 2 | 4 | 6;
+  storylineMode: boolean;
+}
+
+export interface SimilarPhotoFeedResult {
+  items: RealPhotoFeedItem[];
+  derivedQuery: string;
+  dnaSummary?: string;
+  source: string;
+}
+
 export interface IpPhotoShootEntity {
   id: string;
   personaId: string;
@@ -735,8 +754,10 @@ export interface IpPhotoShootEntity {
   productImageUrl?: string;
   productName?: string;
   styleReferenceImageUrl?: string;
+  extraStyleReferenceUrls?: string[];
   styleReferenceMode?: PhotoReferenceFusionMode;
   styleReferenceSummary?: string;
+  storylineMode?: boolean;
   visualStyle?: PersonaVisualStyle;
   realismSkillId?: string;
   realismSkillName?: string;

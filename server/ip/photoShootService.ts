@@ -460,6 +460,31 @@ export async function generateAndSavePhotoCampaigns(
  * 自由想法裂变预览：用户输入一句话想法，由多镜导演 Agent 裂变为 N 张不同景别/背景/动作的分镜草案
  * （仅返回创作者可读字段，零底层工程提示词泄露、0 生图额度消耗）。
  */
+async function normalizeAndPersistExtraStyleRefs(
+  rawUrls?: string[],
+  primaryUrl?: string
+): Promise<string[]> {
+  if (!Array.isArray(rawUrls) || rawUrls.length === 0) return [];
+  const seen = new Set<string>();
+  const cleanPrimary = (primaryUrl || '').trim();
+  if (cleanPrimary) seen.add(cleanPrimary);
+
+  const out: string[] = [];
+  for (const item of rawUrls) {
+    if (out.length >= 2) break;
+    let clean = typeof item === 'string' ? item.trim() : '';
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    if (clean.startsWith('data:image/')) {
+      clean = await saveDataUrlToMedia(clean, 'shoot-moodboard-ref');
+      if (seen.has(clean)) continue;
+      seen.add(clean);
+    }
+    out.push(clean);
+  }
+  return out;
+}
+
 export async function previewPhotoIdeaShots(
   input: {
     personaId: string;
@@ -471,7 +496,9 @@ export async function previewPhotoIdeaShots(
     shotCount?: number;
     realismSkillId?: string;
     styleReferenceImageUrl?: string;
+    extraStyleReferenceUrls?: string[];
     styleReferenceMode?: PhotoReferenceFusionMode;
+    storylineMode?: boolean;
     useGnm3dGuidance?: boolean;
     candidStoryMode?: boolean;
   },
@@ -488,11 +515,19 @@ export async function previewPhotoIdeaShots(
 
   const ideaBrief = (input.ideaBrief || '').trim();
   const scene = input.sceneId ? getPhotoSceneTemplateById(input.sceneId) : null;
-  const styleReferenceImageUrl = (input.styleReferenceImageUrl || '').trim() || undefined;
-  const styleReferenceMode = styleReferenceImageUrl
+  let styleReferenceImageUrl = (input.styleReferenceImageUrl || '').trim() || undefined;
+  if (styleReferenceImageUrl && styleReferenceImageUrl.startsWith('data:image/')) {
+    styleReferenceImageUrl = await saveDataUrlToMedia(styleReferenceImageUrl, 'shoot-style-ref');
+  }
+  const extraStyleReferenceUrls = await normalizeAndPersistExtraStyleRefs(
+    input.extraStyleReferenceUrls,
+    styleReferenceImageUrl
+  );
+  const hasAnyStyleRef = Boolean(styleReferenceImageUrl || extraStyleReferenceUrls.length > 0);
+  const styleReferenceMode = hasAnyStyleRef
     ? normalizePhotoReferenceFusionMode(input.styleReferenceMode)
     : undefined;
-  if (!ideaBrief && !scene && !styleReferenceImageUrl) {
+  if (!ideaBrief && !scene && !hasAnyStyleRef) {
     throw new Error('请输入一句拍摄想法、上传实拍参考图，或选择一个经典场景种子');
   }
 
@@ -503,10 +538,12 @@ export async function previewPhotoIdeaShots(
       : '9:16';
   const aspectRatio = normalizePhotoAspectRatio(input.aspectRatio, fallbackRatio);
   const candidStoryMode = Boolean(input.candidStoryMode);
+  const storylineMode = Boolean(input.storylineMode);
   const shotCount = candidStoryMode ? 4 : normalizePhotoBatchCount(input.shotCount, 4);
   const slots = buildPhotoShootReferenceSlots({
     persona,
     styleReferenceImageUrl,
+    extraStyleReferenceUrls,
     styleReferenceMode,
   });
 
@@ -535,6 +572,7 @@ export async function previewPhotoIdeaShots(
     realismSkillId: input.realismSkillId,
     styleReferenceMode,
     styleReferenceDna,
+    storylineMode,
     gnmAngleProfile: gnmPack?.status === 'ready' ? gnmPack.anglePreference : null,
     candidStoryMode,
     availableMultiviewAngles,
@@ -1049,7 +1087,9 @@ export interface CreatePhotoShootInput {
   productImageUrl?: string;
   productName?: string;
   styleReferenceImageUrl?: string;
+  extraStyleReferenceUrls?: string[];
   styleReferenceMode?: PhotoReferenceFusionMode;
+  storylineMode?: boolean;
   batchCount?: number;
   realismSkillId?: string;
   directorStrategy?: PhotoShootDirectorStrategy;
@@ -1081,8 +1121,10 @@ interface PreparedShootContext {
   productImageUrl?: string;
   productName?: string;
   styleReferenceImageUrl?: string;
+  extraStyleReferenceUrls?: string[];
   styleReferenceMode?: PhotoReferenceFusionMode;
   styleReferenceDna?: PhotoReferenceDna | null;
+  storylineMode: boolean;
   realismSkillId?: string;
   realismSkillName?: string;
   directorStrategy: PhotoShootDirectorStrategy;
@@ -1139,9 +1181,15 @@ async function prepareShootContext(
   if (styleReferenceImageUrl && styleReferenceImageUrl.startsWith('data:image/')) {
     styleReferenceImageUrl = await saveDataUrlToMedia(styleReferenceImageUrl, 'shoot-style-ref');
   }
-  const styleReferenceMode = styleReferenceImageUrl
+  const extraStyleReferenceUrls = await normalizeAndPersistExtraStyleRefs(
+    input.extraStyleReferenceUrls,
+    styleReferenceImageUrl
+  );
+  const hasAnyStyleRef = Boolean(styleReferenceImageUrl || extraStyleReferenceUrls.length > 0);
+  const styleReferenceMode = hasAnyStyleRef
     ? normalizePhotoReferenceFusionMode(input.styleReferenceMode)
     : undefined;
+  const storylineMode = Boolean(input.storylineMode);
 
   if (
     !scene &&
@@ -1149,7 +1197,7 @@ async function prepareShootContext(
     !campaignTitle &&
     !sceneSetting &&
     plannedShots.length === 0 &&
-    !styleReferenceImageUrl
+    !hasAnyStyleRef
   ) {
     throw new Error('请输入拍摄想法、上传实拍参考图、选择一个 Agent 企划，或选择场景模板');
   }
@@ -1197,6 +1245,7 @@ async function prepareShootContext(
   const slots = buildPhotoShootReferenceSlots({
     persona,
     styleReferenceImageUrl,
+    extraStyleReferenceUrls,
     styleReferenceMode,
     outfitVariantId: input.outfitVariantId,
     productImageUrl,
@@ -1236,11 +1285,17 @@ async function prepareShootContext(
     scene?.name ||
     (customNote
       ? customNote.slice(0, 20)
-      : styleReferenceImageUrl
-        ? '实拍参考图重构'
-        : candidStoryMode
-          ? '连续抓拍微剧情'
-          : '创意多场景写真');
+      : extraStyleReferenceUrls.length > 0
+        ? '多图情绪板融合写真'
+        : styleReferenceImageUrl
+          ? storylineMode
+            ? '一日生活故事线写真'
+            : '实拍参考图重构'
+          : candidStoryMode
+            ? '连续抓拍微剧情'
+            : storylineMode
+              ? '一日生活故事线'
+              : '创意多场景写真');
   const title = `${sceneName}${platform ? ` · ${platform.shortLabel}` : ''}`;
   const contentSignature = computePhotoShootContentSignature({
     sceneId: scene?.id || (input.campaignId ? 'campaign' : 'custom'),
@@ -1249,6 +1304,8 @@ async function prepareShootContext(
     realismSkillId: effectiveRealismId,
     directorStrategy,
     hasStyleReference: Boolean(styleReferenceImageUrl),
+    hasMoodboardRefs: extraStyleReferenceUrls.length > 0,
+    storylineMode,
     styleReferenceMode,
     colabRefinerStrength,
     useGnm3dGuidance,
@@ -1270,7 +1327,9 @@ async function prepareShootContext(
     productImageUrl,
     productName,
     styleReferenceImageUrl,
+    extraStyleReferenceUrls: extraStyleReferenceUrls.length > 0 ? extraStyleReferenceUrls : undefined,
     styleReferenceMode,
+    storylineMode,
     realismSkillId: effectiveRealismId,
     realismSkillName: effectiveRealismName,
     directorStrategy,
@@ -1337,6 +1396,7 @@ async function resolveShotPlans(
       directorStrategy: prep.directorStrategy,
       styleReferenceMode: prep.styleReferenceMode,
       styleReferenceDna: prep.styleReferenceDna,
+      storylineMode: prep.storylineMode,
       gnmAngleProfile,
       candidStoryMode: prep.candidStoryMode,
       availableMultiviewAngles,
@@ -1359,6 +1419,7 @@ async function resolveShotPlans(
     directorStrategy: prep.directorStrategy,
     styleReferenceMode: prep.styleReferenceMode,
     styleReferenceDna: prep.styleReferenceDna,
+    storylineMode: prep.storylineMode,
     gnmAngleProfile,
     candidStoryMode: prep.candidStoryMode,
     availableMultiviewAngles,
@@ -1689,6 +1750,7 @@ async function executePlannedShotsStreamingPipeline(params: {
         directorStrategy: prep.directorStrategy,
         styleReferenceMode: prep.styleReferenceMode,
         styleReferenceDna: prep.styleReferenceDna,
+        storylineMode: prep.storylineMode,
         gnmAngleProfile:
           prep.useGnm3dGuidance && prep.gnmIdentityPack?.status === 'ready'
             ? prep.gnmIdentityPack.anglePreference
@@ -1850,8 +1912,10 @@ export async function createAndGeneratePhotoShoot(
     productImageUrl: prep.productImageUrl,
     productName: prep.productName,
     styleReferenceImageUrl: prep.styleReferenceImageUrl,
+    extraStyleReferenceUrls: prep.extraStyleReferenceUrls,
     styleReferenceMode: prep.styleReferenceMode,
     styleReferenceSummary,
+    storylineMode: prep.storylineMode || undefined,
     visualStyle: prep.persona.profile.visualStyle,
     realismSkillId: prep.realismSkillId,
     realismSkillName: prep.realismSkillName,
@@ -2043,7 +2107,9 @@ export async function startPhotoShootBackgroundJob(
     productImageUrl: prep.productImageUrl,
     productName: prep.productName,
     styleReferenceImageUrl: prep.styleReferenceImageUrl,
+    extraStyleReferenceUrls: prep.extraStyleReferenceUrls,
     styleReferenceMode: prep.styleReferenceMode,
+    storylineMode: prep.storylineMode || undefined,
     visualStyle: prep.persona.profile.visualStyle,
     realismSkillId: prep.realismSkillId,
     realismSkillName: prep.realismSkillName,
@@ -2056,9 +2122,13 @@ export async function startPhotoShootBackgroundJob(
     gnmGuidanceApplied:
       Boolean(prep.useGnm3dGuidance && prep.gnmIdentityPack?.status === 'ready') || undefined,
     contentSignature: prep.contentSignature,
-    directorSummary: prep.styleReferenceImageUrl
-      ? `AI 导演正在解析实拍参考图光影质感，并结合数字人重构 ${prep.batchCount} 张差异化实拍写真…`
-      : `AI 导演正在为「${prep.sceneName}」裂变 ${prep.batchCount} 张差异化场景分镜并并发拍摄…`,
+    directorSummary: prep.extraStyleReferenceUrls?.length
+      ? `AI 导演正在有机融合 ${1 + prep.extraStyleReferenceUrls.length} 张情绪板参考图，${prep.storylineMode ? '按一日生活故事线' : ''}为数字人创作 ${prep.batchCount} 张原创实拍…`
+      : prep.storylineMode
+        ? `AI 导演正在编排同一套今日穿搭的「一日生活故事线」${prep.batchCount} 镜连拍…`
+        : prep.styleReferenceImageUrl
+          ? `AI 导演正在解析实拍参考图光影质感，并结合数字人重构 ${prep.batchCount} 张差异化实拍写真…`
+          : `AI 导演正在为「${prep.sceneName}」裂变 ${prep.batchCount} 张差异化场景分镜并并发拍摄…`,
     plannedShotCount: prep.batchCount,
     completedShotCount: 0,
     failedShotCount: 0,

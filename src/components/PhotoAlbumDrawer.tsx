@@ -331,9 +331,14 @@ export const PhotoAlbumDrawer: React.FC<PhotoAlbumDrawerProps> = ({
                       </div>
 
                       <div className="ps-album-meta">
-                        <span className="ps-history-title" title={sh.title}>
-                          {sh.title}
-                        </span>
+                        <div className="ps-album-title-row">
+                          <span className="ps-history-title" title={sh.title}>
+                            {sh.title}
+                          </span>
+                          {sh.storylineMode && (
+                            <span className="ps-album-story-tag">故事线</span>
+                          )}
+                        </div>
                         <span className="ps-album-sub">
                           {sh.generationStatus === 'generating'
                             ? `拍摄中 ${sh.candidates.length}/${shPlanned}`

@@ -315,6 +315,7 @@ export interface PhotoShootShotPlanReference {
     | 'face_angle_ref'
     | 'gnm_pose_prior'
     | 'style_ref'
+    | 'moodboard_ref'
     | 'outfit_look'
     | 'product';
   role?: string;
@@ -528,6 +529,27 @@ export interface PhotoFeedChannelsResponse {
   personaSummary?: PersonaFeedSummary;
 }
 
+/** 今日懒人灵感精选卡（按人设与日期每日稳定推荐 3 张） */
+export interface DailyPhotoPickCard {
+  id: string;
+  title: string;
+  tagline: string;
+  topicLabel: string;
+  query: string;
+  previewUrl: string;
+  sourceUrl: string;
+  recommendedShots: 2 | 4 | 6;
+  storylineMode: boolean;
+}
+
+/** 以图反搜全网同类真拍返回结构（0 生图额度消耗） */
+export interface SimilarPhotoFeedResult {
+  items: RealPhotoFeedItem[];
+  derivedQuery: string;
+  dnaSummary?: string;
+  source: string;
+}
+
 /** Agent 策划的单个镜头分镜草稿（创作者可读，不含底层工程提示词） */
 export interface PhotoCampaignShotDraft {
   id: string;
@@ -628,8 +650,12 @@ export interface IpPhotoShootEntity {
   productName?: string;
   /** 可选：用于去 AI 感双图重构融合的平台实拍氛围参考图 */
   styleReferenceImageUrl?: string;
+  /** 可选：多图情绪板补充参考图（最多 2 张，与主参考图共最多 3 张） */
+  extraStyleReferenceUrls?: string[];
   styleReferenceMode?: PhotoReferenceFusionMode;
   styleReferenceSummary?: string;
+  /** 是否开启「一日生活故事线连拍」（同套 OOTD + 同一天光线与空间流转） */
+  storylineMode?: boolean;
   visualStyle?: PersonaVisualStyle;
   /** 所选去 AI 感摄影 Skill（默认自动启用 isDefault；传 'none' 表示关闭） */
   realismSkillId?: string;
