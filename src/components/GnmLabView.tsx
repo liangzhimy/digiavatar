@@ -3,6 +3,7 @@ import { api } from '../api/client.js';
 import type { AspectRatio, IpPhotoShootEntity, PersonaEntity } from '../types.js';
 import type {
   GnmLabOverviewResponse,
+  GnmOfflineEngineStatus,
   GnmPoseAnalysisRecord,
   GnmPoseStealRecord,
   GnmStudioCastingRecord,
@@ -11,6 +12,7 @@ import type {
 } from '../types/gnmLab.js';
 import type { IpWorkspaceMode } from './IpHomeView.js';
 import { PersonaSwitcher } from './PersonaSwitcher.js';
+import { StickerOfflineAssetsModal } from './StickerOfflineAssetsModal.js';
 import '../styles/gnmLab.css';
 
 type MainStudioTab = 'director' | 'pose-steal' | 'casting';
@@ -25,6 +27,8 @@ interface GnmLabViewProps {
   onPersonaUpserted: (persona: PersonaEntity, select?: boolean) => void;
   onNavigateWorkspace: (mode: IpWorkspaceMode) => void;
   onNotify: (msg: string) => void;
+  offlineEngineSyncTick?: number;
+  onOfflineAssetsUpdated?: () => void;
 }
 
 const AB_POSE_PRESETS = [
@@ -123,11 +127,17 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
   onPersonaUpserted,
   onNavigateWorkspace,
   onNotify,
+  offlineEngineSyncTick,
+  onOfflineAssetsUpdated,
 }) => {
   const [mainTab, setMainTab] = useState<MainStudioTab>('director');
   const [overview, setOverview] = useState<GnmLabOverviewResponse | null>(null);
+  const [prodOfflineEngine, setProdOfflineEngine] = useState<GnmOfflineEngineStatus | undefined>(
+    undefined
+  );
   const [loadingOverview, setLoadingOverview] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [offlineAssetsModalOpen, setOfflineAssetsModalOpen] = useState(false);
 
   // 高级配置折叠开关（各 Tab 独立、默认全部收起，正常用户只需关注主按钮）
   const [showDirectorAdv, setShowDirectorAdv] = useState(false);
@@ -193,6 +203,7 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
         api.getGnmProductsOverview(),
       ]);
       setOverview(data);
+      setProdOfflineEngine(data.offlineEngine || prodData.offlineEngine);
       setPoseSteals(prodData.poseSteals);
       setWorkerUrlDraft((prev) => prev || data.health.baseUrl || '');
       setActiveTransfer((prev) => prev || data.videoTransfers[0] || null);
@@ -204,9 +215,29 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
     }
   }, []);
 
+  const refreshEngineOverview = useCallback(async () => {
+    try {
+      const [data, prodData] = await Promise.all([
+        api.getGnmLabOverview(),
+        api.getGnmProductsOverview(),
+      ]);
+      setOverview(data);
+      setProdOfflineEngine(data.offlineEngine || prodData.offlineEngine);
+      setPoseSteals(prodData.poseSteals);
+      setWorkerUrlDraft((prev) => prev || data.health.baseUrl || '');
+    } catch {
+      // 静默刷新不打断当前拍摄态
+    }
+  }, []);
+
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
+
+  useEffect(() => {
+    if (!offlineEngineSyncTick) return;
+    void refreshEngineOverview();
+  }, [offlineEngineSyncTick, refreshEngineOverview]);
 
   // 当前角色过滤后的历史记录（切换角色时自动展示该角色自己的作品，绝不串显其他角色）
   const personaPacks = useMemo(() => {
@@ -249,10 +280,45 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
     }
   }, [otherPersonas, personaBId]);
 
-  const isOnline = Boolean(overview?.health.reachable);
+  const offlineEngine = overview?.offlineEngine || prodOfflineEngine;
+  const isOnline = Boolean(overview?.health.reachable || offlineEngine?.remoteOnline);
   const activeIdentityCached = Boolean(
     persona && overview?.identities[persona.id]?.hasIdentityVector
   );
+  const hasLocalPersonaObj = Boolean(
+    persona &&
+      (offlineEngine?.personaObjIds.includes(persona.id) ||
+        overview?.identities[persona.id]?.objUrl)
+  );
+  const canRunDirectorOffline = Boolean(
+    offlineEngine?.ready ||
+      offlineEngine?.rigReady ||
+      hasLocalPersonaObj ||
+      (offlineEngine?.personaObjIds.length ?? 0) > 0 ||
+      (offlineEngine?.staticMoldCount ?? 0) > 0
+  );
+  const rigExpressionCount = offlineEngine?.rigExpressionCount ?? 0;
+  const engineStatusPill = loadingOverview
+    ? { className: '', label: '检测 3D 引擎中…' }
+    : isOnline
+      ? {
+          className: 'online',
+          label: `3D 实时增强在线 · ${overview?.health.gpu || 'NVIDIA L4'}`,
+        }
+      : offlineEngine?.rigReady
+        ? {
+            className: 'offline-ready',
+            label: `本地 3D 引擎就绪 (${rigExpressionCount}/21)`,
+          }
+        : canRunDirectorOffline
+          ? {
+              className: 'offline-ready',
+              label: '本地 3D 就绪 · 补齐 21 表情基',
+            }
+          : {
+              className: 'offline',
+              label: '3D 离线引擎待拉取',
+            };
 
   const handleSelectAbPreset = (presetId: string) => {
     setSelectedAbPresetId(presetId);
@@ -531,18 +597,19 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div
-            className={`gnm-lab-status-pill ${
-              loadingOverview ? '' : isOnline ? 'online' : 'offline'
-            }`}
+          <button
+            type="button"
+            className={`gnm-lab-status-pill gnm-status-pill-btn ${engineStatusPill.className}`}
+            data-testid="lab-engine-status-pill"
+            title="点击管理本地 3D 离线资产与一键拉取 21 表情基"
+            onClick={() => setOfflineAssetsModalOpen(true)}
           >
             <span className="gnm-lab-dot" />
-            {loadingOverview
-              ? '检测 3D 算力中…'
-              : isOnline
-                ? `3D 算力就绪 · ${overview?.health.gpu || 'GPU'}`
-                : '3D 算力离线'}
-          </div>
+            <span>{engineStatusPill.label}</span>
+            <span className="gnm-status-pill-cue" aria-hidden="true">
+              ⚙ 管理
+            </span>
+          </button>
           <button
             type="button"
             className="gnm-text-link"
@@ -646,6 +713,18 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
                   >
                     {trackingVideo ? '正在提取 68 维表情…' : '运行视频演技迁移'}
                   </button>
+                  {!isOnline && (
+                    <div className="gnm-remote-only-tip">
+                      视频演技迁移需临时连接远程 L4 算力，
+                      <button
+                        type="button"
+                        className="gnm-text-link"
+                        onClick={() => setOfflineAssetsModalOpen(true)}
+                      >
+                        去填入隧道地址 →
+                      </button>
+                    </div>
+                  )}
                 </div>
                 <div>
                   {activeTransfer ? (
@@ -678,15 +757,29 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
 
             {frontierTab === 'pose' && (
               <div className="gnm-control-stack">
-                <div>
-                  <button
-                    type="button"
-                    className="gnm-btn primary small"
-                    disabled={!persona || !isOnline || analyzingPose}
-                    onClick={handleAnalyzePose}
-                  >
-                    {analyzingPose ? '体检中…' : `体检「${persona?.name || '当前角色'}」图库角度`}
-                  </button>
+                <div className="gnm-control-stack" style={{ gap: 6 }}>
+                  <div>
+                    <button
+                      type="button"
+                      className="gnm-btn primary small"
+                      disabled={!persona || !isOnline || analyzingPose}
+                      onClick={handleAnalyzePose}
+                    >
+                      {analyzingPose ? '体检中…' : `体检「${persona?.name || '当前角色'}」图库角度`}
+                    </button>
+                  </div>
+                  {!isOnline && (
+                    <div className="gnm-remote-only-tip">
+                      图库机位体检需临时连接远程 L4 算力，
+                      <button
+                        type="button"
+                        className="gnm-text-link"
+                        onClick={() => setOfflineAssetsModalOpen(true)}
+                      >
+                        去填入隧道地址 →
+                      </button>
+                    </div>
+                  )}
                 </div>
                 {activePoseAnalysis && (
                   <div className="gnm-pose-grid">
@@ -783,12 +876,13 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
                 </div>
               )}
 
-              {/* 唯一醒目主按钮 */}
+              {/* 唯一醒目主按钮（本地 3D 离线引擎就绪即可 0 GPU 开拍） */}
               <button
                 type="button"
                 className="gnm-btn primary gnm-cta-hero"
-                disabled={!persona || !isOnline || runningPack}
+                disabled={!persona || (!isOnline && !canRunDirectorOffline) || runningPack}
                 onClick={handleRunStudioPack}
+                data-testid="director-run-pack-btn"
               >
                 {runningPack
                   ? packType === 'ab-arena'
@@ -796,6 +890,18 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
                     : '正在 3D 锁定连拍 4 张 (~45s)…'
                   : `✨ 为「${persona?.name || '角色'}」一键开拍`}
               </button>
+              {!isOnline && !canRunDirectorOffline && (
+                <div className="gnm-remote-only-tip">
+                  需先拉取本地 3D 离线资产或连接远程 L4，
+                  <button
+                    type="button"
+                    className="gnm-text-link"
+                    onClick={() => setOfflineAssetsModalOpen(true)}
+                  >
+                    打开离线 3D 资产中心 →
+                  </button>
+                </div>
+              )}
 
               {/* 高级配置（默认折叠） */}
               <button
@@ -1068,6 +1174,18 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
                   ? '正在复刻爆款神态 (~25s)…'
                   : `🔥 一键复刻给「${persona?.name || '角色'}」`}
               </button>
+              {!isOnline && (
+                <div className="gnm-remote-only-tip">
+                  爆款图 3D 反推需临时连接远程 L4 算力，
+                  <button
+                    type="button"
+                    className="gnm-text-link"
+                    onClick={() => setOfflineAssetsModalOpen(true)}
+                  >
+                    去连接 L4 →
+                  </button>
+                </div>
+              )}
 
               {/* 高级配置（默认折叠） */}
               <button
@@ -1304,6 +1422,18 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
                     ? '✨ 一键生成 3D 融合定妆照'
                     : '🎲 抽一张原创防撞脸新面孔'}
               </button>
+              {!isOnline && (
+                <div className="gnm-remote-only-tip">
+                  3D 捏骨选角需临时连接远程 L4 算力，
+                  <button
+                    type="button"
+                    className="gnm-text-link"
+                    onClick={() => setOfflineAssetsModalOpen(true)}
+                  >
+                    去连接 L4 →
+                  </button>
+                </div>
+              )}
 
               {/* 高级配置（默认折叠） */}
               <button
@@ -1436,6 +1566,19 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
           </div>
         )}
       </div>
+      <StickerOfflineAssetsModal
+        open={offlineAssetsModalOpen}
+        personaId={persona?.id}
+        personaName={persona?.name}
+        health={overview?.health || null}
+        offlineEngine={offlineEngine}
+        onClose={() => setOfflineAssetsModalOpen(false)}
+        onAssetsUpdated={async () => {
+          await refreshEngineOverview();
+          onOfflineAssetsUpdated?.();
+        }}
+        onNotify={onNotify}
+      />
     </main>
   );
 };

@@ -61,6 +61,8 @@ interface GnmStickerFactoryViewProps {
   onNotify: (msg: string) => void;
   onShootUpserted?: (shoot: IpPhotoShootEntity) => void;
   onNavigateWorkspace?: (mode: IpWorkspaceMode) => void;
+  offlineEngineSyncTick?: number;
+  onOfflineAssetsUpdated?: () => void;
 }
 
 const STYLE_PILLS: Array<{
@@ -359,6 +361,8 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   onNotify,
   onShootUpserted,
   onNavigateWorkspace,
+  offlineEngineSyncTick,
+  onOfflineAssetsUpdated,
 }) => {
   const [health, setHealth] = useState<GnmWorkerHealth | null>(null);
   const [loadingInit, setLoadingInit] = useState(true);
@@ -541,6 +545,11 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
     void loadData();
   }, [loadData]);
 
+  useEffect(() => {
+    if (!offlineEngineSyncTick) return;
+    void refreshEngineOverview();
+  }, [offlineEngineSyncTick, refreshEngineOverview]);
+
   // 合并后端下发词库与本地 7 套兜底主题 + 3 套双人主题
   const mergedBuiltinThemes = useMemo(() => {
     const catalog = productsData?.catalogs.stickerScripts || [];
@@ -716,17 +725,12 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
       : offlineEngine?.rigReady
         ? {
             className: 'offline-ready',
-            label: `本地 3D 离线引擎就绪（${rigExpressionCount} 表情基）`,
+            label: `本地 3D 引擎就绪 (${rigExpressionCount}/21)`,
           }
-        : hasLocal3dAssets
-          ? {
-              className: 'offline-ready',
-              label: '本地 3D 离线控角就绪',
-            }
-          : {
-              className: 'direct-ready',
-              label: '本地直出模式就绪（免连算力）',
-            };
+        : {
+            className: hasLocal3dAssets || offlineEngine?.ready ? 'offline-ready' : 'direct-ready',
+            label: '本地 3D 就绪 · 补齐 21 表情基',
+          };
   const isGenerating = startingJob || activeJob?.status === 'running';
 
   const loadSelfieFile = useCallback(
@@ -3998,7 +4002,10 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
         health={health}
         offlineEngine={offlineEngine}
         onClose={() => setOfflineAssetsModalOpen(false)}
-        onAssetsUpdated={refreshEngineOverview}
+        onAssetsUpdated={async () => {
+          await refreshEngineOverview();
+          onOfflineAssetsUpdated?.();
+        }}
         onNotify={onNotify}
       />
     </main>

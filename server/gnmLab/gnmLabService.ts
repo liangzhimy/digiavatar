@@ -22,6 +22,13 @@ import type {
 } from '../types.js';
 import { renderGnmLabPromptFromDisk } from './gnmPromptOverlay.js';
 import {
+  findPersonaLocalObjPath,
+  inspectOfflineEngineStatus,
+  resolveOfflineFirstMoldPrior,
+  type GnmOfflineEngineStatus,
+  type ResolvedMoldSource,
+} from './gnmOfflineMoldHub.js';
+import {
   callGnmAnalyzePose,
   callGnmFitIdentity,
   callGnmRenderPrior,
@@ -50,6 +57,7 @@ export interface GnmIdentityProfile {
   canonicalDepthUrl: string;
   objUrl: string;
   openxr: GnmOpenxrSummary;
+  moldSource?: ResolvedMoldSource;
   timingSec: number;
   createdAt: string;
 }
@@ -75,6 +83,7 @@ export interface GnmPriorRenderRecord {
   normalUrl: string;
   objUrl?: string;
   openxr: GnmOpenxrSummary;
+  moldSource?: ResolvedMoldSource;
   timingSec: number;
   createdAt: string;
   generatedShots?: {
@@ -199,6 +208,7 @@ export interface GnmLabDeps {
   tunnelFile?: string;
   fetchFn?: typeof fetch;
   renderPriorFn?: typeof callGnmRenderPrior;
+  fitIdentityFn?: typeof callGnmFitIdentity;
   loadStoreFn?: typeof loadStore;
   mutateStoreFn?: typeof mutateStore;
   getSettingsFn?: typeof getEffectiveSettings;
@@ -334,6 +344,7 @@ export function findPersonaFaceLockImageUrl(persona: PersonaEntity): string | nu
 
 export async function getGnmLabOverview(deps: GnmLabDeps = {}): Promise<{
   health: GnmWorkerHealth;
+  offlineEngine: GnmOfflineEngineStatus;
   identities: Record<string, Omit<GnmIdentityProfile, 'identity'> & { hasIdentityVector: boolean }>;
   priorRenders: GnmPriorRenderRecord[];
   studioPacks: GnmStudioPackRecord[];
@@ -346,6 +357,7 @@ export async function getGnmLabOverview(deps: GnmLabDeps = {}): Promise<{
     probeGnmWorkerHealth({ fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }),
     Promise.resolve(loadLabState(labDir)),
   ]);
+  const offlineEngine = inspectOfflineEngineStatus(labDir, health.reachable);
 
   const publicIdentities: Record<
     string,
@@ -361,6 +373,7 @@ export async function getGnmLabOverview(deps: GnmLabDeps = {}): Promise<{
 
   return {
     health,
+    offlineEngine,
     identities: publicIdentities,
     priorRenders: state.priorRenders.slice(0, 24),
     studioPacks: state.studioPacks.slice(0, 16),
@@ -408,7 +421,8 @@ export async function fitPersonaGnmIdentity(
   }
 
   const quality: 'fast' | 'high' = params.quality === 'high' ? 'high' : 'fast';
-  const fitResp = await callGnmFitIdentity(
+  const fitIdentity = deps.fitIdentityFn ?? callGnmFitIdentity;
+  const fitResp = await fitIdentity(
     { imageBase64: await compactImageToBase64(buf, quality === 'high' ? 1024 : 896), quality },
     { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
   );
@@ -495,7 +509,20 @@ export async function renderGnmPriorView(
   let personaNameA: string | undefined;
   let personaNameB: string | undefined;
 
-  if (params.mode === 'director' || params.mode === 'blend') {
+  if (params.mode === 'director') {
+    if (!params.personaId) {
+      throw new Error('请先选择目标角色');
+    }
+    const profA = state.identities[params.personaId];
+    if (profA) {
+      identityA = profA.identity;
+      personaNameA = profA.personaName;
+    } else {
+      const store = (deps.loadStoreFn ?? loadStore)();
+      const persona = store.personas.find((p) => p.id === params.personaId);
+      personaNameA = persona?.name;
+    }
+  } else if (params.mode === 'blend') {
     if (!params.personaId) {
       throw new Error('请先选择目标角色');
     }
@@ -529,54 +556,97 @@ export async function renderGnmPriorView(
   const blendWeight =
     params.mode === 'blend' ? Math.max(0, Math.min(1, Number(params.blendWeight ?? 0.5))) : 0;
 
-  const workerResp = await callGnmRenderPrior(
-    {
-      identity: identityA,
-      blendIdentity: identityB,
-      blendWeight,
-      sampleRandomIdentity:
-        params.mode === 'random'
-          ? {
-              gender: (params.gender || 'FEMALE').toUpperCase(),
-              ethnicity: (params.ethnicity || 'ASIAN').toUpperCase(),
-              seed: params.seed ?? Math.floor(Math.random() * 100_000),
-            }
-          : undefined,
-      yawDeg,
-      pitchDeg,
-      rollDeg,
-      eyeYawDeg,
-      eyePitchDeg,
-      expressionPreset,
-      expressionIntensity,
-      width: 512,
-      height: 640,
-      includeObj: Boolean(params.includeObj),
-    },
-    { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
-  );
+  let clayBuf: Buffer;
+  let depthBuf: Buffer;
+  let normalBuf: Buffer;
+  let objTextOut: string | undefined;
+  let openxrOut: GnmOpenxrSummary;
+  let timingSecOut: number;
+  let moldSourceOut: ResolvedMoldSource | undefined;
+
+  if (params.mode === 'director') {
+    const resolved = await resolveOfflineFirstMoldPrior(
+      {
+        labDir,
+        personaId: params.personaId,
+        expressionPreset,
+        expressionIntensity,
+        yawDeg,
+        pitchDeg,
+        rollDeg,
+        eyeYawDeg,
+        eyePitchDeg,
+        moldMode: 'auto-offline',
+        identityVector: identityA,
+        remoteOnline: true,
+        width: 512,
+        height: 640,
+        includeObj: Boolean(params.includeObj),
+        renderPriorFn: deps.renderPriorFn,
+      },
+      { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
+    );
+
+    if (!resolved.clayPng || !resolved.depthPng) {
+      if (!state.identities[params.personaId!]) {
+        throw new Error(
+          '该角色尚未建立 3D 骨相档案，且本地暂无可用离线 3D 模型/骨架，请先点击顶部「一键建 3D 骨相档案」或烘焙离线引擎'
+        );
+      }
+      throw new Error('无法连接 GNM 3D 算力服务，且本地暂无可用的 3D 离线模型');
+    }
+
+    clayBuf = resolved.clayPng;
+    depthBuf = resolved.depthPng;
+    normalBuf = resolved.normalPng ?? resolved.depthPng;
+    objTextOut = resolved.objText;
+    openxrOut = resolved.openxr ?? { top: [], weights68: [] };
+    timingSecOut = Number((resolved.timingMs / 1000).toFixed(2));
+    moldSourceOut = resolved.source;
+  } else {
+    const renderPrior = deps.renderPriorFn ?? callGnmRenderPrior;
+    const workerResp = await renderPrior(
+      {
+        identity: identityA,
+        blendIdentity: identityB,
+        blendWeight,
+        sampleRandomIdentity:
+          params.mode === 'random'
+            ? {
+                gender: (params.gender || 'FEMALE').toUpperCase(),
+                ethnicity: (params.ethnicity || 'ASIAN').toUpperCase(),
+                seed: params.seed ?? Math.floor(Math.random() * 100_000),
+              }
+            : undefined,
+        yawDeg,
+        pitchDeg,
+        rollDeg,
+        eyeYawDeg,
+        eyePitchDeg,
+        expressionPreset,
+        expressionIntensity,
+        width: 512,
+        height: 640,
+        includeObj: Boolean(params.includeObj),
+      },
+      { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
+    );
+
+    clayBuf = Buffer.from(workerResp.clayPngBase64, 'base64');
+    depthBuf = Buffer.from(workerResp.depthPngBase64, 'base64');
+    normalBuf = Buffer.from(workerResp.normalPngBase64, 'base64');
+    objTextOut = workerResp.objText;
+    openxrOut = workerResp.openxr;
+    timingSecOut = workerResp.timingSec;
+    moldSourceOut = 'remote-l4';
+  }
 
   const id = `prior-${crypto.randomUUID().slice(0, 8)}`;
-  const clayUrl = saveLabBinary(
-    labDir,
-    'renders',
-    `${id}-clay.png`,
-    Buffer.from(workerResp.clayPngBase64, 'base64')
-  );
-  const depthUrl = saveLabBinary(
-    labDir,
-    'renders',
-    `${id}-depth.png`,
-    Buffer.from(workerResp.depthPngBase64, 'base64')
-  );
-  const normalUrl = saveLabBinary(
-    labDir,
-    'renders',
-    `${id}-normal.png`,
-    Buffer.from(workerResp.normalPngBase64, 'base64')
-  );
-  const objUrl = workerResp.objText
-    ? saveLabText(labDir, 'renders', `${id}.obj`, workerResp.objText)
+  const clayUrl = saveLabBinary(labDir, 'renders', `${id}-clay.png`, clayBuf);
+  const depthUrl = saveLabBinary(labDir, 'renders', `${id}-depth.png`, depthBuf);
+  const normalUrl = saveLabBinary(labDir, 'renders', `${id}-normal.png`, normalBuf);
+  const objUrl = objTextOut
+    ? saveLabText(labDir, 'renders', `${id}.obj`, objTextOut)
     : undefined;
 
   const record: GnmPriorRenderRecord = {
@@ -606,8 +676,9 @@ export async function renderGnmPriorView(
     depthUrl,
     normalUrl,
     objUrl,
-    openxr: workerResp.openxr,
-    timingSec: workerResp.timingSec,
+    openxr: openxrOut,
+    moldSource: moldSourceOut,
+    timingSec: timingSecOut,
     createdAt: new Date().toISOString(),
   };
 
@@ -651,7 +722,14 @@ export async function generateRealisticFromGnmPrior(
 
   if (target.mode === 'director') {
     const profA = target.personaId ? state.identities[target.personaId] : undefined;
-    if (!profA) {
+    let directorSourceUrl = profA?.sourceImageUrl;
+    if (!directorSourceUrl && target.personaId) {
+      const store = (deps.loadStoreFn ?? loadStore)();
+      const persona = store.personas.find((p) => p.id === target.personaId);
+      directorSourceUrl =
+        (persona && (findPersonaFaceLockImageUrl(persona) || persona.coverImageUrl)) || undefined;
+    }
+    if (!directorSourceUrl) {
       throw new Error('缺少角色 3D 骨相与锁脸母版');
     }
     const guidedPrompt = renderGnmLabPromptFromDisk({
@@ -668,7 +746,7 @@ export async function generateRealisticFromGnmPrior(
     const guidedRes = await genImage({
       prompt: guidedPrompt,
       aspectRatio,
-      referenceUrls: [profA.sourceImageUrl, clayDataUri, depthDataUri],
+      referenceUrls: [directorSourceUrl, clayDataUri, depthDataUri],
       requireAllReferences: true,
       inputFidelity: 'high',
       preferInputFidelitySupport: true,
@@ -692,7 +770,7 @@ export async function generateRealisticFromGnmPrior(
       const baseRes = await genImage({
         prompt: basePrompt,
         aspectRatio,
-        referenceUrls: [profA.sourceImageUrl],
+        referenceUrls: [directorSourceUrl],
         inputFidelity: 'high',
         preferInputFidelitySupport: true,
         settings,
@@ -1111,8 +1189,49 @@ export async function runGnmStudioPack(
   const settings: ProviderSettings = (deps.getSettingsFn ?? getEffectiveSettings)();
   const genImage = deps.generateImageFn ?? generateImageWithProvider;
 
-  // 1. 静默确保当前角色拥有 3D 骨相（首次自动建档 ~3s，后续 0 耗时复用）
-  const profile = await ensurePersonaGnmIdentity(params.personaId, deps);
+  // 1. 静默确保当前角色拥有 3D 骨相（离线有本地骨架/.obj 时自动零算力兜底）
+  let profile: { personaId: string; personaName: string; sourceImageUrl: string };
+  const cachedIdentity = getCachedPersonaGnmIdentity(params.personaId, labDir);
+  if (cachedIdentity && cachedIdentity.sourceImageUrl) {
+    profile = cachedIdentity;
+  } else {
+    const offlineStatus = inspectOfflineEngineStatus(labDir, false);
+    const hasLocal3dAssets =
+      offlineStatus.rigReady ||
+      offlineStatus.staticMoldCount > 0 ||
+      Boolean(findPersonaLocalObjPath(labDir, params.personaId));
+
+    if (hasLocal3dAssets && !deps.fitIdentityFn) {
+      const store = (deps.loadStoreFn ?? loadStore)();
+      const persona = store.personas.find((p) => p.id === params.personaId);
+      const sourceImageUrl =
+        (persona && (findPersonaFaceLockImageUrl(persona) || persona.coverImageUrl)) || '';
+      if (!persona || !sourceImageUrl) {
+        throw new Error('未找到指定角色或角色尚无锁脸母版');
+      }
+      profile = {
+        personaId: persona.id,
+        personaName: persona.name,
+        sourceImageUrl,
+      };
+    } else {
+      try {
+        profile = await ensurePersonaGnmIdentity(params.personaId, deps);
+      } catch (err) {
+        if (!hasLocal3dAssets) throw err;
+        const store = (deps.loadStoreFn ?? loadStore)();
+        const persona = store.personas.find((p) => p.id === params.personaId);
+        const sourceImageUrl =
+          (persona && (findPersonaFaceLockImageUrl(persona) || persona.coverImageUrl)) || '';
+        if (!persona || !sourceImageUrl) throw err;
+        profile = {
+          personaId: persona.id,
+          personaName: persona.name,
+          sourceImageUrl,
+        };
+      }
+    }
+  }
   const aspectRatio: AspectRatio = params.aspectRatio || '3:4';
 
   const packTemplate =

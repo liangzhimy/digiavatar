@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/client.js';
+import '../styles/gnmLab.css';
 import type {
   GnmOfflineBakeJob,
   GnmOfflineBakeStatusResponse,
@@ -426,7 +427,7 @@ export const StickerOfflineAssetsModal: React.FC<StickerOfflineAssetsModalProps>
               <span className="gnm-lab-badge">0 终端 · 永久离线控角</span>
             </div>
             <div className="gnm-card-sub">
-              拉取一次轻量 3D 资产落盘后，无需常开远程 Colab 显卡，随时毫秒级离线生成 360° 精准灰模与表情
+              一次拉取永久离线，全平台共用：表情包工厂 · 3D 形象魔镜 · 3D 导演棚 · 场景写真 3D 控角
             </div>
           </div>
 
@@ -444,6 +445,17 @@ export const StickerOfflineAssetsModal: React.FC<StickerOfflineAssetsModalProps>
 
         {/* 主体三段式 */}
         <div className="gnm-offline-modal-body">
+          {/* 全平台共用范围提示条 */}
+          <div
+            className="gnm-offline-scope-strip"
+            data-testid="offline-assets-scope-strip"
+            aria-label="离线 3D 引擎全平台共用范围"
+          >
+            <span className="gnm-offline-scope-chip">✅ 表情包工厂</span>
+            <span className="gnm-offline-scope-chip">✅ 3D 形象魔镜</span>
+            <span className="gnm-offline-scope-chip">✅ 3D 导演棚</span>
+            <span className="gnm-offline-scope-chip">✅ 场景写真微调</span>
+          </div>
           {/* 1. 顶部远程算力连接栏 */}
           <section
             className={`gnm-offline-conn-bar ${isOnline ? 'online' : 'offline'}`}

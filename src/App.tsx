@@ -37,6 +37,8 @@ import { AssetHubView } from './components/AssetHubView.js';
 import { GnmLabView } from './components/GnmLabView.js';
 import { GnmStickerFactoryView } from './components/GnmStickerFactoryView.js';
 import { GnmMirrorView } from './components/GnmMirrorView.js';
+import { StickerOfflineAssetsModal } from './components/StickerOfflineAssetsModal.js';
+import type { GnmOfflineEngineStatus, GnmWorkerHealth } from './types/gnmLab.js';
 import { PersonaSwitcher } from './components/PersonaSwitcher.js';
 import { PersonaGnmPackBadge } from './components/PersonaGnmPackBadge.js';
 import {
@@ -228,6 +230,10 @@ const StudioWorkspace: React.FC = () => {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [bodyModalOpen, setBodyModalOpen] = useState(false);
+  const [offline3dModalOpen, setOffline3dModalOpen] = useState(false);
+  const [gnmOfflineEngine, setGnmOfflineEngine] = useState<GnmOfflineEngineStatus | null>(null);
+  const [gnmHealth, setGnmHealth] = useState<GnmWorkerHealth | null>(null);
+  const [offlineEngineSyncTick, setOfflineEngineSyncTick] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
   const notify = useCallback((msg: string) => setToast(msg), []);
@@ -260,6 +266,31 @@ const StudioWorkspace: React.FC = () => {
     setAccountData((prev) => (prev ? { ...prev, user: nextUser } : prev));
   }, []);
 
+  const refreshGnmOfflineEngine = useCallback(async (notifyViews = false) => {
+    try {
+      const res = await api.getGnmOfflineBakeStatus();
+      setGnmOfflineEngine(res.offlineEngine);
+      if (notifyViews) {
+        setOfflineEngineSyncTick((t) => t + 1);
+      }
+    } catch {
+      // ignore transient error
+    }
+  }, []);
+
+  const handleOpenGlobalOffline3dModal = useCallback(() => {
+    setOffline3dModalOpen(true);
+    void api
+      .getGnmLabOverview()
+      .then((ov) => {
+        setGnmHealth(ov.health);
+        if (ov.offlineEngine) {
+          setGnmOfflineEngine(ov.offlineEngine);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   const loadAll = useCallback(async () => {
     const [
       pRes,
@@ -273,6 +304,7 @@ const StudioWorkspace: React.FC = () => {
       realismRes,
       shootRes,
       postRes,
+      offlineBakeRes,
     ] = await Promise.all([
       api.listPersonas(),
       api.getVaultCatalog({ limit: 1 }),
@@ -285,6 +317,7 @@ const StudioWorkspace: React.FC = () => {
       api.listRealismSkills().catch(() => ({ skills: [] })),
       api.listPhotoShoots().catch(() => ({ shoots: [] })),
       api.listIpPosts().catch(() => ({ posts: [] })),
+      api.getGnmOfflineBakeStatus().catch(() => null),
     ]);
     setPersonas(pRes.personas);
     setIpPlatforms(platformRes.platforms);
@@ -295,6 +328,7 @@ const StudioWorkspace: React.FC = () => {
     setVaultCount(vRes.totalLibraryCount || vRes.counts.all);
     if (accRes) setAccountData(accRes);
     if (styleRes?.styles) setVisualStyles(styleRes.styles);
+    if (offlineBakeRes?.offlineEngine) setGnmOfflineEngine(offlineBakeRes.offlineEngine);
     if (clipRes) {
       setVideoClips(clipRes.clips);
       if (clipRes.creditCosts) setVideoCreditCosts(clipRes.creditCosts);
@@ -1393,6 +1427,28 @@ const StudioWorkspace: React.FC = () => {
                 </span>
                 <span className="sidebar-beta-pill">Beta</span>
               </button>
+              <button
+                type="button"
+                className={`nav-item compact sidebar-offline-3d-btn ${offline3dModalOpen ? 'active' : ''}`}
+                onClick={handleOpenGlobalOffline3dModal}
+                data-testid="sidebar-offline-3d-btn"
+                title="管理本地离线 3D 引擎（全平台共用：表情包工厂 · 3D 形象魔镜 · 3D 导演棚 · 场景写真）"
+              >
+                <span className="nav-item-left">
+                  <span className="nav-icon-well sidebar-offline-emoji-well" aria-hidden="true">
+                    🧊
+                  </span>
+                  <span>3D 离线引擎</span>
+                </span>
+                <span
+                  className={`sidebar-offline-pill ${
+                    gnmOfflineEngine?.rigReady ? 'ready' : 'pending'
+                  }`}
+                  data-testid="sidebar-offline-3d-badge"
+                >
+                  {gnmOfflineEngine?.rigReady ? '离线就绪' : '可补齐'}
+                </span>
+              </button>
             </div>
           </div>
         </div>
@@ -1589,6 +1645,8 @@ const StudioWorkspace: React.FC = () => {
             }}
             onNavigateWorkspace={handleNavigateWorkspace}
             onNotify={notify}
+            offlineEngineSyncTick={offlineEngineSyncTick}
+            onOfflineAssetsUpdated={() => void refreshGnmOfflineEngine(false)}
           />
         ) : workspaceMode === 'gnm-stickers' ? (
           <GnmStickerFactoryView
@@ -1598,6 +1656,8 @@ const StudioWorkspace: React.FC = () => {
             onShootUpserted={upsertPhotoShoot}
             onNavigateWorkspace={handleNavigateWorkspace}
             onNotify={notify}
+            offlineEngineSyncTick={offlineEngineSyncTick}
+            onOfflineAssetsUpdated={() => void refreshGnmOfflineEngine(false)}
           />
         ) : workspaceMode === 'gnm-mirror' ? (
           <GnmMirrorView
@@ -1605,6 +1665,8 @@ const StudioWorkspace: React.FC = () => {
             personas={personas}
             onSelectPersona={handleSelectPersona}
             onNotify={notify}
+            offlineEngineSyncTick={offlineEngineSyncTick}
+            onOfflineAssetsUpdated={() => void refreshGnmOfflineEngine(false)}
           />
         ) : (
         <>
@@ -2283,6 +2345,19 @@ const StudioWorkspace: React.FC = () => {
         onClose={() => setMemberOpen(false)}
         onRefreshAccount={refreshAccount}
         onAccountUpdated={updateAccountUser}
+        onNotify={notify}
+      />
+
+      <StickerOfflineAssetsModal
+        open={offline3dModalOpen}
+        personaId={activePersona?.id}
+        personaName={activePersona?.name}
+        health={gnmHealth}
+        offlineEngine={gnmOfflineEngine || undefined}
+        onClose={() => setOffline3dModalOpen(false)}
+        onAssetsUpdated={async () => {
+          await refreshGnmOfflineEngine(true);
+        }}
         onNotify={notify}
       />
 

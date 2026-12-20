@@ -4,10 +4,12 @@ import type { PersonaEntity } from '../types.js';
 import type {
   GnmMirrorCategory,
   GnmMirrorSessionRecord,
+  GnmOfflineEngineStatus,
   GnmProductsOverviewResponse,
   GnmWorkerHealth,
 } from '../types/gnmLab.js';
 import { PersonaSwitcher } from './PersonaSwitcher.js';
+import { StickerOfflineAssetsModal } from './StickerOfflineAssetsModal.js';
 import '../styles/gnmLab.css';
 
 interface GnmMirrorViewProps {
@@ -15,6 +17,8 @@ interface GnmMirrorViewProps {
   personas: PersonaEntity[];
   onSelectPersona: (personaId: string) => void;
   onNotify: (msg: string) => void;
+  offlineEngineSyncTick?: number;
+  onOfflineAssetsUpdated?: () => void;
 }
 
 const CATEGORY_TABS: Array<{ id: GnmMirrorCategory; label: string }> = [
@@ -37,10 +41,16 @@ export const GnmMirrorView: React.FC<GnmMirrorViewProps> = ({
   personas,
   onSelectPersona,
   onNotify,
+  offlineEngineSyncTick,
+  onOfflineAssetsUpdated,
 }) => {
   const [health, setHealth] = useState<GnmWorkerHealth | null>(null);
+  const [labOfflineEngine, setLabOfflineEngine] = useState<GnmOfflineEngineStatus | undefined>(
+    undefined
+  );
   const [loadingInit, setLoadingInit] = useState(true);
   const [productsData, setProductsData] = useState<GnmProductsOverviewResponse | null>(null);
+  const [offlineAssetsModalOpen, setOfflineAssetsModalOpen] = useState(false);
 
   const [category, setCategory] = useState<GnmMirrorCategory>('hairstyle');
   const [presetId, setPresetId] = useState('french-bangs-wave');
@@ -63,6 +73,7 @@ export const GnmMirrorView: React.FC<GnmMirrorViewProps> = ({
         api.getGnmProductsOverview(),
       ]);
       setHealth(labOv.health);
+      setLabOfflineEngine(prodOv.offlineEngine || labOv.offlineEngine);
       setProductsData(prodOv);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '加载 3D 形象魔镜状态失败');
@@ -71,9 +82,28 @@ export const GnmMirrorView: React.FC<GnmMirrorViewProps> = ({
     }
   }, []);
 
+  const refreshEngineOverview = useCallback(async () => {
+    try {
+      const [labOv, prodOv] = await Promise.all([
+        api.getGnmLabOverview(),
+        api.getGnmProductsOverview(),
+      ]);
+      setHealth(labOv.health);
+      setLabOfflineEngine(prodOv.offlineEngine || labOv.offlineEngine);
+      setProductsData(prodOv);
+    } catch {
+      // 静默刷新失败不打断当前试镜状态
+    }
+  }, []);
+
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (!offlineEngineSyncTick) return;
+    void refreshEngineOverview();
+  }, [offlineEngineSyncTick, refreshEngineOverview]);
 
   const filteredSessions = useMemo(() => {
     const all = productsData?.mirrorSessions || [];
@@ -98,7 +128,25 @@ export const GnmMirrorView: React.FC<GnmMirrorViewProps> = ({
     }
   }, [category, currentPresets, presetId]);
 
-  const isOnline = Boolean(health?.reachable);
+  const offlineEngine = productsData?.offlineEngine || labOfflineEngine;
+  const isOnline = Boolean(health?.reachable || offlineEngine?.remoteOnline);
+  const rigExpressionCount = offlineEngine?.rigExpressionCount ?? 0;
+  const engineStatusPill = loadingInit
+    ? { className: '', label: '检测 3D 引擎中…' }
+    : isOnline
+      ? {
+          className: 'online',
+          label: `3D 实时增强在线 · ${health?.gpu || 'NVIDIA L4'}`,
+        }
+      : offlineEngine?.rigReady
+        ? {
+            className: 'offline-ready',
+            label: `本地 3D 离线控角就绪 (${rigExpressionCount}/21)`,
+          }
+        : {
+            className: offlineEngine?.ready ? 'offline-ready' : 'direct-ready',
+            label: '本地 3D 离线控角就绪',
+          };
 
   const handleRunMirror = async () => {
     if (sourceMode === 'persona' && !persona) {
@@ -162,16 +210,19 @@ export const GnmMirrorView: React.FC<GnmMirrorViewProps> = ({
           </div>
         </div>
 
-        <div
-          className={`gnm-lab-status-pill ${loadingInit ? '' : isOnline ? 'online' : 'offline'}`}
+        <button
+          type="button"
+          className={`gnm-lab-status-pill gnm-status-pill-btn ${engineStatusPill.className}`}
+          data-testid="mirror-engine-status-pill"
+          title="点击管理本地 3D 离线资产与一键拉取 21 表情基"
+          onClick={() => setOfflineAssetsModalOpen(true)}
         >
           <span className="gnm-lab-dot" />
-          {loadingInit
-            ? '检测 3D 算力中…'
-            : isOnline
-              ? `3D 算力就绪 · ${health?.gpu || 'GPU'}`
-              : '3D 算力离线'}
-        </div>
+          <span>{engineStatusPill.label}</span>
+          <span className="gnm-status-pill-cue" aria-hidden="true">
+            ⚙ 管理
+          </span>
+        </button>
       </header>
 
       <div className="gnm-lab-scroll">
@@ -207,12 +258,13 @@ export const GnmMirrorView: React.FC<GnmMirrorViewProps> = ({
               ))}
             </div>
 
-            {/* 唯一醒目主按钮 */}
+            {/* 唯一醒目主按钮（支持 100% 本地 3D 离线运行） */}
             <button
               type="button"
               className="gnm-btn primary gnm-cta-hero"
-              disabled={!isOnline || running}
+              disabled={running}
               onClick={handleRunMirror}
+              data-testid="mirror-generate-btn"
             >
               {running ? '正在同步生成三视角 (~30s)…' : '✨ 一键三视角试镜'}
             </button>
@@ -389,6 +441,19 @@ export const GnmMirrorView: React.FC<GnmMirrorViewProps> = ({
           </div>
         </div>
       </div>
+      <StickerOfflineAssetsModal
+        open={offlineAssetsModalOpen}
+        personaId={sourceMode === 'persona' ? persona?.id : undefined}
+        personaName={sourceMode === 'selfie' ? selfieName.trim() || '我的 3D 试镜' : persona?.name}
+        health={health}
+        offlineEngine={offlineEngine}
+        onClose={() => setOfflineAssetsModalOpen(false)}
+        onAssetsUpdated={async () => {
+          await refreshEngineOverview();
+          onOfflineAssetsUpdated?.();
+        }}
+        onNotify={onNotify}
+      />
     </main>
   );
 };

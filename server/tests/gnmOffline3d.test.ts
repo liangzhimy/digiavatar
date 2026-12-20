@@ -35,11 +35,20 @@ import {
   appendGnmStickerItems,
   getGnmProductsOverview,
   regenerateGnmStickerItem,
+  runGnmMirrorSession,
   runGnmStickerPack,
   stealMemeToSticker,
 } from '../gnmLab/gnmProductsService.js';
 import { GNM_ALLOWED_EXPRESSIONS } from '../gnmLab/stickerScriptPlanner.js';
-import type { GnmLabDeps } from '../gnmLab/gnmLabService.js';
+import {
+  generateRealisticFromGnmPrior,
+  getGnmLabOverview,
+  renderGnmPriorView,
+  runGnmStudioPack,
+  type GnmLabDeps,
+} from '../gnmLab/gnmLabService.js';
+import { adjustPhotoShootCandidateExpression } from '../ip/photoShootService.js';
+import { mutateStore } from '../store.js';
 import type { callGnmRenderPrior, GnmRenderPriorRequest } from '../gnmLab/gnmWorkerClient.js';
 import type { AppStoreData, PersonaEntity, ProviderSettings } from '../types.js';
 
@@ -1066,6 +1075,356 @@ test('Offline 3D 门禁 7：Web 烘焙 HTTP 路由（bake-status / bake-rig / ba
     await new Promise((r) => setTimeout(r, 30));
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Offline 3D 门禁 8：3D 导演棚（getGnmLabOverview.offlineEngine + renderGnmPriorView + runGnmStudioPack）100% 离线可用', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-gnm-director-offline-'));
+  const labDir = path.join(tmpDir, 'gnm-lab');
+  fs.mkdirSync(labDir, { recursive: true });
+
+  const { objText, mesh } = buildSyntheticGnmHeadObj(12, 16);
+  const idDir = path.join(labDir, 'identities');
+  fs.mkdirSync(idDir, { recursive: true });
+  fs.writeFileSync(path.join(idDir, 'p-offline-a-local.obj'), objText, 'utf8');
+
+  // Save an offline rig with HAPPY & SMILE_WIDE deltas matching synthetic mesh
+  const happyVerts = new Float32Array(mesh.vertices);
+  for (let i = 0; i < mesh.vertexCount; i += 1) {
+    const i3 = i * 3;
+    if (happyVerts[i3 + 2]! > 0.03 && happyVerts[i3 + 1]! < 0.24) {
+      happyVerts[i3 + 1] = happyVerts[i3 + 1]! - 0.015;
+    }
+  }
+  const happyDelta = computeExpressionDelta(mesh.vertices, happyVerts);
+  saveOfflineExpressionRig({
+    labDir,
+    neutralVertices: mesh.vertices,
+    faces: mesh.faces,
+    deltas: { HAPPY: happyDelta, SMILE_WIDE: happyDelta },
+  });
+
+  let remoteCallCount = 0;
+  const offlineFetch = (async () => {
+    remoteCallCount += 1;
+    throw new Error('ECONNREFUSED: Colab L4 offline');
+  }) as typeof fetch;
+
+  let imgSeq = 0;
+  const genRefs: number[] = [];
+  const deps: GnmLabDeps = {
+    labDir,
+    fetchFn: offlineFetch,
+    loadStoreFn: () => makeMockStore(),
+    getSettingsFn: () => ({} as ProviderSettings),
+    loadImageBufferFn: async () => Buffer.from(TINY_PNG_B64, 'base64'),
+    generateImageFn: async (req) => {
+      imgSeq += 1;
+      genRefs.push(req.referenceUrls?.length || 0);
+      return {
+        imageUrl: `/media/director-offline-${imgSeq}.png`,
+        modelLabel: 'mock-offline-director',
+        aspectRatio: req.aspectRatio,
+      };
+    },
+  };
+
+  try {
+    // 1. getGnmLabOverview exposes offlineEngine even when L4 is unreachable
+    const overview = await getGnmLabOverview(deps);
+    assert.equal(overview.health.reachable, false);
+    assert.equal(overview.offlineEngine.ready, true);
+    assert.equal(overview.offlineEngine.rigReady, true);
+    assert.equal(overview.offlineEngine.rigExpressionCount, 2);
+    assert.ok(overview.offlineEngine.personaObjIds.includes('p-offline-a-local'));
+
+    // Reset counter after /health probe in overview
+    remoteCallCount = 0;
+
+    // 2. renderGnmPriorView (director mode) works 100% offline with 0 remote calls
+    const directorRender = await renderGnmPriorView(
+      {
+        mode: 'director',
+        personaId: 'p-offline-a',
+        yawDeg: 30,
+        pitchDeg: -5,
+        rollDeg: 2,
+        expressionPreset: 'HAPPY',
+        expressionIntensity: 0.9,
+      },
+      deps
+    );
+    assert.equal(remoteCallCount, 0, '离线 3D 导演棚渲染不得调用远端 L4');
+    assert.equal(directorRender.moldSource, 'offline-3d-rig');
+    assert.match(directorRender.clayUrl, /^\/gnm-lab-media\/renders\/.+-clay\.png$/);
+    assert.match(directorRender.depthUrl, /^\/gnm-lab-media\/renders\/.+-depth\.png$/);
+    assert.match(directorRender.normalUrl, /^\/gnm-lab-media\/renders\/.+-normal\.png$/);
+    assert.equal(
+      fs.existsSync(path.join(labDir, directorRender.clayUrl.replace('/gnm-lab-media/', ''))),
+      true
+    );
+    assert.deepEqual(directorRender.openxr, { top: [], weights68: [] });
+
+    // 3. generateRealisticFromGnmPrior works offline without state.identities entry
+    const shotUpdated = await generateRealisticFromGnmPrior(
+      { renderId: directorRender.id, sceneNote: '离线咖啡馆', includeBaseline: false },
+      deps
+    );
+    assert.equal(shotUpdated.generatedShots?.guidedImageUrl, '/media/director-offline-1.png');
+    assert.equal(genRefs[0], 3, '应传入锁脸母版 + 本地 Clay + 本地 Depth 共 3 图');
+
+    // 4. runGnmStudioPack (小红书 4 连拍) works 100% offline with 0 remote calls
+    const xhsPack = await runGnmStudioPack(
+      { personaId: 'p-offline-a', packType: 'xhs-4shot', sceneNote: '离线夕阳四连拍' },
+      deps
+    );
+    assert.equal(remoteCallCount, 0, '离线小红书 4 连拍不得调用远端 L4');
+    assert.equal(xhsPack.shots.length, 4);
+    for (const shot of xhsPack.shots) {
+      assert.ok(shot.clayUrl.endsWith('-clay.png'));
+      assert.ok(shot.depthUrl.endsWith('-depth.png'));
+      assert.ok(shot.guidedImageUrl.startsWith('/media/director-offline-'));
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Offline 3D 门禁 9：3D 形象魔镜（runGnmMirrorSession）100% 离线三视角（本地 3D 骨架 + 零资产直出双路径）', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-gnm-mirror-offline-'));
+  const labDirWithRig = path.join(tmpDir, 'lab-with-rig');
+  const labDirEmpty = path.join(tmpDir, 'lab-empty');
+  fs.mkdirSync(labDirWithRig, { recursive: true });
+  fs.mkdirSync(labDirEmpty, { recursive: true });
+
+  const { objText, mesh } = buildSyntheticGnmHeadObj(12, 16);
+  const idDir = path.join(labDirWithRig, 'identities');
+  fs.mkdirSync(idDir, { recursive: true });
+  fs.writeFileSync(path.join(idDir, 'p-offline-a-local.obj'), objText, 'utf8');
+  const happyDelta = new Float32Array(mesh.vertices.length);
+  happyDelta[1] = -0.01;
+  saveOfflineExpressionRig({
+    labDir: labDirWithRig,
+    neutralVertices: mesh.vertices,
+    faces: mesh.faces,
+    deltas: { HAPPY: happyDelta },
+  });
+
+  // Verify direct-no-mold overlay template loads cleanly from disk
+  const directPrompt = renderGnmLabPromptFromDisk({
+    templateName: 'gnm-mirror-3view-direct',
+    slots: {
+      VIEW_LABEL: '左侧颜 30° 轮廓',
+      YAW_DEG: '-30',
+      PITCH_DEG: '-2',
+      CATEGORY_LABEL: '发型与发色定制',
+      TRYON_INSTRUCTION: '法式八字刘海',
+    },
+  });
+  assert.match(directPrompt, /yaw -30°/);
+  assert.match(directPrompt, /法式八字刘海/);
+
+  let remoteCallCount = 0;
+  const offlineFetch = (async () => {
+    remoteCallCount += 1;
+    throw new Error('ECONNREFUSED: Colab L4 offline');
+  }) as typeof fetch;
+
+  const validPngBuf = await sharp({
+    create: { width: 64, height: 80, channels: 4, background: { r: 220, g: 215, b: 210, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
+
+  try {
+    // Path A: With local offline 3D rig + persona .obj -> 3 views with [subject, clay, depth]
+    const rigRefCounts: number[] = [];
+    let seqA = 0;
+    const mirrorWithRig = await runGnmMirrorSession(
+      {
+        personaId: 'p-offline-a',
+        category: 'hairstyle',
+        presetId: 'french-bangs-wave',
+        customNote: '自然蓬松',
+      },
+      {
+        labDir: labDirWithRig,
+        fetchFn: offlineFetch,
+        loadStoreFn: () => makeMockStore(),
+        getSettingsFn: () => ({} as ProviderSettings),
+        loadImageBufferFn: async () => validPngBuf,
+        generateImageFn: async (req) => {
+          seqA += 1;
+          rigRefCounts.push(req.referenceUrls?.length || 0);
+          return {
+            imageUrl: `/media/mirror-rig-${seqA}.png`,
+            modelLabel: 'mock-mirror-rig',
+            aspectRatio: req.aspectRatio,
+          };
+        },
+      }
+    );
+
+    assert.equal(remoteCallCount, 0, '本地 3D 骨架就绪时魔镜不得请求远端 L4');
+    assert.deepEqual(
+      mirrorWithRig.views.map((v) => v.angleKey),
+      ['front', 'left30', 'right45']
+    );
+    assert.deepEqual(rigRefCounts, [3, 3, 3], '本地 3D 模具路径每视角应传 3 张参考图（原图+Clay+Depth）');
+    assert.equal(mirrorWithRig.views[0]?.moldSource, 'offline-3d-rig');
+    assert.ok(mirrorWithRig.faceMetrics.faceShape.length > 0);
+    assert.match(mirrorWithRig.tonyCardUrl, /^\/gnm-lab-media\/mirror\/.+-tony-card\.png$/);
+    assert.equal(
+      fs.existsSync(path.join(labDirWithRig, mirrorWithRig.tonyCardUrl.replace('/gnm-lab-media/', ''))),
+      true
+    );
+
+    // Path B: Brand-new persona with zero .obj / rig and L4 offline -> direct-no-mold fallback
+    const directRefCounts: number[] = [];
+    let seqB = 0;
+    const mirrorDirect = await runGnmMirrorSession(
+      {
+        personaId: 'p-offline-b',
+        category: 'makeup',
+        customNote: '清透伪素颜',
+      },
+      {
+        labDir: labDirEmpty,
+        fetchFn: offlineFetch,
+        loadStoreFn: () => makeMockStore(),
+        getSettingsFn: () => ({} as ProviderSettings),
+        loadImageBufferFn: async () => validPngBuf,
+        generateImageFn: async (req) => {
+          seqB += 1;
+          directRefCounts.push(req.referenceUrls?.length || 0);
+          return {
+            imageUrl: `/media/mirror-direct-${seqB}.png`,
+            modelLabel: 'mock-mirror-direct',
+            aspectRatio: req.aspectRatio,
+          };
+        },
+      }
+    );
+
+    assert.deepEqual(
+      mirrorDirect.views.map((v) => v.angleKey),
+      ['front', 'left30', 'right45']
+    );
+    assert.deepEqual(directRefCounts, [1, 1, 1], '纯图直出路径每视角应仅传 1 张原图');
+    assert.equal(mirrorDirect.views[0]?.moldSource, 'direct-no-mold');
+    assert.ok(mirrorDirect.faceMetrics.recommendedHairstyles.length > 0);
+    assert.match(mirrorDirect.tonyCardUrl, /^\/gnm-lab-media\/mirror\/.+-tony-card\.png$/);
+    assert.equal(
+      fs.existsSync(path.join(labDirEmpty, mirrorDirect.tonyCardUrl.replace('/gnm-lab-media/', ''))),
+      true
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Offline 3D 门禁 10：场景写真 3D 角度/表情微调（adjustPhotoShootCandidateExpression）离线回退本地 CPU 3D 引擎', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-gnm-ps-offline-tweak-'));
+  const storePath = path.join(tmpDir, 'store.json');
+  const labDir = path.join(tmpDir, 'gnm-lab');
+  fs.mkdirSync(labDir, { recursive: true });
+
+  const { objText, mesh } = buildSyntheticGnmHeadObj(12, 16);
+  const idDir = path.join(labDir, 'identities');
+  fs.mkdirSync(idDir, { recursive: true });
+  fs.writeFileSync(path.join(idDir, 'p-offline-a-local.obj'), objText, 'utf8');
+  const happyDelta = new Float32Array(mesh.vertices.length);
+  happyDelta[1] = -0.012;
+  saveOfflineExpressionRig({
+    labDir,
+    neutralVertices: mesh.vertices,
+    faces: mesh.faces,
+    deltas: { HAPPY: happyDelta },
+  });
+
+  const mockStore = makeMockStore();
+  const now = new Date().toISOString();
+  mockStore.photoShoots = [
+    {
+      id: 'shoot-offline-1',
+      personaId: 'p-offline-a',
+      personaName: '林小满',
+      title: '离线微调测试组',
+      sceneId: 'cafe',
+      sceneName: '咖啡馆',
+      aspectRatio: '3:4',
+      generationStatus: 'ready',
+      candidates: [
+        {
+          id: 'cand-offline-1',
+          imageUrl: '/media/p-offline-a-shot1.png',
+          prompt: 'Original shot',
+          viewSpec: '3:4',
+          aspectRatio: '3:4',
+          skillIdUsed: 'photo-shoot',
+          skillHashSignature: 'mock',
+          modelLabel: 'mock',
+          referenceUrls: ['/media/p-offline-a-master.png'],
+          shotTitle: '窗边半身',
+          createdAt: now,
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+  mutateStore((s) => {
+    s.personas = mockStore.personas;
+    s.photoShoots = mockStore.photoShoots;
+  }, storePath);
+
+  let capturedRefs: string[] = [];
+  let capturedPrompt = '';
+  try {
+    const tweaked = await adjustPhotoShootCandidateExpression(
+      {
+        shootId: 'shoot-offline-1',
+        candidateId: 'cand-offline-1',
+        preset: 'more_smile',
+      },
+      {
+        customStorePath: storePath,
+        gnmLabDir: labDir,
+        settingsOverride: { enableVisionQa: false } as ProviderSettings,
+        probeGnmWorkerFn: async () => ({
+          reachable: false,
+          baseUrl: 'http://127.0.0.1:8190',
+          error: 'ECONNREFUSED',
+          checkedAt: new Date().toISOString(),
+        }),
+        renderGnmPriorFn: async () => {
+          throw new Error('Remote L4 must not be called when offline');
+        },
+        generateImageFn: (async (req: any) => {
+          capturedRefs = req.referenceUrls || [];
+          capturedPrompt = req.prompt || '';
+          return {
+            imageUrl: '/media/ps-tweaked-offline-3d.png',
+            modelLabel: 'mock-offline-tweak',
+          };
+        }) as any,
+      }
+    );
+    await tweaked.qaPromise;
+
+    assert.equal(tweaked.mode, 'offline_local');
+    assert.equal(tweaked.adjustedCandidate.imageUrl, '/media/ps-tweaked-offline-3d.png');
+    assert.ok(
+      capturedRefs.some((u) => u.includes('ps-tweak-offline-') && u.endsWith('-clay.png')),
+      `应自动使用本地 CPU 3D 渲染的 clay 先验，实际 refs=${JSON.stringify(capturedRefs)}`
+    );
+    assert.ok(
+      capturedRefs.some((u) => u.includes('ps-tweak-offline-') && u.endsWith('-depth.png')),
+      `应自动使用本地 CPU 3D 渲染的 depth 先验，实际 refs=${JSON.stringify(capturedRefs)}`
+    );
+    assert.match(capturedPrompt, /<Picture 3>/, '3D 先验微调模板应引用本地渲染的 3D 模具槽位');
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

@@ -535,6 +535,7 @@ export interface GnmProductsOverviewResponse {
 
 export interface GnmLabOverviewResponse {
   health: GnmWorkerHealth;
+  offlineEngine?: GnmOfflineEngineStatus;
   identities: Record<string, GnmIdentityProfilePublic>;
   priorRenders: GnmPriorRenderRecord[];
   studioPacks: GnmStudioPackRecord[];
