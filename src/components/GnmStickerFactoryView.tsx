@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api/client.js';
 import type { PersonaEntity } from '../types.js';
 import type {
@@ -18,10 +18,10 @@ interface GnmStickerFactoryViewProps {
   onNotify: (msg: string) => void;
 }
 
-const STYLE_OPTIONS: Array<{ id: GnmStickerStyleId; label: string; desc: string }> = [
-  { id: 'realistic', label: '超写实真人抓拍', desc: '100% 真人质感，辨识度最高' },
-  { id: 'film-anime', label: '小红书胶片轻漫', desc: '韩日清新插画风，网感拉满' },
-  { id: 'chibi-3d', label: '3D 潮玩盲盒 Q 版', desc: '泡泡玛特软胶盲盒质感' },
+const STYLE_OPTIONS: Array<{ id: GnmStickerStyleId; label: string }> = [
+  { id: 'realistic', label: '超写实真人抓拍' },
+  { id: 'film-anime', label: '小红书胶片轻漫' },
+  { id: 'chibi-3d', label: '3D 潮玩 Q 版' },
 ];
 
 const FALLBACK_SCRIPTS: Array<{
@@ -33,25 +33,25 @@ const FALLBACK_SCRIPTS: Array<{
   {
     id: 'office',
     title: '打工人精神状态',
-    subtitle: '职场群聊高频自救 · 已老实、暗中观察、下班狂喜',
+    subtitle: '已老实、暗中观察、下班狂喜',
     captions: ['微笑面对', '已老实 求放过', '暗中观察', '下班狂喜！'],
   },
   {
     id: 'romance',
-    title: '情侣 / 暧昧撒娇包',
-    subtitle: '高情商甜宠互动 · Wink、委屈巴巴、鼓嘴生闷气',
+    title: '情侣撒娇日常',
+    subtitle: '俏皮 Wink、委屈巴巴、哼哄我',
     captions: ['俏皮 Wink~', '委屈巴巴', '哼！哄我', '开心到起飞'],
   },
   {
     id: 'blogger',
-    title: '小红书博主高赞神态',
-    subtitle: '封面情绪贴纸 · 惊呆了家人们、真心安利、避雷皱眉',
+    title: '博主高赞神态',
+    subtitle: '惊呆家人们、真心强推、避雷',
     captions: ['惊呆了家人们', '真心强推！', '快逃！避雷', '听我一句劝'],
   },
   {
     id: 'festival',
-    title: '节日 / 暴富祝福包',
-    subtitle: '朋友圈拜年必备 · 暴富大笑、谢谢老板、锦鲤附体',
+    title: '节日暴富祝福',
+    subtitle: '恭喜发财、谢谢老板、锦鲤',
     captions: ['恭喜发财！', '谢谢老板！', '暴富锦鲤', '比心祝福'],
   },
 ];
@@ -72,19 +72,23 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   onNotify,
 }) => {
   const [health, setHealth] = useState<GnmWorkerHealth | null>(null);
+  const [loadingInit, setLoadingInit] = useState(true);
   const [productsData, setProductsData] = useState<GnmProductsOverviewResponse | null>(null);
-  const [sourceMode, setSourceMode] = useState<'persona' | 'selfie'>('persona');
-  const [selfieDataUrl, setSelfieDataUrl] = useState<string>('');
-  const [selfieName, setSelfieName] = useState<string>('');
+
   const [scriptId, setScriptId] = useState<GnmStickerScriptId>('office');
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [sourceMode, setSourceMode] = useState<'persona' | 'selfie'>('persona');
+  const [selfieDataUrl, setSelfieDataUrl] = useState('');
+  const [selfieName, setSelfieName] = useState('');
   const [styleId, setStyleId] = useState<GnmStickerStyleId>('realistic');
   const [count, setCount] = useState<4 | 8>(4);
+
   const [generating, setGenerating] = useState(false);
   const [activePack, setActivePack] = useState<GnmStickerPackRecord | null>(null);
-  const [showPoster, setShowPoster] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
+    setLoadingInit(true);
     try {
       const [labOv, prodOv] = await Promise.all([
         api.getGnmLabOverview(),
@@ -92,9 +96,10 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
       ]);
       setHealth(labOv.health);
       setProductsData(prodOv);
-      setActivePack((prev) => prev || prodOv.stickerPacks[0] || null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '加载表情包工厂状态失败');
+    } finally {
+      setLoadingInit(false);
     }
   }, []);
 
@@ -102,16 +107,32 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
     void loadData();
   }, [loadData]);
 
+  const filteredPacks = useMemo(() => {
+    const all = productsData?.stickerPacks || [];
+    if (!persona || sourceMode === 'selfie') return all;
+    const own = all.filter((p) => p.personaId === persona.id);
+    return own.length > 0 ? own : all;
+  }, [productsData, persona, sourceMode]);
+
+  useEffect(() => {
+    setActivePack((prev) => {
+      if (prev && (!persona || sourceMode === 'selfie' || prev.personaId === persona.id)) {
+        return prev;
+      }
+      return filteredPacks[0] || null;
+    });
+  }, [filteredPacks, persona, sourceMode]);
+
   const scripts = productsData?.catalogs.stickerScripts || FALLBACK_SCRIPTS;
   const isOnline = Boolean(health?.reachable);
 
   const handleGenerate = async () => {
     if (sourceMode === 'persona' && !persona) {
-      setErrorMsg('请先选择一位数字人，或切换到「上传自拍」模式');
+      setErrorMsg('请先选择一位数字人，或在「高级配置」中上传自拍');
       return;
     }
     if (sourceMode === 'selfie' && !selfieDataUrl) {
-      setErrorMsg('请先上传一张清晰的正面自拍');
+      setErrorMsg('请先在高级配置中上传一张清晰正面自拍');
       return;
     }
     setGenerating(true);
@@ -137,7 +158,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
       setProductsData((prev) =>
         prev ? { ...prev, stickerPacks: [pack, ...prev.stickerPacks].slice(0, 12) } : prev
       );
-      onNotify(`「${pack.subjectLabel} · ${pack.scriptTitle}」${pack.items.length} 枚表情包已出炉！`);
+      onNotify(`「${pack.subjectLabel} · ${pack.scriptTitle}」${pack.items.length} 枚表情包已生成！`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '生成表情包失败');
     } finally {
@@ -146,7 +167,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
   };
 
   return (
-    <section className="gnm-lab-shell" data-testid="gnm-stickers-view">
+    <main className="gnm-lab-shell" data-testid="gnm-stickers-view">
       <header className="gnm-lab-topbar">
         <div className="gnm-lab-title-group">
           <PersonaSwitcher
@@ -158,18 +179,24 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
           />
           <div>
             <div className="gnm-card-title">
-              <span>爆款表情包工厂</span>
-              <span className="gnm-lab-badge">实验产品 A · BETA</span>
+              <span>表情包工厂</span>
+              <span className="gnm-lab-badge">Beta</span>
             </div>
             <div className="gnm-card-sub">
-              3D 精准驱动夸张微表情 · 自动加贴纸白边与网感花字 · 一键生成炫耀海报
+              挑一套主题，一键出带白边与花字的微信/小红书表情包和炫耀海报
             </div>
           </div>
         </div>
 
-        <div className={`gnm-lab-status-pill ${isOnline ? 'online' : 'offline'}`}>
+        <div
+          className={`gnm-lab-status-pill ${loadingInit ? '' : isOnline ? 'online' : 'offline'}`}
+        >
           <span className="gnm-lab-dot" />
-          {isOnline ? `3D 算力就绪 · ${health?.gpu || 'GPU'}` : '3D 算力离线'}
+          {loadingInit
+            ? '检测 3D 算力中…'
+            : isOnline
+              ? `3D 算力就绪 · ${health?.gpu || 'GPU'}`
+              : '3D 算力离线'}
         </div>
       </header>
 
@@ -177,226 +204,177 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
         {errorMsg && <div className="gnm-error-banner">{errorMsg}</div>}
 
         <div className="gnm-split-grid">
-          {/* 左侧：极简 3 步选单 */}
+          {/* 左侧：极简单屏操作（选主题 + 1 个主按钮，高级选项全折叠） */}
           <div className="gnm-card gnm-control-stack">
             <div className="gnm-field">
               <div className="gnm-field-label">
-                <span>1. 选择主角来源</span>
+                <span>选择表情包主题</span>
               </div>
-              <div className="gnm-chip-row">
-                <button
-                  type="button"
-                  className={`gnm-chip ${sourceMode === 'persona' ? 'active' : ''}`}
-                  onClick={() => setSourceMode('persona')}
-                >
-                  用当前数字人（{persona?.name || '未选'}）
-                </button>
-                <button
-                  type="button"
-                  className={`gnm-chip ${sourceMode === 'selfie' ? 'active' : ''}`}
-                  onClick={() => setSourceMode('selfie')}
-                >
-                  上传任意真人自拍
-                </button>
-              </div>
-              {sourceMode === 'selfie' && (
-                <div className="gnm-control-stack" style={{ marginTop: 6 }}>
-                  <input
-                    className="gnm-input"
-                    value={selfieName}
-                    onChange={(e) => setSelfieName(e.target.value)}
-                    placeholder="给这套表情包起个主角昵称（如：打工人阿哲）"
-                  />
-                  <label className="gnm-btn small">
-                    {selfieDataUrl ? '更换正面自拍' : '上传 1 张清晰正面自拍'}
-                    <input
-                      type="file"
-                      accept="image/*"
-                      style={{ display: 'none' }}
-                      onChange={async (e) => {
-                        const f = e.target.files?.[0];
-                        if (!f) return;
-                        setSelfieDataUrl(await fileToDataUrl(f));
-                        if (!selfieName) setSelfieName(f.name.replace(/\.[^.]+$/, ''));
-                      }}
-                    />
-                  </label>
-                  {selfieDataUrl && (
-                    <img
-                      src={selfieDataUrl}
-                      alt="自拍预览"
-                      className="gnm-mini-thumb"
-                      style={{ width: 84, height: 104 }}
-                    />
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="gnm-field">
-              <div className="gnm-field-label">
-                <span>2. 选择网感剧本包</span>
-              </div>
-              <div className="gnm-control-stack" style={{ gap: 8 }}>
+              <div className="gnm-script-grid-2x2">
                 {scripts.map((sc) => (
                   <button
                     key={sc.id}
                     type="button"
-                    className={`gnm-pack-card ${scriptId === sc.id ? 'active' : ''}`}
+                    className={`gnm-script-card-compact ${scriptId === sc.id ? 'active' : ''}`}
                     onClick={() => setScriptId(sc.id)}
                   >
-                    <div className="gnm-pack-card-title">{sc.title}</div>
-                    <div className="gnm-pack-card-desc">{sc.subtitle}</div>
-                    <div className="gnm-chip-row" style={{ marginTop: 4 }}>
-                      {sc.captions.slice(0, 4).map((c) => (
-                        <span key={c} className="gnm-tag">
-                          {c}
-                        </span>
-                      ))}
-                    </div>
+                    <span className="gnm-script-card-title">{sc.title}</span>
+                    <span className="gnm-script-card-sub">{sc.captions.slice(0, 3).join(' · ')}</span>
                   </button>
                 ))}
               </div>
             </div>
 
-            <div className="gnm-field">
-              <div className="gnm-field-label">
-                <span>3. 选择画风与张数</span>
-              </div>
-              <div className="gnm-chip-row">
-                {STYLE_OPTIONS.map((st) => (
-                  <button
-                    key={st.id}
-                    type="button"
-                    className={`gnm-chip ${styleId === st.id ? 'active' : ''}`}
-                    onClick={() => setStyleId(st.id)}
-                    title={st.desc}
-                  >
-                    {st.label}
-                  </button>
-                ))}
-              </div>
-              <div className="gnm-chip-row" style={{ marginTop: 4 }}>
-                <button
-                  type="button"
-                  className={`gnm-chip ${count === 4 ? 'active' : ''}`}
-                  onClick={() => setCount(4)}
-                >
-                  4 枚快速套装 (~45s)
-                </button>
-                <button
-                  type="button"
-                  className={`gnm-chip ${count === 8 ? 'active' : ''}`}
-                  onClick={() => setCount(8)}
-                >
-                  8 枚豪华套装 (~85s)
-                </button>
-              </div>
-            </div>
-
+            {/* 唯一醒目主按钮（稳居 800px 首屏内！） */}
             <button
               type="button"
-              className="gnm-btn primary"
+              className="gnm-btn primary gnm-cta-hero"
               disabled={!isOnline || generating}
               onClick={handleGenerate}
             >
               {generating
-                ? `正在 3D 驱动并排版 ${count} 枚贴纸…`
-                : `✨ 一键生成 ${count} 枚表情包 + 炫耀海报`}
+                ? `正在生成 ${count} 枚表情包与海报…`
+                : `✨ 一键生成「${sourceMode === 'selfie' ? selfieName || '自拍' : persona?.name || '角色'}」表情包`}
             </button>
+
+            {/* 高级配置（默认折叠） */}
+            <button
+              type="button"
+              className="gnm-advanced-toggle"
+              onClick={() => setShowAdvanced((v) => !v)}
+            >
+              <span>高级配置（画风 / 8 枚豪华版 / 上传本人自拍）</span>
+              <span>{showAdvanced ? '收起 ▲' : '展开 ▼'}</span>
+            </button>
+
+            {showAdvanced && (
+              <div className="gnm-advanced-panel">
+                <div className="gnm-field">
+                  <div className="gnm-field-label">
+                    <span>画风</span>
+                  </div>
+                  <select
+                    className="gnm-select"
+                    value={styleId}
+                    onChange={(e) => setStyleId(e.target.value as GnmStickerStyleId)}
+                  >
+                    {STYLE_OPTIONS.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {st.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="gnm-field">
+                  <div className="gnm-field-label">
+                    <span>生成张数</span>
+                  </div>
+                  <select
+                    className="gnm-select"
+                    value={count}
+                    onChange={(e) => setCount(Number(e.target.value) === 8 ? 8 : 4)}
+                  >
+                    <option value={4}>4 枚精选套装 (~45s)</option>
+                    <option value={8}>8 枚豪华套装 (~85s)</option>
+                  </select>
+                </div>
+
+                <div className="gnm-field">
+                  <div className="gnm-field-label">
+                    <span>主角来源</span>
+                  </div>
+                  <div className="gnm-chip-row">
+                    <button
+                      type="button"
+                      className={`gnm-chip ${sourceMode === 'persona' ? 'active' : ''}`}
+                      onClick={() => setSourceMode('persona')}
+                    >
+                      当前数字人
+                    </button>
+                    <button
+                      type="button"
+                      className={`gnm-chip ${sourceMode === 'selfie' ? 'active' : ''}`}
+                      onClick={() => setSourceMode('selfie')}
+                    >
+                      上传真人自拍
+                    </button>
+                  </div>
+                  {sourceMode === 'selfie' && (
+                    <div className="gnm-control-stack" style={{ marginTop: 6 }}>
+                      <input
+                        className="gnm-input"
+                        value={selfieName}
+                        onChange={(e) => setSelfieName(e.target.value)}
+                        placeholder="昵称（可选）"
+                      />
+                      <label className="gnm-btn small">
+                        {selfieDataUrl ? '更换正面自拍' : '选择正面自拍照片'}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          style={{ display: 'none' }}
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (!f) return;
+                            setSelfieDataUrl(await fileToDataUrl(f));
+                            if (!selfieName) setSelfieName(f.name.replace(/\.[^.]+$/, ''));
+                          }}
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* 右侧：成品表情包舞台 */}
-          <div className="gnm-control-stack">
+          {/* 右侧：固定结果舞台 */}
+          <div className="gnm-sticky-stage">
             {activePack ? (
               <div className="gnm-card gnm-control-stack">
                 <div className="gnm-card-header">
                   <div>
                     <div className="gnm-card-title">
                       {activePack.subjectLabel} · {activePack.scriptTitle}
-                      <span className="gnm-tag">{activePack.styleTitle}</span>
-                      <span className="gnm-tag">{activePack.timingSec}s</span>
                     </div>
                     <div className="gnm-card-sub">
-                      每枚均已自动加白色贴纸描边与网感花字，可直接发微信/小红书
+                      {activePack.styleTitle} · 共 {activePack.items.length} 枚（含白边花字）
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      className="gnm-btn small"
-                      onClick={() => setShowPoster((v) => !v)}
-                    >
-                      {showPoster ? '切到单枚贴纸视图' : '查看炫耀拼图海报'}
-                    </button>
-                    <a
-                      className="gnm-btn primary small"
-                      href={activePack.posterUrl}
-                      download={`${activePack.subjectLabel}-${activePack.scriptTitle}-海报.png`}
-                    >
-                      📥 下载炫耀海报
-                    </a>
-                  </div>
+                  <a
+                    className="gnm-btn primary small"
+                    href={activePack.posterUrl}
+                    download={`${activePack.subjectLabel}-${activePack.scriptTitle}-海报.png`}
+                  >
+                    📥 下载炫耀海报
+                  </a>
                 </div>
 
-                {showPoster ? (
-                  <div className="gnm-media-card" style={{ alignItems: 'center' }}>
-                    <img
-                      src={activePack.posterUrl}
-                      alt="表情包炫耀海报"
-                      style={{ maxWidth: 680, background: '#faf7f2' }}
-                    />
-                  </div>
-                ) : (
-                  <div className="gnm-four-grid">
-                    {activePack.items.map((item) => (
-                      <div key={item.id} className="gnm-media-card">
-                        <img
-                          src={item.stickerUrl}
-                          alt={item.caption}
-                          style={{ background: 'transparent' }}
-                        />
-                        <div className="gnm-media-caption">
-                          <span style={{ fontWeight: 600 }}>{item.caption}</span>
-                          <a
-                            href={item.stickerUrl}
-                            download={`${activePack.subjectLabel}-${item.caption}.png`}
-                          >
-                            下载 PNG
-                          </a>
-                        </div>
+                <div className="gnm-four-grid">
+                  {activePack.items.map((item) => (
+                    <div key={item.id} className="gnm-media-card">
+                      <img
+                        src={item.stickerUrl}
+                        alt={item.caption}
+                        style={{ background: '#ffffff' }}
+                      />
+                      <div className="gnm-media-caption">
+                        <span style={{ fontWeight: 600 }}>{item.caption}</span>
+                        <a
+                          href={item.stickerUrl}
+                          download={`${activePack.subjectLabel}-${item.caption}.png`}
+                        >
+                          下载
+                        </a>
                       </div>
-                    ))}
-                  </div>
-                )}
+                    </div>
+                  ))}
+                </div>
 
-                {/* 单枚快速下载条（海报模式下也能单独保存任意一枚） */}
-                {showPoster && (
-                  <div className="gnm-four-grid">
-                    {activePack.items.map((item) => (
-                      <div key={item.id} className="gnm-media-card">
-                        <img
-                          src={item.stickerUrl}
-                          alt={item.caption}
-                          style={{ background: '#ffffff' }}
-                        />
-                        <div className="gnm-media-caption">
-                          <span>{item.caption}</span>
-                          <a
-                            href={item.stickerUrl}
-                            download={`${activePack.subjectLabel}-${item.caption}.png`}
-                          >
-                            存单枚
-                          </a>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {productsData && productsData.stickerPacks.length > 1 && (
+                {filteredPacks.length > 1 && (
                   <div className="gnm-history-strip">
-                    {productsData.stickerPacks.map((p) => (
+                    {filteredPacks.slice(0, 5).map((p) => (
                       <button
                         key={p.id}
                         type="button"
@@ -404,9 +382,7 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
                         onClick={() => setActivePack(p)}
                       >
                         <img src={p.items[0]?.stickerUrl || p.posterUrl} alt={p.scriptTitle} />
-                        <span>
-                          {p.subjectLabel} · {p.scriptTitle}
-                        </span>
+                        <span>{p.scriptTitle}</span>
                       </button>
                     ))}
                   </div>
@@ -414,12 +390,12 @@ export const GnmStickerFactoryView: React.FC<GnmStickerFactoryViewProps> = ({
               </div>
             ) : (
               <div className="gnm-empty-box">
-                选一个角色（或上传 1 张正面自拍），挑一套网感剧本包，一键生成带白边与花字的成品微信/小红书表情包和炫耀海报！
+                选一个主题，点左侧 <strong>「✨ 一键生成表情包」</strong>，自动产出带白色贴纸描边与网感花字的成品表情包和炫耀海报。
               </div>
             )}
           </div>
         </div>
       </div>
-    </section>
+    </main>
   );
 };
