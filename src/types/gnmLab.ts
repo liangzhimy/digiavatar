@@ -386,6 +386,34 @@ export interface GnmOfflineEngineStatus {
   activeTierLabel: string;
 }
 
+export interface GnmOfflineBakeJob {
+  kind: 'rig' | 'molds';
+  status: 'idle' | 'running' | 'completed' | 'cancelled' | 'error';
+  completed: number;
+  total: number;
+  skipped: number;
+  currentLabel: string;
+  startedAt?: string;
+  updatedAt: string;
+  finishedAt?: string;
+  error?: string;
+}
+
+export interface GnmOfflineBakeStatusResponse {
+  offlineEngine: GnmOfflineEngineStatus;
+  rigJob: GnmOfflineBakeJob;
+  moldsJob: GnmOfflineBakeJob;
+}
+
+export interface GnmOfflineRenderPreviewResponse {
+  clayUrl: string;
+  depthUrl: string;
+  timingMs: number;
+  source: string;
+  vertexCount: number;
+  hasExpressionDelta: boolean;
+}
+
 export interface GnmStickerItem {
   id: string;
   caption: string;

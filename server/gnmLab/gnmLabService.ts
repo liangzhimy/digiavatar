@@ -198,6 +198,7 @@ export interface GnmLabDeps {
   overlayDir?: string;
   tunnelFile?: string;
   fetchFn?: typeof fetch;
+  renderPriorFn?: typeof callGnmRenderPrior;
   loadStoreFn?: typeof loadStore;
   mutateStoreFn?: typeof mutateStore;
   getSettingsFn?: typeof getEffectiveSettings;

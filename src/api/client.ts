@@ -4,6 +4,9 @@ import type {
   GnmMirrorCategory,
   GnmMirrorSessionRecord,
   GnmMoldMode,
+  GnmOfflineBakeJob,
+  GnmOfflineBakeStatusResponse,
+  GnmOfflineRenderPreviewResponse,
   GnmPoseAnalysisRecord,
   GnmPoseDeg,
   GnmPoseStealRecord,
@@ -2159,5 +2162,48 @@ export const api = {
     requestJson<{ session: GnmMirrorSessionRecord }>('/api/labs/gnm/products/mirror', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  // ===== 本地 3D 离线资产中心（一键拉取 / 实时试渲） =====
+  getGnmOfflineBakeStatus: () =>
+    requestJson<GnmOfflineBakeStatusResponse>('/api/labs/gnm/offline/bake-status'),
+
+  startGnmOfflineRigBake: (body?: { resume?: boolean; force?: boolean; baseUrl?: string }) =>
+    requestJson<Partial<GnmOfflineBakeStatusResponse> & { job?: GnmOfflineBakeJob }>(
+      '/api/labs/gnm/offline/bake-rig',
+      {
+        method: 'POST',
+        body: JSON.stringify(body || {}),
+      }
+    ),
+
+  startGnmOfflineMoldsBake: (body?: { resume?: boolean; force?: boolean; baseUrl?: string }) =>
+    requestJson<Partial<GnmOfflineBakeStatusResponse> & { job?: GnmOfflineBakeJob }>(
+      '/api/labs/gnm/offline/bake-molds',
+      {
+        method: 'POST',
+        body: JSON.stringify(body || {}),
+      }
+    ),
+
+  cancelGnmOfflineBake: (kind: 'rig' | 'molds') =>
+    requestJson<
+      Partial<GnmOfflineBakeStatusResponse> & { job?: GnmOfflineBakeJob; cancelled?: boolean }
+    >('/api/labs/gnm/offline/bake-cancel', {
+      method: 'POST',
+      body: JSON.stringify({ kind }),
+    }),
+
+  renderGnmOfflinePreview: (body: {
+    personaId?: string;
+    yawDeg: number;
+    pitchDeg: number;
+    rollDeg: number;
+    expressionPreset?: string;
+    expressionIntensity?: number;
+  }) =>
+    requestJson<GnmOfflineRenderPreviewResponse>('/api/labs/gnm/offline/render-preview', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
 };
