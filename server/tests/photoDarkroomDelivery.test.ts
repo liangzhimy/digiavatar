@@ -1,0 +1,708 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import sharp from 'sharp';
+import { app } from '../index.js';
+import { MEDIA_DIR } from '../paths.js';
+import { createPersonaEntity, loadStore, mutateStore } from '../store.js';
+import {
+  applyPhotoShootQaFix,
+  fixPhotoShootCandidateWithQa,
+  getPhotoShootById,
+  refinePhotoShootCandidateRealism,
+} from '../ip/photoShootService.js';
+import { createIpPostFromPhotoShoot } from '../ip/ipPostService.js';
+import { scanDiskOverlays } from '../skills/skillRegistry.js';
+import type { IpPhotoShootEntity, ProviderSettings } from '../types.js';
+import {
+  buildPhotoShootZipArchive,
+  buildZipArchive,
+  detectImageExtension,
+  sanitizeZipEntrySegment,
+} from '../../src/utils/zipPackBuilder.js';
+
+async function makeValidTestPngBuffer(): Promise<Buffer> {
+  return sharp({
+    create: {
+      width: 64,
+      height: 64,
+      channels: 3,
+      background: { r: 226, g: 212, b: 196 },
+    },
+  })
+    .png()
+    .toBuffer();
+}
+
+const MOCK_SETTINGS: ProviderSettings = {
+  agentProvider: 'openai',
+  openaiBaseUrl: 'https://api.openai.com/v1',
+  openaiApiKey: 'test-key',
+  openaiModel: 'gpt-5.4',
+  deepseekBaseUrl: 'https://api.deepseek.com/v1',
+  deepseekApiKey: '',
+  deepseekModel: 'deepseek-chat',
+  imageBaseUrl: 'https://api.openai.com/v1',
+  imageApiKey: 'test-key',
+  imageModel: 'gpt-image-2.6',
+  videoProvider: 'volcengine-seedance',
+  seedanceBaseUrl: 'https://example.com',
+  seedanceApiKey: '',
+  seedanceModel: 'test',
+  seedanceApiFormat: 'auto',
+  minimaxBaseUrl: '',
+  minimaxSteps: 8,
+  defaultVideoResolution: '480p',
+  defaultBatchCount: 1,
+  enableVisionQa: true,
+  theme: 'atelier-light',
+};
+
+function parseZipEntryNamesAndBodies(zipBytes: Uint8Array): Map<string, Uint8Array> {
+  const view = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+  const decoder = new TextDecoder('utf-8');
+  const map = new Map<string, Uint8Array>();
+  let offset = 0;
+
+  while (offset + 4 <= zipBytes.length) {
+    const sig = view.getUint32(offset, true);
+    if (sig !== 0x04034b50) break;
+    const flags = view.getUint16(offset + 6, true);
+    assert.equal((flags & 0x0800) !== 0, true, 'ZIP 条目必须设置 UTF-8 文件名标志 0x0800');
+    const compSize = view.getUint32(offset + 18, true);
+    const nameLen = view.getUint16(offset + 26, true);
+    const extraLen = view.getUint16(offset + 28, true);
+    const nameStart = offset + 30;
+    const name = decoder.decode(zipBytes.subarray(nameStart, nameStart + nameLen));
+    const dataStart = nameStart + nameLen + extraLen;
+    const data = zipBytes.subarray(dataStart, dataStart + compSize);
+    map.set(name, data);
+    offset = dataStart + compSize;
+  }
+
+  // 校验末尾 EOCD 签名
+  const eocdSig = view.getUint32(zipBytes.length - 22, true);
+  assert.equal(eocdSig, 0x06054b50, 'ZIP 尾部必须包含合法 EOCD 签名');
+  return map;
+}
+
+test('暗房交付 1：无 QA 警告（undefined / pending / pass）的正常成片均可凭一句话 extraInstruction 定向微调并保留原图', async () => {
+  const tmpStore = path.join(os.tmpdir(), `avator-darkroom-touchup-${Date.now()}.json`);
+  try {
+    // 验证磁盘外带 Overlay ip-photo-touchup.md 自动被扫描
+    const touchUpOverlays = scanDiskOverlays({ stage: 'photo-shoot', scopes: ['touchup'] });
+    assert.ok(
+      touchUpOverlays.some((o) => o.id === 'ip-photo-touchup'),
+      '应从 server/skills/overlays/ 动态扫描到 ip-photo-touchup.md'
+    );
+
+    const persona = createPersonaEntity({
+      name: '苏晚晴',
+      initialImageUrl: '/media/su-face-lock.png',
+    });
+
+    const shootId = 'shoot-darkroom-normal-1';
+    const now = new Date().toISOString();
+    const seedShoot: IpPhotoShootEntity = {
+      id: shootId,
+      personaId: persona.id,
+      personaName: persona.name,
+      title: '清晨窗边拿铁日常',
+      sceneId: 'cafe-work',
+      sceneName: '咖啡馆办公',
+      platformId: 'xiaohongshu',
+      platformName: '小红书',
+      aspectRatio: '3:4',
+      generationStatus: 'ready',
+      selectedCandidateId: 'cand-undef',
+      candidates: [
+        {
+          id: 'cand-undef',
+          imageUrl: '/media/orig-undef.png',
+          prompt: 'orig prompt 1',
+          viewSpec: '咖啡馆办公 (3:4)',
+          aspectRatio: '3:4',
+          skillIdUsed: 'photo-shoot-director',
+          skillHashSignature: 'test-sig',
+          modelLabel: 'test-model',
+          referenceUrls: ['/media/su-face-lock.png'],
+          shotTitle: '清晨窗边拿铁',
+          shotType: '近景抓拍',
+          sceneDetail: '晨光斜射木桌',
+          qaReview: undefined,
+          createdAt: now,
+        },
+        {
+          id: 'cand-pass',
+          imageUrl: '/media/orig-pass.png',
+          prompt: 'orig prompt 2',
+          viewSpec: '咖啡馆办公 (3:4)',
+          aspectRatio: '3:4',
+          skillIdUsed: 'photo-shoot-director',
+          skillHashSignature: 'test-sig',
+          modelLabel: 'test-model',
+          referenceUrls: ['/media/su-face-lock.png'],
+          shotTitle: '书架旁回眸',
+          shotType: '中景',
+          sceneDetail: '独立书店光影',
+          qaReview: {
+            status: 'pass',
+            summary: '画面自然无缺陷',
+            issues: [],
+            checkedAt: now,
+            rubricSource: 'ip-photo-qa',
+          },
+          createdAt: now,
+        },
+        {
+          id: 'cand-pending',
+          imageUrl: '/media/orig-pending.png',
+          prompt: 'orig prompt 3',
+          viewSpec: '咖啡馆办公 (3:4)',
+          aspectRatio: '3:4',
+          skillIdUsed: 'photo-shoot-director',
+          skillHashSignature: 'test-sig',
+          modelLabel: 'test-model',
+          referenceUrls: ['/media/su-face-lock.png'],
+          shotTitle: '窗台侧影',
+          shotType: '半身',
+          sceneDetail: '逆光暖调',
+          qaReview: {
+            status: 'pending',
+            summary: '质检中',
+            issues: [],
+            checkedAt: now,
+            rubricSource: 'ip-photo-qa',
+          },
+          createdAt: now,
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    mutateStore((s) => {
+      s.personas.push(persona);
+      s.photoShoots = [seedShoot];
+    }, tmpStore);
+
+    // 1) qa === undefined 传入 extraInstruction 成功微调
+    const capturedPrompts: string[] = [];
+    const qaCalledFor: string[] = [];
+    const res1 = await fixPhotoShootCandidateWithQa(
+      {
+        shootId,
+        candidateId: 'cand-undef',
+        extraInstruction: '把桌上的纸巾去掉，光线更暖更有氛围',
+      },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: MOCK_SETTINGS,
+        generateImageFn: async (args) => {
+          capturedPrompts.push(args.prompt);
+          assert.equal(args.referenceUrls?.[0], '/media/orig-undef.png');
+          assert.equal(args.requireAllReferences, true);
+          return {
+            imageUrl: '/media/touchup-1.png',
+            modelLabel: 'test-model',
+            aspectRatio: '3:4',
+          };
+        },
+        runQaFn: async (args) => {
+          qaCalledFor.push(args.candidateImageUrl);
+          return {
+            status: 'pass',
+            summary: '微调后背景干净且光线自然',
+            issues: [],
+            checkedAt: new Date().toISOString(),
+            rubricSource: 'ip-photo-qa',
+          };
+        },
+      }
+    );
+    await res1.qaPromise;
+
+    assert.equal(res1.fixedCandidate.editScope, 'whole_image_constrained');
+    assert.equal(res1.fixedCandidate.parentCandidateId, 'cand-undef');
+    assert.equal(res1.fixedCandidate.imageUrl, '/media/touchup-1.png');
+    assert.ok(capturedPrompts[0]?.includes('把桌上的纸巾去掉'));
+    assert.ok(
+      capturedPrompts[0]?.includes('<Picture 1>'),
+      '应自动附加来自 ip-photo-touchup.md 的约束指引'
+    );
+    assert.deepEqual(qaCalledFor, ['/media/touchup-1.png']);
+
+    const after1 = getPhotoShootById(shootId, tmpStore)!;
+    assert.equal(after1.candidates.length, 4, '应保留全部原图并将微调版前置');
+    assert.equal(after1.candidates[0]?.id, res1.fixedCandidate.id);
+    assert.equal(after1.selectedCandidateId, res1.fixedCandidate.id);
+    assert.ok(after1.candidates.some((c) => c.id === 'cand-undef'));
+    assert.equal(after1.candidates[0]?.qaReview?.status, 'pass');
+
+    // 2) qa.status === 'pass' 且无 suggestedFixPrompt 时传入 extraInstruction 正常微调
+    const res2 = await applyPhotoShootQaFix(
+      {
+        shootId,
+        candidateId: 'cand-pass',
+        extraInstruction: '神态更松弛自然',
+      },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: MOCK_SETTINGS,
+        generateImageFn: async () => ({
+          imageUrl: '/media/touchup-2.png',
+          modelLabel: 'test-model',
+          aspectRatio: '3:4',
+        }),
+        runQaFn: async () => ({
+          status: 'pass',
+          summary: '神态更自然',
+          issues: [],
+          checkedAt: new Date().toISOString(),
+          rubricSource: 'ip-photo-qa',
+        }),
+      }
+    );
+    await res2.qaPromise;
+    assert.equal(res2.fixedCandidate.parentCandidateId, 'cand-pass');
+    assert.equal(res2.fixedCandidate.editScope, 'whole_image_constrained');
+
+    // 3) qa.status === 'pending' 传入 extraInstruction 正常微调
+    const res3 = await applyPhotoShootQaFix(
+      {
+        shootId,
+        candidateId: 'cand-pending',
+        extraInstruction: '镜头略拉远留白',
+      },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: MOCK_SETTINGS,
+        generateImageFn: async () => ({
+          imageUrl: '/media/touchup-3.png',
+          modelLabel: 'test-model',
+          aspectRatio: '3:4',
+        }),
+        runQaFn: async () => ({
+          status: 'pass',
+          summary: '构图留白更舒适',
+          issues: [],
+          checkedAt: new Date().toISOString(),
+          rubricSource: 'ip-photo-qa',
+        }),
+      }
+    );
+    await res3.qaPromise;
+    assert.equal(res3.fixedCandidate.parentCandidateId, 'cand-pending');
+
+    // 4) FLUX 精修亦写入 parentCandidateId 以支持对比滑杆
+    const resFlux = await refinePhotoShootCandidateRealism(
+      {
+        shootId,
+        candidateId: 'cand-pass',
+        strength: 'standard',
+      },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: { ...MOCK_SETTINGS, enableVisionQa: false },
+        refineRealismFn: async () => ({
+          imageUrl: '/media/flux-refined.png',
+          modelLabel: 'flux1-dev',
+          meta: {
+            provider: 'colab-comfyui',
+            strength: 'standard',
+            denoise: 0.36,
+            guidance: 2.2,
+            steps: 20,
+            checkpointName: 'flux1-dev-fp8.safetensors',
+            loraNames: ['amateur.safetensors'],
+            sourceCandidateId: 'cand-pass',
+            elapsedMs: 1200,
+            refinedAt: now,
+          },
+        }),
+      }
+    );
+    await resFlux.qaPromise;
+    assert.equal(resFlux.refinedCandidate.parentCandidateId, 'cand-pass');
+  } finally {
+    fs.rmSync(tmpStore, { force: true });
+  }
+});
+
+test('暗房交付 2：HTTP POST /api/photo-shoots/:id/candidates/:candId/qa-fix 无 QA 警告时仅传 extraInstruction 返回 200', async () => {
+  fs.mkdirSync(MEDIA_DIR, { recursive: true });
+  const testPngBuf = await makeValidTestPngBuffer();
+  const testPngBase64 = testPngBuf.toString('base64');
+  const tempMediaFilename = `test-darkroom-orig-${Date.now()}.png`;
+  const tempMediaPath = path.join(MEDIA_DIR, tempMediaFilename);
+  fs.writeFileSync(tempMediaPath, testPngBuf);
+
+  // 启动本地 Mock 生图服务，拦截 /images/edits 与 /images/generations
+  const mockImgServer = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ b64_json: testPngBase64 }] }));
+    });
+  });
+  await new Promise<void>((resolve) => mockImgServer.listen(0, '127.0.0.1', () => resolve()));
+  const imgAddr = mockImgServer.address();
+  const imgPort = typeof imgAddr === 'object' && imgAddr ? imgAddr.port : 0;
+
+  const appServer = app.listen(0);
+  const appAddr = appServer.address();
+  const appPort = typeof appAddr === 'object' && appAddr ? appAddr.port : 0;
+  const base = `http://127.0.0.1:${appPort}`;
+
+  const prevSettings = structuredClone(loadStore().settings);
+  const testPersona = createPersonaEntity({
+    name: 'HTTP暗房微调测试IP',
+    initialImageUrl: `/media/${tempMediaFilename}`,
+  });
+  const testShootId = `shoot-http-touchup-${Date.now()}`;
+  const testCandId = `cand-http-pass-${Date.now()}`;
+  const createdMediaUrls: string[] = [];
+
+  try {
+    const now = new Date().toISOString();
+    mutateStore((s) => {
+      s.settings = {
+        ...s.settings,
+        imageBaseUrl: `http://127.0.0.1:${imgPort}`,
+        imageApiKey: 'mock-local-key',
+        imageModel: 'gpt-image-2.6',
+        imageChannels: [
+          {
+            id: 'mock-local-channel',
+            baseUrl: `http://127.0.0.1:${imgPort}`,
+            apiKey: 'mock-local-key',
+            model: 'gpt-image-2.6',
+          },
+        ],
+        enableVisionQa: false,
+      };
+      s.personas.push(testPersona);
+      if (!Array.isArray(s.photoShoots)) s.photoShoots = [];
+      s.photoShoots.unshift({
+        id: testShootId,
+        personaId: testPersona.id,
+        personaName: testPersona.name,
+        title: 'HTTP 微调冒烟组',
+        sceneId: 'cafe-work',
+        sceneName: '咖啡馆办公',
+        aspectRatio: '3:4',
+        generationStatus: 'ready',
+        selectedCandidateId: testCandId,
+        candidates: [
+          {
+            id: testCandId,
+            imageUrl: `/media/${tempMediaFilename}`,
+            prompt: 'seed',
+            viewSpec: '咖啡馆办公 (3:4)',
+            aspectRatio: '3:4',
+            skillIdUsed: 'photo-shoot-director',
+            skillHashSignature: 'test-sig',
+            modelLabel: 'mock',
+            referenceUrls: [],
+            shotTitle: '窗边拿铁',
+            qaReview: {
+              status: 'pass',
+              summary: '正常成片无告警',
+              issues: [],
+              checkedAt: now,
+              rubricSource: 'ip-photo-qa',
+            },
+            createdAt: now,
+          },
+        ],
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+
+    const resp = await fetch(
+      `${base}/api/photo-shoots/${encodeURIComponent(testShootId)}/candidates/${encodeURIComponent(testCandId)}/qa-fix`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ extraInstruction: '把背景路人清理干净，光线偏暖' }),
+      }
+    );
+
+    const rawBody = await resp.text();
+    assert.equal(resp.status, 200, `无 QA 警告时仅传 extraInstruction 必须返回 200，实际返回: ${rawBody}`);
+    const data = JSON.parse(rawBody) as {
+      shoot: IpPhotoShootEntity;
+      fixedCandidate: {
+        id: string;
+        imageUrl: string;
+        editScope?: string;
+        parentCandidateId?: string;
+      };
+    };
+    assert.equal(data.fixedCandidate.editScope, 'whole_image_constrained');
+    assert.equal(data.fixedCandidate.parentCandidateId, testCandId);
+    assert.equal(data.shoot.candidates.length, 2, '原图应保留且微调图已加入');
+    assert.equal(data.shoot.candidates[0]?.id, data.fixedCandidate.id);
+    if (data.fixedCandidate.imageUrl.startsWith('/media/')) {
+      createdMediaUrls.push(data.fixedCandidate.imageUrl);
+    }
+  } finally {
+    mutateStore((s) => {
+      s.settings = prevSettings;
+      s.personas = s.personas.filter((p) => p.id !== testPersona.id);
+      s.photoShoots = (s.photoShoots || []).filter((sh) => sh.id !== testShootId);
+    });
+    fs.rmSync(tempMediaPath, { force: true });
+    for (const url of createdMediaUrls) {
+      const fp = path.join(MEDIA_DIR, path.basename(url));
+      fs.rmSync(fp, { force: true });
+    }
+    await new Promise<void>((resolve) => appServer.close(() => resolve()));
+    await new Promise<void>((resolve) => mockImgServer.close(() => resolve()));
+  }
+});
+
+test('暗房交付 3：createIpPostFromPhotoShoot 精准按 orderedCandidateIds 筛选并严格保持挑片顺序', async () => {
+  const tmpStore = path.join(os.tmpdir(), `avator-darkroom-post-${Date.now()}.json`);
+  try {
+    const persona = createPersonaEntity({
+      name: '林知夏',
+      initialImageUrl: '/media/lin-face.png',
+    });
+    const now = new Date().toISOString();
+    const shootId = 'shoot-pick-order-1';
+    mutateStore((s) => {
+      s.personas.push(persona);
+      s.photoShoots = [
+        {
+          id: shootId,
+          personaId: persona.id,
+          personaName: persona.name,
+          title: '京都秋日漫游',
+          sceneId: 'street-ootd',
+          sceneName: '街拍穿搭',
+          platformId: 'xiaohongshu',
+          platformName: '小红书',
+          aspectRatio: '3:4',
+          generationStatus: 'ready',
+          candidates: [
+            {
+              id: 'c-1',
+              imageUrl: '/media/kyoto-1.png',
+              prompt: 'p1',
+              viewSpec: '3:4',
+              aspectRatio: '3:4',
+              skillIdUsed: 'photo-shoot-director',
+              skillHashSignature: 'test-sig',
+              modelLabel: 'm',
+              referenceUrls: [],
+              shotTitle: '巷口回头',
+              createdAt: now,
+            },
+            {
+              id: 'c-2',
+              imageUrl: '/media/kyoto-2.png',
+              prompt: 'p2',
+              viewSpec: '3:4',
+              aspectRatio: '3:4',
+              skillIdUsed: 'photo-shoot-director',
+              skillHashSignature: 'test-sig',
+              modelLabel: 'm',
+              referenceUrls: [],
+              shotTitle: '鸭川落日',
+              createdAt: now,
+            },
+            {
+              id: 'c-3',
+              imageUrl: '/media/kyoto-3.png',
+              prompt: 'p3',
+              viewSpec: '3:4',
+              aspectRatio: '3:4',
+              skillIdUsed: 'photo-shoot-director',
+              skillHashSignature: 'test-sig',
+              modelLabel: 'm',
+              referenceUrls: [],
+              shotTitle: '抹茶拿铁特写',
+              createdAt: now,
+            },
+            {
+              id: 'c-4',
+              imageUrl: '/media/kyoto-4.png',
+              prompt: 'p4',
+              viewSpec: '3:4',
+              aspectRatio: '3:4',
+              skillIdUsed: 'photo-shoot-director',
+              skillHashSignature: 'test-sig',
+              modelLabel: 'm',
+              referenceUrls: [],
+              shotTitle: '古寺石阶',
+              createdAt: now,
+            },
+          ],
+          createdAt: now,
+          updatedAt: now,
+        },
+      ];
+    }, tmpStore);
+
+    // 精选第 4 张作封面、再跟第 2 张和第 1 张（跳过第 3 张）
+    const post = await createIpPostFromPhotoShoot(
+      {
+        shootId,
+        orderedCandidateIds: ['c-4', 'c-2', 'c-1'],
+      },
+      {
+        customStorePath: tmpStore,
+        settingsOverride: MOCK_SETTINGS,
+        planPostFn: async ({ slideCount }) => ({
+          title: '京都秋日松弛穿搭笔记',
+          titleOptions: ['京都秋日松弛穿搭笔记'],
+          body: '今天在京都逛了一天，秋日光线太温柔了。',
+          hashtags: ['京都秋日', '穿搭日常'],
+          spokenScript: '今天带大家看看我在京都拍的三张精选胶片感生活照。',
+          slides: Array.from({ length: slideCount }, (_, i) => ({
+            id: `sl-${i + 1}`,
+            index: i,
+            role: i === 0 ? 'cover' : 'scene',
+            visualBrief: `第 ${i + 1} 页`,
+            generationStatus: 'idle',
+            overlayTemplate: 'xhs-bold',
+            overlayTheme: 'warm-ivory',
+            overlayPosition: 'bottom',
+            overlayBadge: '',
+            overlayHeadline: `标题 ${i + 1}`,
+            overlaySubline: '',
+            overlayFontScale: 1,
+          })),
+        }),
+      }
+    );
+
+    assert.equal(post.slides.length, 3, '应仅带入精选的 3 张图');
+    assert.deepEqual(
+      post.slides.map((sl) => sl.imageUrl),
+      ['/media/kyoto-4.png', '/media/kyoto-2.png', '/media/kyoto-1.png'],
+      '图文配图顺序必须严格遵循 orderedCandidateIds'
+    );
+    assert.equal(post.slides[0]?.role, 'cover');
+    assert.equal(post.slides[0]?.visualBrief.includes('古寺石阶'), true);
+    assert.equal(post.slides[1]?.visualBrief.includes('鸭川落日'), true);
+    assert.equal(post.slides[2]?.visualBrief.includes('巷口回头'), true);
+  } finally {
+    fs.rmSync(tmpStore, { force: true });
+  }
+});
+
+test('暗房交付 4：buildZipArchive 与 buildPhotoShootZipArchive 精选打包、扩展名识别、路径清洗与中文清单校验', async () => {
+  assert.equal(detectImageExtension('image/jpeg', '/media/x.bin'), 'jpg');
+  assert.equal(detectImageExtension('image/webp; charset=utf-8', '/media/x.png'), 'webp');
+  assert.equal(detectImageExtension(null, '/media/photo.JPEG?v=2'), 'jpg');
+  assert.equal(detectImageExtension(null, '/media/photo.png#top'), 'png');
+  assert.equal(sanitizeZipEntrySegment('清晨/窗边:拿铁*测试?'), '清晨_窗边_拿铁_测试');
+
+  // 基础 ZIP 字节结构验证
+  const rawZip = buildZipArchive([
+    { name: '测试中文.txt', data: new TextEncoder().encode('你好暗房') },
+  ]);
+  const parsedRaw = parseZipEntryNamesAndBodies(rawZip);
+  assert.equal(new TextDecoder().decode(parsedRaw.get('测试中文.txt')), '你好暗房');
+
+  // buildPhotoShootZipArchive 精选子集 + 自定义顺序 + 混合 MIME/扩展名 + 拍摄清单.txt
+  const now = new Date().toISOString();
+  const mockShoot = {
+    id: 'shoot-zip-1',
+    personaId: 'p-1',
+    personaName: '苏晚晴',
+    title: '秋日咖啡馆/街拍*合集',
+    sceneId: 'cafe-work',
+    sceneName: '咖啡馆办公',
+    platformId: 'xiaohongshu',
+    platformName: '小红书',
+    aspectRatio: '3:4',
+    directorSummary: '自然窗光抓拍与胶片颗粒感',
+    generationStatus: 'ready',
+    candidates: [
+      {
+        id: 'z-1',
+        imageUrl: '/media/img-1.jpg',
+        aspectRatio: '3:4',
+        shotTitle: '清晨/窗边拿铁',
+        shotType: '近景',
+        sceneDetail: '落地窗侧逆光',
+        createdAt: now,
+      },
+      {
+        id: 'z-2',
+        imageUrl: '/media/img-2.webp',
+        aspectRatio: '3:4',
+        shotTitle: '不被选中的第二张',
+        shotType: '全景',
+        createdAt: now,
+      },
+      {
+        id: 'z-3',
+        imageUrl: '/media/img-3.bin',
+        aspectRatio: '3:4',
+        shotTitle: '翻阅画册:特写',
+        shotType: '特写',
+        sceneDetail: '手指轻翻杂志页',
+        createdAt: now,
+      },
+    ],
+    createdAt: now,
+    updatedAt: now,
+  } as unknown as Parameters<typeof buildPhotoShootZipArchive>[0]['shoot'];
+
+  const fakeBytes: Record<string, { body: Uint8Array; mime: string }> = {
+    '/media/img-1.jpg': { body: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), mime: 'image/jpeg' },
+    '/media/img-2.webp': { body: new Uint8Array([0x52, 0x49, 0x46, 0x46]), mime: 'image/webp' },
+    '/media/img-3.bin': { body: new Uint8Array([0x89, 0x50, 0x4e, 0x47]), mime: 'image/png' },
+  };
+
+  const fetchedUrls: string[] = [];
+  const { blob, filename, count } = await buildPhotoShootZipArchive({
+    shoot: mockShoot,
+    personaName: '苏晚晴',
+    candidateIds: ['z-3', 'z-1'],
+    fetchFn: (async (url: string | URL | Request) => {
+      const key = String(url);
+      fetchedUrls.push(key);
+      const hit = fakeBytes[key];
+      if (!hit) return new Response(null, { status: 404 });
+      return new Response(hit.body.buffer as ArrayBuffer, {
+        status: 200,
+        headers: { 'content-type': hit.mime },
+      });
+    }) as typeof fetch,
+  });
+
+  assert.equal(count, 2);
+  assert.deepEqual(fetchedUrls, ['/media/img-3.bin', '/media/img-1.jpg'], '仅应拉取选中的 candidateIds');
+  assert.ok(filename.endsWith('.zip'));
+  assert.ok(filename.includes('精选2张'));
+  assert.equal(filename.includes('/'), false, 'ZIP 文件名不应含非法斜杠');
+
+  const zipBuffer = new Uint8Array(await blob.arrayBuffer());
+  const entries = parseZipEntryNamesAndBodies(zipBuffer);
+
+  assert.deepEqual(
+    Array.from(entries.keys()),
+    ['01_翻阅画册_特写.png', '02_清晨_窗边拿铁.jpg', '拍摄清单.txt'],
+    'ZIP 内条目顺序、清洗后中文名、自动扩展名与拍摄清单必须准确'
+  );
+  assert.deepEqual(entries.get('01_翻阅画册_特写.png'), fakeBytes['/media/img-3.bin']!.body);
+  assert.deepEqual(entries.get('02_清晨_窗边拿铁.jpg'), fakeBytes['/media/img-1.jpg']!.body);
+
+  const manifestText = new TextDecoder('utf-8').decode(entries.get('拍摄清单.txt'));
+  assert.ok(manifestText.includes('苏晚晴'));
+  assert.ok(manifestText.includes('秋日咖啡馆/街拍*合集'));
+  assert.ok(manifestText.includes('小红书'));
+  assert.ok(manifestText.includes('3:4'));
+  assert.ok(manifestText.includes('01_翻阅画册_特写.png'));
+  assert.ok(manifestText.includes('02_清晨_窗边拿铁.jpg'));
+  assert.equal(manifestText.includes('不被选中的第二张'), false);
+});

@@ -21,12 +21,14 @@ import {
   IconCheck,
   IconChevronDown,
   IconClose,
+  IconCompare,
   IconDownload,
   IconFilm,
   IconImagePlus,
   IconLock,
   IconOutfit,
   IconPlus,
+  IconSearch,
   IconSettings,
   IconSparkles,
   IconSunMoon,
@@ -36,6 +38,10 @@ import {
 import { LanguageSwitcher } from './LanguageSwitcher.js';
 import { LookbookPanel, type ActiveReferenceMeta } from './LookbookPanel.js';
 import { PersonaSwitcher } from './PersonaSwitcher.js';
+import { PhotoAlbumDrawer } from './PhotoAlbumDrawer.js';
+import { PhotoCompareSlider } from './PhotoCompareSlider.js';
+import { PhotoLightboxModal } from './PhotoLightboxModal.js';
+import { PhotoTouchUpPopover } from './PhotoTouchUpPopover.js';
 import {
   REALISM_SKILL_NONE_ID,
   RealismSkillPicker,
@@ -47,6 +53,7 @@ import {
   resolveCampaignShootAspectRatio,
   resolvePhotoShootPlatformDefaultRatio,
 } from '../utils/photoShootRatio.js';
+import { buildPhotoShootZipArchive, triggerBlobDownload } from '../utils/zipPackBuilder.js';
 
 const CATEGORY_TABS: Array<{ id: 'all' | PhotoSceneCategory; label: string }> = [
   { id: 'all', label: '全部' },
@@ -68,11 +75,23 @@ const DIRECTION_HINTS = [
   '居家清晨与微醺时刻',
 ];
 
-const IDEA_STARTERS = [
-  '去东京涩谷和代官山街头逛一天，从白天拍到傍晚蓝调',
-  '周末去海边公路与咖啡露台放松，胶片日落氛围感',
-  '雨后美术馆看展、独立书店翻杂志与窗边手冲的文艺日常',
-  '下班后的松弛居家生活：做晚餐、窗边听黑胶、阳台晚风',
+const IDEA_STARTERS: ReadonlyArray<{ label: string; prompt: string }> = [
+  {
+    label: '东京涩谷·白天到蓝调街头漫游',
+    prompt: '去东京涩谷和代官山街头逛一天，从白天拍到傍晚蓝调',
+  },
+  {
+    label: '海边公路·日落咖啡露台胶片感',
+    prompt: '周末去海边公路与咖啡露台放松，胶片日落氛围感',
+  },
+  {
+    label: '雨后看展·独立书店与窗边手冲',
+    prompt: '雨后美术馆看展、独立书店翻杂志与窗边手冲的文艺日常',
+  },
+  {
+    label: '下班居家·做晚餐听黑胶吹晚风',
+    prompt: '下班后的松弛居家生活：做晚餐、窗边听黑胶、阳台晚风',
+  },
 ];
 
 type StudioRailTab = 'lookbook' | 'idea' | 'campaigns';
@@ -95,7 +114,7 @@ interface PhotoShootViewProps {
   onGoToFaceLock: () => void;
   onCreateIp: () => void;
   onSendToVideo: (shoot: IpPhotoShootEntity, candidate: CandidateImage) => Promise<void>;
-  onSendToPost: (shoot: IpPhotoShootEntity) => Promise<void>;
+  onSendToPost: (shoot: IpPhotoShootEntity, orderedCandidateIds?: string[]) => Promise<void>;
   onNotify: (msg: string) => void;
 }
 
@@ -163,7 +182,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   const [ideaBrief, setIdeaBrief] = useState<string>('');
   const [ideaShotCount, setIdeaShotCount] = useState<2 | 4 | 6>(4);
   const [selectedSceneId, setSelectedSceneId] = useState<string>('');
-  const [classicSeedOpen, setClassicSeedOpen] = useState(false);
+  const [classicSeedOpen, setClassicSeedOpen] = useState(true);
   const [categoryFilter, setCategoryFilter] = useState<'all' | PhotoSceneCategory>('all');
   const [previewSeriesTitle, setPreviewSeriesTitle] = useState('');
   const [previewSummary, setPreviewSummary] = useState('');
@@ -183,14 +202,25 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     Record<string, PhotoCampaignShotDraft[]>
   >({});
 
-  // 右侧画布状态
+  // 右侧画布与暗房状态
   const [activeShootId, setActiveShootId] = useState<string>('');
   const [activeCandidateId, setActiveCandidateId] = useState<string>('');
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [cancellingShootId, setCancellingShootId] = useState<string | null>(null);
   const [retryingQaIds, setRetryingQaIds] = useState<Record<string, boolean>>({});
   const [sendingToPost, setSendingToPost] = useState(false);
+  const [zipPacking, setZipPacking] = useState(false);
   const [qaPopoverOpen, setQaPopoverOpen] = useState(false);
+  const [compareMode, setCompareMode] = useState(false);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [touchUpOpen, setTouchUpOpen] = useState(false);
+  const [touchUpBusy, setTouchUpBusy] = useState(false);
+  const [pickedIdsByShoot, setPickedIdsByShoot] = useState<Record<string, string[]>>({});
+  const [recentCompareHint, setRecentCompareHint] = useState<{
+    shootId: string;
+    candidateId: string;
+    label: string;
+  } | null>(null);
 
   // 自动初始化默认去 AI 感摄影 Skill（用户可随时切换或关闭对比）
   useEffect(() => {
@@ -243,6 +273,10 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     setActiveShootId('');
     setActiveCandidateId('');
     setQaPopoverOpen(false);
+    setCompareMode(false);
+    setLightboxOpen(false);
+    setTouchUpOpen(false);
+    setRecentCompareHint(null);
 
     let cancelled = false;
     setLoadingCampaigns(true);
@@ -276,6 +310,33 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
       null
     );
   }, [activeShoot, activeCandidateId]);
+
+  const activeCandidateIndex = useMemo(() => {
+    if (!activeShoot || !activeCandidate) return 0;
+    const idx = activeShoot.candidates.findIndex((c) => c.id === activeCandidate.id);
+    return idx >= 0 ? idx : 0;
+  }, [activeShoot, activeCandidate]);
+
+  const parentCandidate = useMemo(() => {
+    if (!activeShoot || !activeCandidate?.parentCandidateId) return null;
+    return activeShoot.candidates.find((c) => c.id === activeCandidate.parentCandidateId) || null;
+  }, [activeShoot, activeCandidate]);
+
+  const activePickedIds = useMemo(() => {
+    if (!activeShoot) return [];
+    const raw = pickedIdsByShoot[activeShoot.id] || [];
+    const valid = new Set(activeShoot.candidates.map((c) => c.id));
+    return raw.filter((id) => valid.has(id));
+  }, [activeShoot, pickedIdsByShoot]);
+
+  const activePickedSet = useMemo(() => new Set(activePickedIds), [activePickedIds]);
+
+  // 当切换至没有父原图的照片时，自动退出对比滑杆
+  useEffect(() => {
+    if (!parentCandidate && compareMode) {
+      setCompareMode(false);
+    }
+  }, [parentCandidate, compareMode]);
 
   // 检测当前 IP 是否有任意正在生成或等待异步 QA 的写真组（支持多企划并发实时刷出）
   const hasAnyGenerating = useMemo(
@@ -916,11 +977,67 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     }
   };
 
+  // ==================== 挑片师精选与打包交付 ====================
+  const togglePickCandidate = (candidateId: string) => {
+    if (!activeShoot) return;
+    const shootId = activeShoot.id;
+    setPickedIdsByShoot((prev) => {
+      const current = prev[shootId] || [];
+      const next = current.includes(candidateId)
+        ? current.filter((id) => id !== candidateId)
+        : [...current, candidateId];
+      return { ...prev, [shootId]: next };
+    });
+  };
+
+  const handleSelectPassedCandidates = () => {
+    if (!activeShoot) return;
+    const passed = activeShoot.candidates
+      .filter((c) => c.qaReview?.status === 'pass')
+      .map((c) => c.id);
+    if (passed.length === 0) {
+      onNotify('当前组尚无标记「质检通过」的成片');
+      return;
+    }
+    setPickedIdsByShoot((prev) => ({ ...prev, [activeShoot.id]: passed }));
+    onNotify(`已入选 ${passed.length} 张质检通过成片`);
+  };
+
+  const handleSelectAllCandidates = () => {
+    if (!activeShoot) return;
+    const allIds = activeShoot.candidates.map((c) => c.id);
+    setPickedIdsByShoot((prev) => ({ ...prev, [activeShoot.id]: allIds }));
+  };
+
+  const handleClearPickedCandidates = () => {
+    if (!activeShoot) return;
+    setPickedIdsByShoot((prev) => ({ ...prev, [activeShoot.id]: [] }));
+  };
+
+  const handleDownloadZip = async () => {
+    if (!activeShoot || activeShoot.candidates.length === 0 || zipPacking) return;
+    setZipPacking(true);
+    try {
+      const targetIds = activePickedIds.length > 0 ? activePickedIds : undefined;
+      const { blob, filename, count } = await buildPhotoShootZipArchive({
+        shoot: activeShoot,
+        personaName: persona.name,
+        candidateIds: targetIds,
+      });
+      triggerBlobDownload(blob, filename);
+      onNotify(`已打包下载 ${count} 张高清写真与拍摄清单（${filename}）`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'ZIP 打包下载失败');
+    } finally {
+      setZipPacking(false);
+    }
+  };
+
   const handleSendShootToPost = async () => {
     if (!activeShoot || activeShoot.candidates.length === 0 || sendingToPost) return;
     setSendingToPost(true);
     try {
-      await onSendToPost(activeShoot);
+      await onSendToPost(activeShoot, activePickedIds.length > 0 ? activePickedIds : undefined);
     } finally {
       setSendingToPost(false);
     }
@@ -934,14 +1051,49 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
       const res = await api.applyPhotoShootQaFix(activeShoot.id, activeCandidate.id);
       onShootUpserted(res.shoot);
       setActiveCandidateId(res.fixedCandidate.id);
+      setCompareMode(false);
+      setRecentCompareHint({
+        shootId: activeShoot.id,
+        candidateId: res.fixedCandidate.id,
+        label: '质检重修完成 · 原图已保留',
+      });
       if (res.user) onAccountUpdated(res.user);
-      onNotify('重修完成，原图已保留在下方缩略条以便对比');
+      onNotify('重修完成，已选中精修版，点击「对比原图」可拉杆查看变化');
     } catch (err) {
       if (err instanceof ApiError && err.code === 'QUOTA_EXCEEDED') {
         onOpenMemberCenter();
       }
       onNotify(err instanceof Error ? err.message : '一键重修失败');
     } finally {
+      setBusyLabel(null);
+    }
+  };
+
+  const handleTouchUpSubmit = async (instruction: string) => {
+    if (!activeShoot || !activeCandidate || busyLabel || touchUpBusy) return;
+    setQaPopoverOpen(false);
+    setTouchUpBusy(true);
+    setBusyLabel('正在按一句话指令定向微调…');
+    try {
+      const res = await api.applyPhotoShootQaFix(activeShoot.id, activeCandidate.id, instruction);
+      onShootUpserted(res.shoot);
+      setActiveCandidateId(res.fixedCandidate.id);
+      setTouchUpOpen(false);
+      setCompareMode(false);
+      setRecentCompareHint({
+        shootId: activeShoot.id,
+        candidateId: res.fixedCandidate.id,
+        label: '一句话微调完成 · 原图已保留',
+      });
+      if (res.user) onAccountUpdated(res.user);
+      onNotify('微调完成，已自动选中新版，点「对比原图」可分屏拉杆对比');
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'QUOTA_EXCEEDED') {
+        onOpenMemberCenter();
+      }
+      onNotify(err instanceof Error ? err.message : '一句话定向微调失败');
+    } finally {
+      setTouchUpBusy(false);
       setBusyLabel(null);
     }
   };
@@ -984,10 +1136,16 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
       );
       onShootUpserted(res.shoot);
       setActiveCandidateId(res.refinedCandidate.id);
+      setCompareMode(false);
+      setRecentCompareHint({
+        shootId: activeShoot.id,
+        candidateId: res.refinedCandidate.id,
+        label: 'FLUX 真拍洗 AI 完成 · 原图已保留',
+      });
       const sec = res.refinedCandidate.realismRefiner?.elapsedMs
         ? `（${(res.refinedCandidate.realismRefiner.elapsedMs / 1000).toFixed(1)}s）`
         : '';
-      onNotify(`Colab FLUX 真拍精修完成${sec}，原图已保留在下方缩略条可随时对比`);
+      onNotify(`Colab FLUX 真拍精修完成${sec}，点「对比原图」可分屏拉杆查看肤质变化`);
     } catch (err) {
       onNotify(
         err instanceof Error
@@ -999,11 +1157,10 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     }
   };
 
-  const handleToggleStar = async () => {
-    if (!activeShoot) return;
+  const handleToggleShootStar = async (shoot: IpPhotoShootEntity) => {
     try {
-      const res = await api.updatePhotoShoot(activeShoot.id, {
-        starred: !activeShoot.starred,
+      const res = await api.updatePhotoShoot(shoot.id, {
+        starred: !shoot.starred,
       });
       onShootUpserted(res.shoot);
       onNotify(res.shoot.starred ? '已收藏到精选写真' : '已取消收藏');
@@ -1012,19 +1169,99 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     }
   };
 
+  const handleToggleStar = async () => {
+    if (!activeShoot) return;
+    await handleToggleShootStar(activeShoot);
+  };
+
+  const handleRenameShoot = async (shootId: string, nextTitle: string) => {
+    try {
+      const res = await api.updatePhotoShoot(shootId, { title: nextTitle });
+      onShootUpserted(res.shoot);
+      onNotify(`已重命名为「${res.shoot.title}」`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '重命名失败');
+    }
+  };
+
+  const handleDeleteWholeShoot = async (shootId: string) => {
+    try {
+      await api.deletePhotoShoot(shootId);
+      onShootDeleted(shootId);
+      setPickedIdsByShoot((prev) => {
+        if (!(shootId in prev)) return prev;
+        const next = { ...prev };
+        delete next[shootId];
+        return next;
+      });
+      if (activeShoot?.id === shootId) {
+        setActiveShootId('');
+        setActiveCandidateId('');
+        setCompareMode(false);
+        setTouchUpOpen(false);
+        setQaPopoverOpen(false);
+      }
+      onNotify('已删除整组写真');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '删除整组写真失败');
+    }
+  };
+
+  const handleRefillShoot = (shoot: IpPhotoShootEntity) => {
+    if (shoot.platformId) setSelectedPlatformId(shoot.platformId);
+    if (shoot.aspectRatio) setAspectRatio(shoot.aspectRatio);
+    setOutfitVariantId(shoot.outfitVariantId || '');
+    setOutfitNote(shoot.outfitNote || '');
+    setProductImageUrl(shoot.productImageUrl);
+    setProductName(shoot.productName || '');
+    if (shoot.outfitVariantId || shoot.outfitNote || shoot.productImageUrl) {
+      setOutfitStripOpen(true);
+    }
+
+    if (shoot.styleReferenceImageUrl) {
+      setActiveRef({
+        imageUrl: shoot.styleReferenceImageUrl,
+        title: shoot.title || '历史仿拍参考图',
+        sourceType: 'upload',
+      });
+      setStyleReferenceMode(shoot.styleReferenceMode || 'original');
+      setLookbookTweakNote(shoot.customPromptNote || '');
+      setLookbookPreviewShots([]);
+      setLookbookPreviewSeriesTitle('');
+      setLookbookPreviewSummary('');
+      setRailTab('lookbook');
+    } else {
+      setActiveRef(null);
+      setIdeaBrief(shoot.customPromptNote || shoot.title || '');
+      setSelectedSceneId(
+        shoot.sceneId && shoot.sceneId !== 'custom' && shoot.sceneId !== 'campaign'
+          ? shoot.sceneId
+          : ''
+      );
+      setPreviewShots([]);
+      setPreviewSeriesTitle('');
+      setPreviewSummary('');
+      setRailTab('idea');
+    }
+
+    onNotify(`已将「${shoot.title}」的拍摄设定回填到左侧，可直接调整后再拍`);
+  };
+
   const handleDeleteCandidate = async () => {
     if (!activeShoot || !activeCandidate) return;
     try {
       if (activeShoot.candidates.length <= 1) {
-        await api.deletePhotoShoot(activeShoot.id);
-        onShootDeleted(activeShoot.id);
-        setActiveShootId('');
-        setActiveCandidateId('');
-        onNotify('已删除该组写真');
+        await handleDeleteWholeShoot(activeShoot.id);
       } else {
-        const res = await api.deletePhotoShootCandidate(activeShoot.id, activeCandidate.id);
+        const removedId = activeCandidate.id;
+        const res = await api.deletePhotoShootCandidate(activeShoot.id, removedId);
         onShootUpserted(res.shoot);
+        setPickedIdsByShoot((prev) => ({
+          ...prev,
+          [activeShoot.id]: (prev[activeShoot.id] || []).filter((id) => id !== removedId),
+        }));
         setActiveCandidateId(res.shoot.candidates[0]?.id || '');
+        setCompareMode(false);
         onNotify('已删除该张写真');
       }
     } catch (err) {
@@ -1398,15 +1635,16 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                   <div className="ps-hint-chips">
                     {IDEA_STARTERS.map((st) => (
                       <button
-                        key={st}
+                        key={st.label}
                         type="button"
-                        className="ps-hint-chip"
+                        className={`ps-hint-chip ${ideaBrief === st.prompt ? 'active' : ''}`}
+                        title={st.prompt}
                         onClick={() => {
-                          setIdeaBrief(st);
+                          setIdeaBrief(st.prompt);
                           setPreviewShots([]);
                         }}
                       >
-                        {st.slice(0, 18)}…
+                        {st.label}
                       </button>
                     ))}
                   </div>
@@ -2211,7 +2449,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
           </div>
         </section>
 
-        {/* 右侧：逐张实时刷出画布 + 中止拍摄 + 异步 QA 黄牌 + 一键带去图文/视频 + 相册历史 */}
+        {/* 右侧：暗房预览画布（对比滑杆 / Lightbox 放大镜）+ 双行成片动作条 + 一句话微调 + Contact Sheet 挑片条 + 智能相册 */}
         <section className="ps-gallery-stage">
           <div className="ps-preview-area">
             <div
@@ -2223,10 +2461,42 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                   : isPortraitRatio
                     ? 'portrait'
                     : 'landscape'
-              } ${!activeCandidate ? 'empty-champagne' : ''}`}
+              } ${!activeCandidate ? 'empty-champagne' : ''} ${
+                activeCandidate && !compareMode ? 'clickable-zoom' : ''
+              }`}
             >
               {activeCandidate ? (
-                <img src={activeCandidate.imageUrl} alt={activeShoot?.title || '场景写真'} />
+                compareMode && parentCandidate ? (
+                  <PhotoCompareSlider
+                    beforeUrl={parentCandidate.imageUrl}
+                    afterUrl={activeCandidate.imageUrl}
+                    beforeLabel="原图"
+                    afterLabel={
+                      activeCandidate.realismRefiner
+                        ? 'FLUX 真拍'
+                        : activeCandidate.editScope === 'whole_image_constrained'
+                          ? '微调版'
+                          : '精修版'
+                    }
+                    alt={activeCandidate.shotTitle || activeShoot?.title || '场景写真'}
+                  />
+                ) : (
+                  <>
+                    <img
+                      src={activeCandidate.imageUrl}
+                      alt={activeShoot?.title || '场景写真'}
+                      onClick={() => setLightboxOpen(true)}
+                    />
+                    <button
+                      type="button"
+                      className="ps-zoom-hover-pill"
+                      onClick={() => setLightboxOpen(true)}
+                    >
+                      <IconSearch size={12} />
+                      <span>点击放大 1:1</span>
+                    </button>
+                  </>
+                )
               ) : (
                 <div className="champagne-empty-inner">
                   <div className="champagne-top-badge">
@@ -2246,7 +2516,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                 </div>
               )}
 
-              {/* 右上角实时进度、中止拍摄按钮、状态与 QA 黄牌 */}
+              {/* 右上角实时进度、中止拍摄按钮、对比原图胶囊与 QA 黄牌 */}
               {activeShoot && (activeCandidate || isActiveShootGenerating) && (
                 <div className="corner-badges">
                   {isActiveShootGenerating && (
@@ -2267,6 +2537,18 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                         {cancellingShootId === activeShoot.id ? '中止中…' : '中止拍摄'}
                       </button>
                     </>
+                  )}
+                  {parentCandidate && (
+                    <button
+                      type="button"
+                      className={`micro-pill ps-compare-toggle-pill ${compareMode ? 'active' : ''}`}
+                      data-testid="photo-compare-toggle-pill"
+                      title={compareMode ? '退出分屏对比' : '拖动滑杆对比精修前后的细节变化'}
+                      onClick={() => setCompareMode((v) => !v)}
+                    >
+                      <IconCompare size={11} />
+                      <span>{compareMode ? '退出对比' : '对比原图'}</span>
+                    </button>
                   )}
                   {activeCandidate && (
                     <span className="micro-pill">
@@ -2309,7 +2591,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                       className="micro-pill"
                       title="提示词约束下的整图编辑（非遮罩局部修补），原图保留在下方缩略条可对比"
                     >
-                      约束重修版
+                      约束精修版
                     </span>
                   )}
                   {qa?.status === 'pending' && <span className="micro-pill">视觉质检中…</span>}
@@ -2339,13 +2621,8 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                   {qa?.status === 'error' && (
                     <button
                       type="button"
-                      className="micro-pill"
+                      className="micro-pill ps-qa-error-pill"
                       data-testid="photo-qa-error-badge"
-                      style={{
-                        cursor: 'pointer',
-                        borderColor: 'rgba(217, 83, 79, 0.45)',
-                        color: '#b43c38',
-                      }}
                       onClick={() => setQaPopoverOpen((v) => !v)}
                     >
                       <IconAlert size={12} /> 质检未完成
@@ -2364,6 +2641,37 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                   )}
                 </div>
               )}
+
+              {/* 刚完成微调 / QA重修 / FLUX洗AI 时的轻提示（支持一键开启分屏对比原图） */}
+              {recentCompareHint &&
+                activeShoot &&
+                activeCandidate &&
+                parentCandidate &&
+                !compareMode &&
+                recentCompareHint.shootId === activeShoot.id &&
+                recentCompareHint.candidateId === activeCandidate.id && (
+                  <div className="ps-compare-toast" onClick={(e) => e.stopPropagation()}>
+                    <span>{recentCompareHint.label}</span>
+                    <button
+                      type="button"
+                      className="ps-compare-toast-btn"
+                      onClick={() => {
+                        setCompareMode(true);
+                        setRecentCompareHint(null);
+                      }}
+                    >
+                      <IconCompare size={11} /> 对比原图
+                    </button>
+                    <button
+                      type="button"
+                      className="ps-compare-toast-close"
+                      aria-label="关闭提示"
+                      onClick={() => setRecentCompareHint(null)}
+                    >
+                      <IconClose size={10} />
+                    </button>
+                  </div>
+                )}
 
               {/* 质检详情 / 质检未完成 / 重新质检弹窗 */}
               {qaPopoverOpen && activeShoot && activeCandidate && (
@@ -2535,9 +2843,9 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
               )}
             </div>
 
-            {/* 成片动作条 + 当前镜位信息 */}
+            {/* 成片动作条（双行整洁排版：主交付行 + 精修工具行）+ 当前镜位信息 */}
             {activeShoot && activeCandidate && (
-              <div className="ps-action-bar">
+              <div className="ps-action-bar ps-action-bar-darkroom">
                 <div className="ps-director-summary">
                   {activeCandidate.shotTitle && (
                     <div className="ps-shot-caption-head">
@@ -2556,69 +2864,137 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                     </div>
                   )}
                 </div>
-                <div className="ps-action-buttons">
+
+                {/* 第 1 行：主交付行 */}
+                <div className="ps-action-row ps-action-row-primary">
                   <button
                     type="button"
-                    className="btn-flat primary"
+                    className="btn-flat primary ps-delivery-primary-btn"
                     disabled={Boolean(busyLabel) || sendingToPost}
                     onClick={() => void handleSendShootToPost()}
                   >
                     <IconSparkles size={13} />
                     {sendingToPost
                       ? '正在配爆款文案…'
-                      : `整组带去图文工坊配文案 (${activeShoot.candidates.length}图)`}
+                      : activePickedIds.length > 0
+                        ? `带精选 ${activePickedIds.length} 张去图文工坊`
+                        : `整组带去图文工坊 (${activeShoot.candidates.length}张)`}
                   </button>
                   <button
                     type="button"
-                    className="btn-flat ps-colab-refine-btn"
-                    disabled={Boolean(busyLabel)}
+                    className="btn-flat ps-delivery-btn"
+                    disabled={Boolean(busyLabel) || zipPacking}
                     title={
-                      colabStatus?.ready
-                        ? '使用 Colab FLUX.1 Dev + Amateur LoRA 二次实拍重绘，洗掉塑料感并保留原图对比（0 额外扣费）'
-                        : '需先连接 Colab ComfyUI 算力，点击可尝试执行真拍重绘'
+                      activePickedIds.length > 0
+                        ? `将勾选的 ${activePickedIds.length} 张高清图与拍摄清单打包为 ZIP 下载`
+                        : `将整组 ${activeShoot.candidates.length} 张高清图与拍摄清单打包为 ZIP 下载`
                     }
-                    onClick={() => void handleColabRefineCandidate()}
+                    onClick={() => void handleDownloadZip()}
                   >
-                    <IconSparkles size={13} />
-                    ⚡ Colab 真拍洗 AI
+                    <IconDownload size={13} />
+                    {zipPacking
+                      ? '打包 ZIP 中…'
+                      : `打包 ZIP (${activePickedIds.length > 0 ? activePickedIds.length : activeShoot.candidates.length}张)`}
                   </button>
                   <button
                     type="button"
-                    className="btn-flat"
+                    className="btn-flat ps-delivery-btn"
                     disabled={Boolean(busyLabel)}
                     onClick={() => void onSendToVideo(activeShoot, activeCandidate)}
                   >
                     <IconFilm size={13} /> 转动态视频
                   </button>
+                </div>
+
+                {/* 第 2 行：精修与工具行（紧凑对齐，删除图标右对齐，绝不孤立折行） */}
+                <div className="ps-action-row ps-action-row-tools">
                   <button
                     type="button"
-                    className="btn-flat"
+                    className={`ps-tool-btn accent ${touchUpOpen ? 'active' : ''}`}
+                    disabled={Boolean(busyLabel)}
+                    data-testid="photo-touchup-toggle-btn"
+                    title="对当前任意成片输入一句话进行定向微调（保留原图）"
+                    onClick={() => {
+                      setQaPopoverOpen(false);
+                      setTouchUpOpen((v) => !v);
+                    }}
+                  >
+                    <IconSparkles size={12} />
+                    <span>一句话微调</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`ps-tool-btn flux ${colabStatus?.ready ? 'ready' : ''}`}
+                    disabled={Boolean(busyLabel)}
+                    title={
+                      colabStatus?.ready
+                        ? '使用 Colab FLUX.1 Dev + Amateur LoRA 二次实拍重绘，洗掉塑料感并保留原图对比（0 额外扣费）'
+                        : 'Colab ComfyUI 离线（上线后可免费二次洗 AI 感，点击尝试连接）'
+                    }
+                    onClick={() => void handleColabRefineCandidate()}
+                  >
+                    <span className={`ps-tool-flux-dot ${colabStatus?.ready ? 'online' : 'offline'}`} />
+                    <span>⚡ FLUX洗AI</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="ps-tool-btn"
+                    title="全屏暗房 1:1 / 200% 细节放大镜"
+                    onClick={() => setLightboxOpen(true)}
+                  >
+                    <IconSearch size={12} />
+                    <span>放大</span>
+                  </button>
+
+                  {parentCandidate && (
+                    <button
+                      type="button"
+                      className={`ps-tool-btn ${compareMode ? 'active' : ''}`}
+                      title="分屏拖拽滑杆对比原图与精修版"
+                      onClick={() => setCompareMode((v) => !v)}
+                    >
+                      <IconCompare size={12} />
+                      <span>{compareMode ? '退出对比' : '对比原图'}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className="ps-tool-btn"
                     disabled={Boolean(busyLabel)}
                     title="保持本组风格，再让 Agent 裂变 4 张不同背景/机位"
                     onClick={() => void handleSpinMoreFromShoot(activeShoot)}
                   >
-                    <IconImagePlus size={13} /> 再裂变 4 张
+                    <IconImagePlus size={12} />
+                    <span>再拍 4 张</span>
                   </button>
+
                   <a
-                    className="btn-flat"
+                    className="ps-tool-btn"
                     href={activeCandidate.imageUrl}
                     download={`${persona.name}-${activeShoot.sceneId}-${activeCandidate.id}.png`}
-                    style={{ textDecoration: 'none' }}
+                    title="下载当前单张高清原图"
                   >
-                    <IconDownload size={13} /> 下载
+                    <IconDownload size={12} />
+                    <span>单张下载</span>
                   </a>
+
                   <button
                     type="button"
-                    className="btn-flat"
+                    className={`ps-tool-btn ${activeShoot.starred ? 'starred' : ''}`}
+                    title={activeShoot.starred ? '取消收藏该组写真' : '收藏该组写真'}
                     onClick={() => void handleToggleStar()}
                   >
-                    {activeShoot.starred ? '★ 已收藏' : '☆ 收藏'}
+                    <span>{activeShoot.starred ? '★ 已收藏' : '☆ 收藏'}</span>
                   </button>
+
                   <button
                     type="button"
-                    className="icon-pill-btn"
-                    style={{ width: 34, height: 34 }}
-                    title="删除当前写真"
+                    className="ps-tool-icon-btn danger"
+                    title="删除当前此张写真"
+                    aria-label="删除此张"
                     onClick={() => void handleDeleteCandidate()}
                   >
                     <IconTrash size={13} />
@@ -2627,122 +3003,206 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
               </div>
             )}
 
-            {/* 当前组的多张差异化缩略条 + 实时拍摄中占位骨架 */}
-            {activeShoot && (activeShoot.candidates.length > 1 || remainingSkeletons > 0) && (
-              <div className="quiet-filmstrip">
-                {activeShoot.candidates.map((c, idx) => {
-                  const selected = c.id === activeCandidate?.id;
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      className={`film-chip ${selected ? 'active' : ''}`}
-                      title={`${c.shotTitle || `第 ${idx + 1} 张`}${
-                        c.qaReview?.status === 'error'
-                          ? ' · 质检未完成'
-                          : c.qaReview?.status === 'warning'
-                            ? ' · 发现可优化细节'
-                            : c.qaReview?.status === 'pending'
-                              ? ' · 视觉质检中'
-                              : c.qaReview?.status === 'pass'
-                                ? ' · 质检通过'
-                                : ' · 未质检'
-                      }`}
-                      onClick={() => {
-                        setActiveCandidateId(c.id);
-                        setQaPopoverOpen(false);
-                        void api
-                          .updatePhotoShoot(activeShoot.id, { selectedCandidateId: c.id })
-                          .then((r) => onShootUpserted(r.shoot))
-                          .catch(() => {});
-                      }}
-                    >
-                      <img src={c.imageUrl} alt={c.shotTitle || ''} />
-                      {c.qaReview?.status === 'pass' && (
-                        <span className="film-dot" style={{ background: 'var(--lime-check)' }} />
-                      )}
-                      {c.qaReview?.status === 'warning' && (
-                        <span className="film-dot" style={{ background: 'var(--amber)' }} />
-                      )}
-                      {c.qaReview?.status === 'error' && (
-                        <span
-                          className="film-dot"
-                          title="质检未完成"
-                          style={{ background: '#d9534f' }}
-                        />
-                      )}
-                      {c.qaReview?.status === 'pending' && (
-                        <span
-                          className="film-dot"
-                          title="视觉质检中"
-                          style={{ background: '#9aa0a6' }}
-                        />
-                      )}
-                    </button>
-                  );
-                })}
-                {Array.from({ length: remainingSkeletons }, (_, i) => (
-                  <div
-                    key={`skel-${i}`}
-                    className="film-chip ps-film-skeleton"
-                    title="正在拍摄中…"
-                  >
-                    <span className="ps-skel-pulse" />
+            {/* 一句话定向微调内联面板（位于动作条下方，不遮挡照片主体） */}
+            {activeShoot && activeCandidate && (
+              <PhotoTouchUpPopover
+                open={touchUpOpen}
+                candidateLabel={activeCandidate.shotTitle || activeShoot.sceneName || '当前成片'}
+                busy={touchUpBusy}
+                onClose={() => setTouchUpOpen(false)}
+                onSubmit={handleTouchUpSubmit}
+              />
+            )}
+
+            {/* Contact Sheet 挑片缩略条 + 实时拍摄中占位骨架 */}
+            {activeShoot && (activeShoot.candidates.length > 0 || remainingSkeletons > 0) && (
+              <div className="ps-contact-sheet" data-testid="photo-contact-sheet">
+                <div className="ps-contact-bar">
+                  <div className="ps-contact-stats">
+                    <span>当前组共 {activeShoot.candidates.length} 张</span>
+                    <span className="ps-contact-sep">·</span>
+                    <span className={activePickedIds.length > 0 ? 'ps-contact-picked-count' : ''}>
+                      已入选 {activePickedIds.length} 张
+                    </span>
                   </div>
-                ))}
+                  <div className="ps-contact-actions">
+                    <button
+                      type="button"
+                      className="ps-contact-link"
+                      onClick={handleSelectPassedCandidates}
+                    >
+                      全选质检通过
+                    </button>
+                    <button
+                      type="button"
+                      className="ps-contact-link"
+                      onClick={handleSelectAllCandidates}
+                    >
+                      全选
+                    </button>
+                    {activePickedIds.length > 0 && (
+                      <button
+                        type="button"
+                        className="ps-contact-link muted"
+                        onClick={handleClearPickedCandidates}
+                      >
+                        清空勾选
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="quiet-filmstrip ps-filmstrip-darkroom">
+                  {activeShoot.candidates.map((c, idx) => {
+                    const selected = c.id === activeCandidate?.id;
+                    const picked = activePickedSet.has(c.id);
+                    const derivedTag = c.realismRefiner
+                      ? 'FLUX'
+                      : c.editScope === 'whole_image_constrained'
+                        ? '微调'
+                        : null;
+                    return (
+                      <div
+                        key={c.id}
+                        className={`film-chip ps-film-chip ${selected ? 'active' : ''} ${
+                          picked ? 'picked' : ''
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          className="ps-film-select-btn"
+                          title={`${c.shotTitle || `第 ${idx + 1} 张`}${
+                            c.qaReview?.status === 'error'
+                              ? ' · 质检未完成'
+                              : c.qaReview?.status === 'warning'
+                                ? ' · 发现可优化细节'
+                                : c.qaReview?.status === 'pending'
+                                  ? ' · 视觉质检中'
+                                  : c.qaReview?.status === 'pass'
+                                    ? ' · 质检通过'
+                                    : ' · 未质检'
+                          }`}
+                          onClick={() => {
+                            setActiveCandidateId(c.id);
+                            setQaPopoverOpen(false);
+                            void api
+                              .updatePhotoShoot(activeShoot.id, { selectedCandidateId: c.id })
+                              .then((r) => onShootUpserted(r.shoot))
+                              .catch(() => {});
+                          }}
+                        >
+                          <img src={c.imageUrl} alt={c.shotTitle || ''} />
+                        </button>
+
+                        {/* 左上角圆角复选框：独立切换精选入选（与切图按钮平级不嵌套） */}
+                        <button
+                          type="button"
+                          className={`ps-film-check ${picked ? 'checked' : ''}`}
+                          aria-label={picked ? '取消精选入选' : '勾选为精选入选'}
+                          aria-pressed={picked}
+                          title={picked ? '取消精选' : '勾选精选'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            togglePickCandidate(c.id);
+                          }}
+                        >
+                          {picked && <IconCheck size={9} />}
+                        </button>
+
+                        {/* 左下角极简精修衍生角标 */}
+                        {derivedTag && (
+                          <span className={`ps-film-derived-tag ${c.realismRefiner ? 'flux' : ''}`}>
+                            {derivedTag}
+                          </span>
+                        )}
+
+                        {/* 右下角 QA 状态圆点 */}
+                        {c.qaReview?.status === 'pass' && (
+                          <span
+                            className="film-dot ps-film-qa-dot"
+                            title="质检通过"
+                            style={{ background: 'var(--lime-check)' }}
+                          />
+                        )}
+                        {c.qaReview?.status === 'warning' && (
+                          <span
+                            className="film-dot ps-film-qa-dot"
+                            title="发现可优化细节"
+                            style={{ background: 'var(--amber)' }}
+                          />
+                        )}
+                        {c.qaReview?.status === 'error' && (
+                          <span
+                            className="film-dot ps-film-qa-dot"
+                            title="质检未完成"
+                            style={{ background: '#d9534f' }}
+                          />
+                        )}
+                        {c.qaReview?.status === 'pending' && (
+                          <span
+                            className="film-dot ps-film-qa-dot"
+                            title="视觉质检中"
+                            style={{ background: '#9aa0a6' }}
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                  {Array.from({ length: remainingSkeletons }, (_, i) => (
+                    <div
+                      key={`skel-${i}`}
+                      className="film-chip ps-film-skeleton"
+                      title="正在拍摄中…"
+                    >
+                      <span className="ps-skel-pulse" />
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
 
-          {/* 底部：本 IP 历史写真相册（含批量进行中进度显示） */}
-          {personaShoots.length > 0 && (
-            <div className="ps-history-bar">
-              <div className="ps-history-label">
-                {persona.name} 的写真相册（{personaShoots.length} 组
-                {hasAnyGenerating ? ' · 后台并发拍摄中' : ''}）
-              </div>
-              <div className="ps-history-strip">
-                {personaShoots.map((sh) => {
-                  const cover =
-                    sh.candidates.find((c) => c.id === sh.selectedCandidateId)?.imageUrl ||
-                    sh.candidates[0]?.imageUrl;
-                  const active = sh.id === activeShoot?.id;
-                  const shPlanned = sh.plannedShotCount || sh.candidates.length;
-                  return (
-                    <button
-                      key={sh.id}
-                      type="button"
-                      className={`ps-history-card ${active ? 'active' : ''}`}
-                      onClick={() => {
-                        setActiveShootId(sh.id);
-                        setActiveCandidateId(sh.selectedCandidateId || sh.candidates[0]?.id || '');
-                        setQaPopoverOpen(false);
-                      }}
-                    >
-                      <div className="ps-history-thumb">
-                        {cover ? <img src={cover} alt={sh.title} /> : <IconImagePlus size={14} />}
-                      </div>
-                      <div className="ps-history-meta">
-                        <span className="ps-history-title">
-                          {sh.starred ? '★ ' : ''}
-                          {sh.title}
-                        </span>
-                        <span className="ip-muted-note">
-                          {sh.generationStatus === 'generating'
-                            ? `拍摄中 ${sh.candidates.length}/${shPlanned}`
-                            : sh.generationStatus === 'error'
-                              ? '拍摄失败'
-                              : `${sh.candidates.length} 张 · ${sh.aspectRatio}`}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+          {/* 底部：智能写真相册管理器 */}
+          <PhotoAlbumDrawer
+            personaName={persona.name}
+            shoots={personaShoots}
+            platforms={platforms}
+            activeShootId={activeShoot?.id || ''}
+            hasAnyGenerating={hasAnyGenerating}
+            onSelectShoot={(sh) => {
+              setActiveShootId(sh.id);
+              setActiveCandidateId(sh.selectedCandidateId || sh.candidates[0]?.id || '');
+              setQaPopoverOpen(false);
+              setCompareMode(false);
+              setTouchUpOpen(false);
+            }}
+            onToggleStar={handleToggleShootStar}
+            onRenameShoot={handleRenameShoot}
+            onRefillShoot={handleRefillShoot}
+            onDeleteShoot={handleDeleteWholeShoot}
+          />
         </section>
       </div>
+
+      {/* 全屏暗房 Lightbox 与 1:1 / 200% 细节放大镜 */}
+      {activeShoot && activeShoot.candidates.length > 0 && (
+        <PhotoLightboxModal
+          open={lightboxOpen}
+          candidates={activeShoot.candidates}
+          activeIndex={activeCandidateIndex}
+          shootTitle={activeShoot.title}
+          personaName={persona.name}
+          selectedIds={activePickedSet}
+          onClose={() => setLightboxOpen(false)}
+          onChangeIndex={(nextIdx) => {
+            const nextCand = activeShoot.candidates[nextIdx];
+            if (nextCand) {
+              setActiveCandidateId(nextCand.id);
+            }
+          }}
+          onToggleSelect={togglePickCandidate}
+        />
+      )}
     </main>
   );
 };
