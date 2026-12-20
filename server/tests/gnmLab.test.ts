@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import sharp from 'sharp';
 import { renderGnmLabPromptFromDisk } from '../gnmLab/gnmPromptOverlay.js';
 import {
   applyGnmCastingToPersona,
@@ -18,11 +19,24 @@ import {
   type GnmLabDeps,
 } from '../gnmLab/gnmLabService.js';
 import {
+  deleteGnmStickerPack,
   getGnmProductsOverview,
+  getGnmStickerPackJob,
+  regenerateGnmStickerItem,
+  renderStickerCardPng,
+  renderStickerPosterPng,
   runGnmMirrorSession,
   runGnmPoseStealShoot,
   runGnmStickerPack,
   savePoseStealToPhotoShoot,
+  startGnmStickerPackJob,
+  suggestDecalForMood,
+  updateGnmStickerItem,
+  updateGnmStickerPoster,
+  type StickerCaptionStyle,
+  type StickerCutoutShape,
+  type StickerDecalId,
+  type StickerPosterTheme,
 } from '../gnmLab/gnmProductsService.js';
 import {
   probeGnmWorkerHealth,
@@ -677,6 +691,308 @@ test('GNM 实验产品 A / B / C 门禁 5：爆款偷神态 + 表情包贴纸海
     assert.equal(prodOv.stickerPacks.length, 1);
     assert.equal(prodOv.mirrorSessions.length, 1);
     assert.equal(prodOv.catalogs.stickerScripts.length, 4);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('GNM 表情包工厂 V2 门禁：真透明白边抠图 + 6花字实时精修 + 4海报皮肤 + 单枚重拍 + 流式任务 + 删除', async () => {
+  // 1. 构造 256x256 纯白棚拍底 + 居中人像轮廓合成图，验证真透明 RGBA 异形白边抠图
+  const syntheticPortraitSvg = Buffer.from(
+    `<svg width="256" height="256" xmlns="http://www.w3.org/2000/svg">
+      <rect width="256" height="256" fill="#FFFFFF"/>
+      <ellipse cx="128" cy="112" rx="54" ry="64" fill="#F2C6A0"/>
+      <path d="M74 102 C74 52 182 52 182 102 C174 72 82 72 74 102 Z" fill="#2E231D"/>
+      <ellipse cx="128" cy="202" rx="70" ry="38" fill="#3B6EA5"/>
+    </svg>`
+  );
+  const portraitBuf = await sharp(syntheticPortraitSvg).png().toBuffer();
+
+  const dieCutPng = await renderStickerCardPng(portraitBuf, '下班狂喜！', {
+    cutoutShape: 'die-cut',
+    captionStyle: 'meme-pop',
+    decal: 'sparkle',
+    textPosition: 'bottom',
+    textSize: 'normal',
+  });
+  const dieCutMeta = await sharp(dieCutPng).metadata();
+  assert.equal(dieCutMeta.width, 512);
+  assert.equal(dieCutMeta.height, 512);
+  assert.equal(dieCutMeta.channels, 4);
+
+  const { data: rgba } = await sharp(dieCutPng).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const alphaAt = (x: number, y: number) => rgba[(y * 512 + x) * 4 + 3]!;
+  // 四角必须真正透明 (alpha === 0)，中心人物必须完全不透明 (alpha === 255)
+  assert.equal(alphaAt(0, 0), 0, '左上角必须为真透明');
+  assert.equal(alphaAt(511, 0), 0, '右上角必须为真透明');
+  assert.equal(alphaAt(0, 511), 0, '左下角必须为真透明');
+  assert.equal(alphaAt(511, 511), 0, '右下角必须为真透明');
+  assert.equal(alphaAt(256, 256), 255, '居中人物主体必须完全不透明');
+
+  // 2. 验证 6 种花字样式 + 3 种外框形态 + 全部 9 种贴纸装饰均稳定输出 512x512 PNG
+  const allCaptionStyles: StickerCaptionStyle[] = [
+    'meme-pop',
+    'candy-bubble',
+    'ink-pill',
+    'cinema-sub',
+    'stamp-bold',
+    'clean-none',
+  ];
+  for (const captionStyle of allCaptionStyles) {
+    const buf = await renderStickerCardPng(portraitBuf, '已老实求放过', {
+      cutoutShape: 'die-cut',
+      captionStyle,
+      decal: 'none',
+      textPosition: captionStyle === 'candy-bubble' ? 'top' : 'bottom',
+      textSize: captionStyle === 'meme-pop' ? 'large' : 'normal',
+    });
+    const m = await sharp(buf).metadata();
+    assert.equal(m.width, 512);
+    assert.equal(m.height, 512);
+  }
+
+  const allShapes: StickerCutoutShape[] = ['die-cut', 'rounded-card', 'polaroid'];
+  for (const cutoutShape of allShapes) {
+    const buf = await renderStickerCardPng(portraitBuf, '测试形态', {
+      cutoutShape,
+      captionStyle: 'ink-pill',
+      decal: 'heart',
+    });
+    const m = await sharp(buf).metadata();
+    assert.equal(m.width, 512);
+    assert.equal(m.height, 512);
+  }
+
+  const allDecals: StickerDecalId[] = [
+    'none',
+    'sparkle',
+    'anger',
+    'sweat',
+    'heart',
+    'fire',
+    'question',
+    'music',
+    'clover',
+  ];
+  for (const decal of allDecals) {
+    const buf = await renderStickerCardPng(portraitBuf, '贴纸测试', {
+      cutoutShape: 'die-cut',
+      captionStyle: 'meme-pop',
+      decal,
+    });
+    assert.ok(buf.length > 500, `decal=${decal} 应渲染有效 PNG`);
+  }
+
+  // 验证情绪自动贴纸推荐
+  assert.equal(suggestDecalForMood('SMILE_WIDE', '恭喜发财！'), 'clover');
+  assert.equal(suggestDecalForMood('CORNERS_DOWN', '已老实'), 'sweat');
+  assert.equal(suggestDecalForMood('DISGUST', '避雷'), 'anger');
+  assert.equal(suggestDecalForMood('SURPRISE', '震惊'), 'question');
+  assert.equal(suggestDecalForMood('PUCKER', '贴贴'), 'heart');
+
+  // 3. 验证 4 种海报皮肤均有效渲染，且 xhs-cover 为 3:4 竖版 (height > width)
+  const sample4 = [dieCutPng, dieCutPng, dieCutPng, dieCutPng];
+  const allThemes: StickerPosterTheme[] = ['cream-journal', 'wechat-pop', 'dark-neon', 'xhs-cover'];
+  for (const theme of allThemes) {
+    const posterBuf = await renderStickerPosterPng(sample4, '小甜甜 · 打工人精神状态', '测试副标题', theme);
+    const pm = await sharp(posterBuf).metadata();
+    assert.ok((pm.width || 0) >= 600 && (pm.height || 0) >= 600, `theme=${theme} 应输出高清海报`);
+    if (theme === 'xhs-cover') {
+      assert.ok((pm.height || 0) > (pm.width || 0), 'xhs-cover 4枚海报必须为竖版 (height > width)');
+      assert.equal(pm.width, 900);
+      assert.equal(pm.height, 1200);
+    }
+  }
+  const xhs8 = await renderStickerPosterPng([...sample4, ...sample4], '8枚合集', '全套测试', 'xhs-cover');
+  const xhs8Meta = await sharp(xhs8).metadata();
+  assert.equal(xhs8Meta.width, 1080);
+  assert.equal(xhs8Meta.height, 1440);
+
+  // 4. 端到端测试：流式任务启动与轮询 + 0 GPU 实时精修 + 海报换肤 + 单枚重拍 + 删除套装
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-gnm-stk-v2-'));
+  const labDir = path.join(tmpDir, 'gnm-lab');
+  const tunnelFile = path.join(tmpDir, 'current_gnm_tunnel_url.txt');
+  saveGnmWorkerBaseUrl('http://mock-gnm.local:8190', tunnelFile);
+
+  const mockStore = makeMockStore();
+  let renderPriorCount = 0;
+  let genCount = 0;
+
+  const mockFetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith('/gnm/fit-identity')) {
+      return new Response(
+        JSON.stringify({
+          quality: 'fast',
+          identity: Array.from({ length: 253 }, () => 0.03),
+          expression: Array.from({ length: 383 }, () => 0),
+          rotations: [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]],
+          translation: [0, 0, 0.65],
+          poseDeg: { yaw: 0, pitch: 0, roll: 0 },
+          vertexCount: 17821,
+          overlayPngBase64: TINY_PNG_B64,
+          landmarksPngBase64: TINY_PNG_B64,
+          canonicalClayPngBase64: TINY_PNG_B64,
+          canonicalDepthPngBase64: TINY_PNG_B64,
+          objText: 'v 0 0 0\nf 1 1 1\n',
+          openxr: { top: [], weights68: Array(68).fill(0) },
+          timingSec: 1.5,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.endsWith('/gnm/render-prior')) {
+      renderPriorCount += 1;
+      return new Response(
+        JSON.stringify({
+          clayPngBase64: TINY_PNG_B64,
+          depthPngBase64: TINY_PNG_B64,
+          normalPngBase64: TINY_PNG_B64,
+          effectiveIdentity: Array.from({ length: 253 }, () => 0.03),
+          openxr: { top: [], weights68: Array(68).fill(0) },
+          timingSec: 0.25,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected mock URL: ${url}`);
+  }) as typeof fetch;
+
+  const deps: GnmLabDeps = {
+    labDir,
+    tunnelFile,
+    fetchFn: mockFetch,
+    loadStoreFn: () => mockStore,
+    mutateStoreFn: (mutator) => mutator(mockStore),
+    getSettingsFn: () => ({} as ProviderSettings),
+    loadImageBufferFn: async () => portraitBuf,
+    generateImageFn: async (params) => {
+      genCount += 1;
+      return {
+        imageUrl: `/media/stk-v2-${genCount}.png`,
+        modelLabel: 'mock-sunburst-v2',
+        aspectRatio: params.aspectRatio,
+      };
+    },
+  };
+
+  try {
+    // 4a. 启动流式任务并轮询至完成
+    const startedJob = startGnmStickerPackJob(
+      {
+        personaId: 'p-xt',
+        scriptId: 'office',
+        styleId: 'realistic',
+        count: 4,
+        customCaptions: ['自定义早安', '', '吃瓜暗中观察'],
+        styleConfig: { cutoutShape: 'die-cut', captionStyle: 'meme-pop' },
+        posterTheme: 'wechat-pop',
+      },
+      deps
+    );
+    assert.ok(startedJob.jobId.startsWith('stkjob-'));
+
+    let finalJob = getGnmStickerPackJob(startedJob.jobId);
+    for (let wait = 0; wait < 100 && finalJob?.status === 'running'; wait += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+      finalJob = getGnmStickerPackJob(startedJob.jobId);
+    }
+    assert.equal(finalJob?.status, 'completed', `任务应成功完成，实际错误: ${finalJob?.error}`);
+    assert.equal(finalJob?.phase, 'done');
+    assert.equal(finalJob?.completedMolds, 4);
+    assert.equal(finalJob?.completedItems, 4);
+    assert.ok(finalJob?.pack);
+    const pack = finalJob.pack!;
+    assert.equal(pack.items.length, 4);
+    assert.equal(pack.items[0]?.caption, '自定义早安');
+    assert.equal(pack.items[1]?.caption, '已老实 求放过');
+    assert.equal(pack.items[2]?.caption, '吃瓜暗中观察');
+    assert.equal(pack.posterTheme, 'wechat-pop');
+    assert.ok(pack.items[0]?.expressionPreset, '应记录 expressionPreset 供单枚重拍复用');
+    assert.ok(pack.items[0]?.styleConfig?.decal && pack.items[0].styleConfig.decal !== 'none');
+    assert.equal(genCount, 4);
+    assert.equal(renderPriorCount, 4);
+
+    // 4b. 0 GPU 实时精修文案并全套应用新花字风格
+    const genCountBeforeEdit = genCount;
+    const oldStickerUrl0 = pack.items[0]!.stickerUrl;
+    const oldPosterUrl = pack.posterUrl;
+    const edited = await updateGnmStickerItem(
+      {
+        packId: pack.id,
+        itemId: pack.items[0]!.id,
+        caption: '打工人绝不认输',
+        styleConfig: {
+          captionStyle: 'candy-bubble',
+          cutoutShape: 'polaroid',
+          decal: 'fire',
+          textSize: 'large',
+        },
+        applyStyleToAll: true,
+      },
+      deps
+    );
+    assert.equal(genCount, genCountBeforeEdit, '实时精修必须 0 次生图 GPU 调用');
+    assert.equal(edited.item.caption, '打工人绝不认输');
+    assert.notEqual(edited.item.stickerUrl, oldStickerUrl0, '应生成新 revision 文件名防止缓存');
+    assert.notEqual(edited.pack.posterUrl, oldPosterUrl, '海报应同步刷新为新 revision');
+    assert.equal(edited.pack.items.every((it) => it.styleConfig?.captionStyle === 'candy-bubble'), true);
+    assert.equal(
+      fs.existsSync(path.join(labDir, edited.item.stickerUrl.replace('/gnm-lab-media/', ''))),
+      true
+    );
+
+    // 4c. 0 GPU 切换海报皮肤为 dark-neon
+    const posterBeforeTheme = edited.pack.posterUrl;
+    const themed = await updateGnmStickerPoster(
+      {
+        packId: pack.id,
+        posterTheme: 'dark-neon',
+        titleOverride: '深夜加班实录',
+      },
+      deps
+    );
+    assert.equal(genCount, genCountBeforeEdit, '切换海报皮肤必须 0 次生图调用');
+    assert.equal(themed.pack.posterTheme, 'dark-neon');
+    assert.equal(themed.pack.scriptTitle, '深夜加班实录');
+    assert.notEqual(themed.pack.posterUrl, posterBeforeTheme);
+    assert.equal(
+      fs.existsSync(path.join(labDir, themed.pack.posterUrl.replace('/gnm-lab-media/', ''))),
+      true
+    );
+
+    // 4d. 单枚重拍：只调用 1 次生图 + 1 次 render-prior，仅替换第 2 枚，其它枚 rawImageUrl 保持不变
+    const raw0Before = themed.pack.items[0]!.rawImageUrl;
+    const raw1Before = themed.pack.items[1]!.rawImageUrl;
+    const regen = await regenerateGnmStickerItem(
+      {
+        packId: pack.id,
+        itemId: themed.pack.items[1]!.id,
+        caption: '重新拍的委屈',
+        expressionPreset: 'SURPRISE',
+        yawDeg: 18,
+        pitchDeg: -6,
+        rollDeg: 5,
+      },
+      deps
+    );
+    assert.equal(genCount, genCountBeforeEdit + 1, '单枚重拍必须且仅调用 1 次 generateImageFn');
+    assert.equal(renderPriorCount, 5, '单枚重拍必须且仅调用 1 次 render-prior');
+    assert.equal(regen.item.caption, '重新拍的委屈');
+    assert.equal(regen.item.expressionPreset, 'SURPRISE');
+    assert.equal(regen.item.yawDeg, 18);
+    assert.notEqual(regen.item.rawImageUrl, raw1Before, '目标槽位应更新为新原图');
+    assert.equal(regen.pack.items[0]!.rawImageUrl, raw0Before, '其他槽位原图不得被改动');
+    assert.equal(
+      fs.existsSync(path.join(labDir, regen.pack.posterUrl.replace('/gnm-lab-media/', ''))),
+      true
+    );
+
+    // 4e. 删除表情包套装
+    const delRes = deleteGnmStickerPack(pack.id, deps);
+    assert.deepEqual(delRes, { ok: true, packId: pack.id });
+    assert.equal(getGnmProductsOverview(deps).stickerPacks.length, 0);
+    assert.throws(() => deleteGnmStickerPack(pack.id, deps), /未找到/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

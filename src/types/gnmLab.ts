@@ -191,6 +191,36 @@ export type GnmStickerScriptId = 'office' | 'romance' | 'blogger' | 'festival';
 export type GnmStickerStyleId = 'realistic' | 'film-anime' | 'chibi-3d';
 export type GnmMirrorCategory = 'hairstyle' | 'makeup' | 'accessory';
 
+export type StickerCutoutShape = 'die-cut' | 'rounded-card' | 'polaroid';
+export type StickerCaptionStyle =
+  | 'meme-pop'
+  | 'candy-bubble'
+  | 'ink-pill'
+  | 'cinema-sub'
+  | 'stamp-bold'
+  | 'clean-none';
+export type StickerDecalId =
+  | 'none'
+  | 'sparkle'
+  | 'anger'
+  | 'sweat'
+  | 'heart'
+  | 'fire'
+  | 'question'
+  | 'music'
+  | 'clover';
+export type StickerTextPosition = 'bottom' | 'top';
+export type StickerTextSize = 'normal' | 'large';
+export type StickerPosterTheme = 'cream-journal' | 'wechat-pop' | 'dark-neon' | 'xhs-cover';
+
+export interface StickerStyleConfig {
+  cutoutShape: StickerCutoutShape;
+  captionStyle: StickerCaptionStyle;
+  decal: StickerDecalId;
+  textPosition: StickerTextPosition;
+  textSize: StickerTextSize;
+}
+
 export interface GnmPoseStealRecord {
   id: string;
   personaId: string;
@@ -217,6 +247,13 @@ export interface GnmStickerItem {
   rawImageUrl: string;
   stickerUrl: string;
   clayUrl: string;
+  expressionPreset?: string;
+  yawDeg?: number;
+  pitchDeg?: number;
+  rollDeg?: number;
+  exprDesc?: string;
+  styleConfig?: StickerStyleConfig;
+  updatedAt?: string;
 }
 
 export interface GnmStickerPackRecord {
@@ -230,9 +267,27 @@ export interface GnmStickerPackRecord {
   styleTitle: string;
   items: GnmStickerItem[];
   posterUrl: string;
+  posterTheme?: StickerPosterTheme;
+  defaultStyleConfig?: StickerStyleConfig;
   modelLabel?: string;
   timingSec: number;
   createdAt: string;
+}
+
+export interface GnmStickerJobStatus {
+  jobId: string;
+  status: 'running' | 'completed' | 'failed';
+  phase: 'identity' | 'molds' | 'rendering' | 'poster' | 'done' | 'error';
+  phaseLabel: string;
+  totalCount: number;
+  completedMolds: number;
+  completedItems: number;
+  moldUrls: string[];
+  items: GnmStickerItem[];
+  pack?: GnmStickerPackRecord;
+  error?: string;
+  startedAt: string;
+  updatedAt: string;
 }
 
 export interface GnmMirrorViewItem {

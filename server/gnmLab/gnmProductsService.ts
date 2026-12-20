@@ -26,6 +26,37 @@ import {
   type GnmFaceMetrics,
   type GnmPoseDeg,
 } from './gnmWorkerClient.js';
+import {
+  DEFAULT_STICKER_STYLE_CONFIG,
+  normalizeStickerPosterTheme,
+  normalizeStickerStyleConfig,
+  renderStickerCardPng,
+  renderStickerPosterPng,
+  suggestDecalForMood,
+  type StickerCaptionStyle,
+  type StickerCutoutShape,
+  type StickerDecalId,
+  type StickerPosterTheme,
+  type StickerStyleConfig,
+  type StickerTextPosition,
+  type StickerTextSize,
+} from './stickerComposer.js';
+
+export {
+  DEFAULT_STICKER_STYLE_CONFIG,
+  normalizeStickerPosterTheme,
+  normalizeStickerStyleConfig,
+  renderStickerCardPng,
+  renderStickerPosterPng,
+  suggestDecalForMood,
+  type StickerCaptionStyle,
+  type StickerCutoutShape,
+  type StickerDecalId,
+  type StickerPosterTheme,
+  type StickerStyleConfig,
+  type StickerTextPosition,
+  type StickerTextSize,
+};
 
 // ============================================================================
 // 产品 C：爆款图偷机位 & 偷表情
@@ -63,6 +94,13 @@ export interface GnmStickerItem {
   rawImageUrl: string;
   stickerUrl: string;
   clayUrl: string;
+  expressionPreset?: string;
+  yawDeg?: number;
+  pitchDeg?: number;
+  rollDeg?: number;
+  exprDesc?: string;
+  styleConfig?: StickerStyleConfig;
+  updatedAt?: string;
 }
 
 export interface GnmStickerPackRecord {
@@ -76,9 +114,27 @@ export interface GnmStickerPackRecord {
   styleTitle: string;
   items: GnmStickerItem[];
   posterUrl: string;
+  posterTheme?: StickerPosterTheme;
+  defaultStyleConfig?: StickerStyleConfig;
   modelLabel?: string;
   timingSec: number;
   createdAt: string;
+}
+
+export interface GnmStickerJobStatus {
+  jobId: string;
+  status: 'running' | 'completed' | 'failed';
+  phase: 'identity' | 'molds' | 'rendering' | 'poster' | 'done' | 'error';
+  phaseLabel: string;
+  totalCount: number;
+  completedMolds: number;
+  completedItems: number;
+  moldUrls: string[];
+  items: GnmStickerItem[];
+  pack?: GnmStickerPackRecord;
+  error?: string;
+  startedAt: string;
+  updatedAt: string;
 }
 
 export interface GnmMirrorViewItem {
@@ -740,111 +796,7 @@ async function resolveSubjectForProduct(
   };
 }
 
-// ---------- Sharp 图像合成：贴纸白边花字 & 炫耀海报 & 托尼沟通卡 ----------
-
-async function renderStickerCardPng(rawBuf: Buffer, caption: string): Promise<Buffer> {
-  try {
-    const size = 512;
-    const innerSize = 468;
-    const pad = Math.floor((size - innerSize) / 2);
-
-    const roundedMask = Buffer.from(
-      `<svg width="${innerSize}" height="${innerSize}" xmlns="http://www.w3.org/2000/svg">
-        <rect x="0" y="0" width="${innerSize}" height="${innerSize}" rx="56" ry="56" fill="#fff"/>
-      </svg>`
-    );
-
-    const photo = await sharp(rawBuf)
-      .resize(innerSize, innerSize, { fit: 'cover', position: 'attention' })
-      .composite([{ input: roundedMask, blend: 'dest-in' }])
-      .png()
-      .toBuffer();
-
-    const safeText = escapeXml(caption.slice(0, 12));
-    const fontSize = caption.length > 6 ? 34 : 40;
-    const frameAndCaptionSvg = Buffer.from(
-      `<svg width="${size}" height="${size}" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <filter id="sh" x="-10%" y="-10%" width="120%" height="120%">
-            <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#161513" flood-opacity="0.22"/>
-          </filter>
-        </defs>
-        <rect x="${pad - 6}" y="${pad - 6}" width="${innerSize + 12}" height="${innerSize + 12}" rx="62" ry="62" fill="#ffffff" stroke="#eae6df" stroke-width="4" filter="url(#sh)"/>
-      </svg>`
-    );
-
-    const captionSvg = Buffer.from(
-      `<svg width="${size}" height="${size}" xmlns="http://www.w3.org/2000/svg">
-        <rect x="44" y="408" width="424" height="72" rx="36" fill="#161513" fill-opacity="0.88" stroke="#ffffff" stroke-width="5"/>
-        <text x="256" y="456" text-anchor="middle" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif" font-size="${fontSize}" font-weight="800" fill="#ffffff">${safeText}</text>
-      </svg>`
-    );
-
-    return await sharp({
-      create: { width: size, height: size, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
-    })
-      .composite([
-        { input: frameAndCaptionSvg, top: 0, left: 0 },
-        { input: photo, top: pad, left: pad },
-        { input: captionSvg, top: 0, left: 0 },
-      ])
-      .png()
-      .toBuffer();
-  } catch {
-    return rawBuf;
-  }
-}
-
-async function renderStickerPosterPng(
-  stickerBufs: Buffer[],
-  title: string,
-  subtitle: string
-): Promise<Buffer> {
-  try {
-    const count = stickerBufs.length;
-    const cols = count <= 4 ? 2 : 4;
-    const rows = Math.ceil(count / cols);
-    const tile = 320;
-    const gap = 22;
-    const padX = 36;
-    const headerH = 112;
-    const footerH = 44;
-    const width = padX * 2 + cols * tile + (cols - 1) * gap;
-    const height = headerH + rows * tile + (rows - 1) * gap + footerH;
-
-    const headerSvg = Buffer.from(
-      `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
-        <rect width="${width}" height="${height}" fill="#faf7f2"/>
-        <text x="${padX}" y="54" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="34" font-weight="800" fill="#161513">${escapeXml(title)}</text>
-        <text x="${padX}" y="88" font-family="PingFang SC, Hiragino Sans GB, sans-serif" font-size="18" fill="#69635b">${escapeXml(subtitle)}</text>
-        <text x="${width - padX}" y="${height - 16}" text-anchor="end" font-family="PingFang SC, sans-serif" font-size="14" fill="#9a9389">Musea · GNM 3D 表情包工厂</text>
-      </svg>`
-    );
-
-    const composites: Array<{ input: Buffer; top: number; left: number }> = [
-      { input: headerSvg, top: 0, left: 0 },
-    ];
-    for (let i = 0; i < stickerBufs.length; i += 1) {
-      const r = Math.floor(i / cols);
-      const c = i % cols;
-      const resized = await sharp(stickerBufs[i]!).resize(tile, tile, { fit: 'contain' }).png().toBuffer();
-      composites.push({
-        input: resized,
-        top: headerH + r * (tile + gap),
-        left: padX + c * (tile + gap),
-      });
-    }
-
-    return await sharp({
-      create: { width, height, channels: 4, background: { r: 250, g: 247, b: 242, alpha: 1 } },
-    })
-      .composite(composites)
-      .png()
-      .toBuffer();
-  } catch {
-    return stickerBufs[0] || Buffer.alloc(0);
-  }
-}
+// ---------- Sharp 图像合成：托尼沟通卡（贴纸与海报合成已迁至 stickerComposer.ts） ----------
 
 async function renderTonyCommunicationCardPng(params: {
   viewBufs: Array<{ label: string; buf: Buffer }>;
@@ -1101,16 +1053,72 @@ export function savePoseStealToPhotoShoot(
   return { shoot, steal };
 }
 
+export interface RunGnmStickerPackParams {
+  personaId?: string;
+  selfieDataUrl?: string;
+  subjectName?: string;
+  scriptId: GnmStickerScriptId;
+  styleId: GnmStickerStyleId;
+  count?: number;
+  customCaptions?: string[];
+  styleConfig?: Partial<StickerStyleConfig>;
+  posterTheme?: StickerPosterTheme;
+  onProgress?: (patch: Partial<GnmStickerJobStatus>) => void;
+}
+
+const MAX_STICKER_JOBS = 30;
+const stickerJobStore = new Map<string, GnmStickerJobStatus>();
+
+function pruneStickerJobs(): void {
+  while (stickerJobStore.size > MAX_STICKER_JOBS) {
+    const oldestKey = stickerJobStore.keys().next().value;
+    if (!oldestKey) break;
+    stickerJobStore.delete(oldestKey);
+  }
+}
+
+function resolveStickerTemplateName(
+  styleId: GnmStickerStyleId
+): 'gnm-sticker-film-anime' | 'gnm-sticker-chibi-3d' | 'gnm-sticker-realistic' {
+  return styleId === 'film-anime'
+    ? 'gnm-sticker-film-anime'
+    : styleId === 'chibi-3d'
+      ? 'gnm-sticker-chibi-3d'
+      : 'gnm-sticker-realistic';
+}
+
+async function rebuildStickerPackPoster(
+  labDir: string,
+  pack: GnmStickerPackRecord,
+  loadBuf: typeof loadImageUrlAsBuffer,
+  revSuffix?: string
+): Promise<string> {
+  const stickerBufs: Buffer[] = [];
+  for (const item of pack.items) {
+    const buf = await resolveAnyMediaToBuffer(labDir, item.stickerUrl, loadBuf);
+    if (buf && buf.length > 0) {
+      stickerBufs.push(buf);
+    }
+  }
+  if (stickerBufs.length === 0) {
+    return pack.posterUrl || pack.items[0]?.stickerUrl || '';
+  }
+  const posterBuf = await renderStickerPosterPng(
+    stickerBufs,
+    `${pack.subjectLabel} · ${pack.scriptTitle}`,
+    `${pack.styleTitle} · 共 ${pack.items.length} 枚 3D 精准微表情贴纸`,
+    normalizeStickerPosterTheme(pack.posterTheme)
+  );
+  if (posterBuf.length === 0) {
+    return pack.posterUrl || pack.items[0]?.stickerUrl || '';
+  }
+  const filename = revSuffix ? `${pack.id}-poster-${revSuffix}.png` : `${pack.id}-poster.png`;
+  return saveLabFile(labDir, 'stickers', filename, posterBuf);
+}
+
 /** 产品 A：爆款真人 / IP 表情包工厂 */
 export async function runGnmStickerPack(
-  params: {
-    personaId?: string;
-    selfieDataUrl?: string;
-    subjectName?: string;
-    scriptId: GnmStickerScriptId;
-    styleId: GnmStickerStyleId;
-    count?: number;
-  },
+  params: RunGnmStickerPackParams,
   deps: GnmLabDeps = {}
 ): Promise<GnmStickerPackRecord> {
   const t0 = Date.now();
@@ -1125,6 +1133,16 @@ export async function runGnmStickerPack(
     params.styleId === 'film-anime' || params.styleId === 'chibi-3d' ? params.styleId : 'realistic';
   const count = params.count === 8 ? 8 : 4;
   const chosenSlots = script.slots.slice(0, count);
+  const posterTheme = normalizeStickerPosterTheme(params.posterTheme);
+  const baseStyleConfig = normalizeStickerStyleConfig(params.styleConfig);
+  const hasExplicitDecal =
+    params.styleConfig !== undefined && params.styleConfig.decal !== undefined;
+
+  params.onProgress?.({
+    phase: 'identity',
+    phaseLabel: '正在拟合 3D 骨相与身份特征...',
+    totalCount: count,
+  });
 
   const subject = await resolveSubjectForProduct(params, deps);
   const packId = `stk-${crypto.randomUUID().slice(0, 8)}`;
@@ -1132,13 +1150,35 @@ export async function runGnmStickerPack(
   // 1. 先批量快速渲染全部 3D 表情模具
   const molds: Array<{
     slot: StickerSlotSpec;
+    caption: string;
+    itemStyleConfig: StickerStyleConfig;
     clayUrl: string;
     clayDataUri: string;
     depthDataUri: string;
   }> = [];
+  const moldUrls: string[] = [];
+
+  params.onProgress?.({
+    phase: 'molds',
+    phaseLabel: `正在渲染 3D 表情模具 (0/${chosenSlots.length})...`,
+    completedMolds: 0,
+    moldUrls: [],
+  });
 
   for (let i = 0; i < chosenSlots.length; i += 1) {
     const slot = chosenSlots[i]!;
+    const rawCustom = Array.isArray(params.customCaptions) ? params.customCaptions[i] : undefined;
+    const caption =
+      typeof rawCustom === 'string' && rawCustom.trim()
+        ? rawCustom.trim().slice(0, 14)
+        : slot.caption;
+    const itemStyleConfig: StickerStyleConfig = {
+      ...baseStyleConfig,
+      decal: hasExplicitDecal
+        ? baseStyleConfig.decal
+        : suggestDecalForMood(slot.expressionPreset, caption),
+    };
+
     const rendered = await callGnmRenderPrior(
       {
         identity: subject.identity,
@@ -1156,25 +1196,37 @@ export async function runGnmStickerPack(
     const clayBuf = Buffer.from(rendered.clayPngBase64, 'base64');
     const depthBuf = Buffer.from(rendered.depthPngBase64, 'base64');
     const clayUrl = saveLabFile(labDir, 'stickers', `${packId}-${i + 1}-clay.jpg`, clayBuf);
+    moldUrls.push(clayUrl);
     molds.push({
       slot,
+      caption,
+      itemStyleConfig,
       clayUrl,
       clayDataUri: bufToDataUri(clayBuf),
       depthDataUri: bufToDataUri(depthBuf),
     });
+
+    params.onProgress?.({
+      phase: 'molds',
+      phaseLabel: `正在渲染 3D 表情模具 (${i + 1}/${chosenSlots.length})...`,
+      completedMolds: i + 1,
+      moldUrls: [...moldUrls],
+    });
   }
 
-  // 2. 并发 2 路生成表情包原图 + 合成带白边与网感花字的 PNG 贴纸
-  const templateName =
-    styleId === 'film-anime'
-      ? 'gnm-sticker-film-anime'
-      : styleId === 'chibi-3d'
-        ? 'gnm-sticker-chibi-3d'
-        : 'gnm-sticker-realistic';
+  // 2. 并发 2 路生成表情包原图 + 合成带白边与网感花字的透明底 PNG 贴纸
+  const templateName = resolveStickerTemplateName(styleId);
 
   const items: GnmStickerItem[] = [];
   const stickerBufs: Buffer[] = [];
   let modelLabelUsed: string | undefined;
+
+  params.onProgress?.({
+    phase: 'rendering',
+    phaseLabel: `正在绘制贴纸并透明白边抠图 (0/${molds.length})...`,
+    completedItems: 0,
+    items: [],
+  });
 
   for (let i = 0; i < molds.length; i += 2) {
     const batch = molds.slice(i, i + 2);
@@ -1188,7 +1240,7 @@ export async function runGnmStickerPack(
             PITCH_DEG: String(m.slot.pitchDeg),
             ROLL_DEG: String(m.slot.rollDeg),
             EXPRESSION_DESC: m.slot.exprDesc,
-            CAPTION_TEXT: m.slot.caption,
+            CAPTION_TEXT: m.caption,
           },
           overlayDir,
         });
@@ -1204,7 +1256,7 @@ export async function runGnmStickerPack(
         modelLabelUsed = genRes.modelLabel;
         const rawBuf = await resolveAnyMediaToBuffer(labDir, genRes.imageUrl, loadBuf);
         const stickerPng = rawBuf
-          ? await renderStickerCardPng(rawBuf, m.slot.caption)
+          ? await renderStickerCardPng(rawBuf, m.caption, m.itemStyleConfig)
           : Buffer.alloc(0);
         const stickerUrl =
           stickerPng.length > 0
@@ -1213,11 +1265,18 @@ export async function runGnmStickerPack(
         return {
           item: {
             id: `${packId}-${idx}`,
-            caption: m.slot.caption,
+            caption: m.caption,
             moodLabel: m.slot.moodLabel,
             rawImageUrl: genRes.imageUrl,
             stickerUrl,
             clayUrl: m.clayUrl,
+            expressionPreset: m.slot.expressionPreset,
+            yawDeg: m.slot.yawDeg,
+            pitchDeg: m.slot.pitchDeg,
+            rollDeg: m.slot.rollDeg,
+            exprDesc: m.slot.exprDesc,
+            styleConfig: m.itemStyleConfig,
+            updatedAt: new Date().toISOString(),
           } satisfies GnmStickerItem,
           stickerPng,
         };
@@ -1227,15 +1286,27 @@ export async function runGnmStickerPack(
       items.push(r.item);
       if (r.stickerPng.length > 0) stickerBufs.push(r.stickerPng);
     }
+    params.onProgress?.({
+      phase: 'rendering',
+      phaseLabel: `正在绘制贴纸并透明白边抠图 (${items.length}/${molds.length})...`,
+      completedItems: items.length,
+      items: [...items],
+    });
   }
 
   // 3. 合成「炫耀四/八宫格海报图」
+  params.onProgress?.({
+    phase: 'poster',
+    phaseLabel: '正在合成炫耀海报...',
+  });
+
   const posterBuf =
     stickerBufs.length > 0
       ? await renderStickerPosterPng(
           stickerBufs,
           `${subject.subjectLabel} · ${script.title}`,
-          `${STYLE_TITLE_MAP[styleId]} · 共 ${items.length} 枚 3D 精准微表情贴纸`
+          `${STYLE_TITLE_MAP[styleId]} · 共 ${items.length} 枚 3D 精准微表情贴纸`,
+          posterTheme
         )
       : Buffer.alloc(0);
   const posterUrl =
@@ -1254,6 +1325,8 @@ export async function runGnmStickerPack(
     styleTitle: STYLE_TITLE_MAP[styleId],
     items,
     posterUrl,
+    posterTheme,
+    defaultStyleConfig: baseStyleConfig,
     modelLabel: modelLabelUsed,
     timingSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
     createdAt: new Date().toISOString(),
@@ -1263,7 +1336,403 @@ export async function runGnmStickerPack(
   state.stickerPacks.unshift(record);
   state.stickerPacks = state.stickerPacks.slice(0, 12);
   saveProductsState(labDir, state);
+
+  params.onProgress?.({
+    status: 'completed',
+    phase: 'done',
+    phaseLabel: '表情包套装已制作完成',
+    completedItems: items.length,
+    items: [...items],
+    pack: record,
+  });
+
   return record;
+}
+
+/** 异步启动表情包生成任务（支持流式进度轮询） */
+export function startGnmStickerPackJob(
+  params: Omit<RunGnmStickerPackParams, 'onProgress'>,
+  deps: GnmLabDeps = {}
+): GnmStickerJobStatus {
+  const now = new Date().toISOString();
+  const jobId = `stkjob-${crypto.randomUUID().slice(0, 10)}`;
+  const totalCount = params.count === 8 ? 8 : 4;
+
+  const job: GnmStickerJobStatus = {
+    jobId,
+    status: 'running',
+    phase: 'identity',
+    phaseLabel: '任务已启动，正在准备 3D 骨相...',
+    totalCount,
+    completedMolds: 0,
+    completedItems: 0,
+    moldUrls: [],
+    items: [],
+    startedAt: now,
+    updatedAt: now,
+  };
+
+  stickerJobStore.set(jobId, job);
+  pruneStickerJobs();
+
+  void runGnmStickerPack(
+    {
+      ...params,
+      onProgress: (patch) => {
+        const current = stickerJobStore.get(jobId);
+        if (!current) return;
+        Object.assign(current, patch, { updatedAt: new Date().toISOString() });
+      },
+    },
+    deps
+  )
+    .then((pack) => {
+      const current = stickerJobStore.get(jobId);
+      if (!current) return;
+      current.status = 'completed';
+      current.phase = 'done';
+      current.phaseLabel = '表情包套装已制作完成';
+      current.completedItems = pack.items.length;
+      current.items = [...pack.items];
+      current.pack = pack;
+      current.updatedAt = new Date().toISOString();
+    })
+    .catch((err) => {
+      const current = stickerJobStore.get(jobId);
+      if (!current) return;
+      current.status = 'failed';
+      current.phase = 'error';
+      current.phaseLabel = '生成失败';
+      current.error = err instanceof Error ? err.message : '生成表情包失败';
+      current.updatedAt = new Date().toISOString();
+    });
+
+  return { ...job, moldUrls: [...job.moldUrls], items: [...job.items] };
+}
+
+export function getGnmStickerPackJob(jobId: string): GnmStickerJobStatus | null {
+  const job = stickerJobStore.get(jobId);
+  if (!job) return null;
+  return {
+    ...job,
+    moldUrls: [...job.moldUrls],
+    items: [...job.items],
+  };
+}
+
+/** 0 GPU 实时精修单枚（或整套）贴纸文案与排版风格 */
+export async function updateGnmStickerItem(
+  params: {
+    packId: string;
+    itemId: string;
+    caption?: string;
+    styleConfig?: Partial<StickerStyleConfig>;
+    applyStyleToAll?: boolean;
+  },
+  deps: GnmLabDeps = {}
+): Promise<{ pack: GnmStickerPackRecord; item: GnmStickerItem }> {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const loadBuf = deps.loadImageBufferFn ?? loadImageUrlAsBuffer;
+  const state = loadProductsState(labDir);
+  const pack = state.stickerPacks.find((p) => p.id === params.packId);
+  if (!pack) {
+    throw new Error(`未找到表情包套装 (${params.packId})`);
+  }
+  const targetIdx = pack.items.findIndex((it) => it.id === params.itemId);
+  if (targetIdx < 0) {
+    throw new Error(`未找到对应贴纸 (${params.itemId})`);
+  }
+  const targetItem = pack.items[targetIdx]!;
+
+  if (params.caption !== undefined) {
+    targetItem.caption = params.caption.trim().slice(0, 14);
+  }
+
+  const rev = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 4)}`;
+  const now = new Date().toISOString();
+  const indicesToRender: number[] = [];
+
+  if (params.applyStyleToAll && params.styleConfig) {
+    pack.defaultStyleConfig = normalizeStickerStyleConfig({
+      ...(pack.defaultStyleConfig || DEFAULT_STICKER_STYLE_CONFIG),
+      ...params.styleConfig,
+    });
+    for (let i = 0; i < pack.items.length; i += 1) {
+      const it = pack.items[i]!;
+      it.styleConfig = normalizeStickerStyleConfig({
+        ...(pack.defaultStyleConfig || DEFAULT_STICKER_STYLE_CONFIG),
+        ...(it.styleConfig || {}),
+        ...params.styleConfig,
+      });
+      indicesToRender.push(i);
+    }
+  } else {
+    if (params.styleConfig) {
+      targetItem.styleConfig = normalizeStickerStyleConfig({
+        ...(pack.defaultStyleConfig || DEFAULT_STICKER_STYLE_CONFIG),
+        ...(targetItem.styleConfig || {}),
+        ...params.styleConfig,
+      });
+    } else if (!targetItem.styleConfig) {
+      targetItem.styleConfig = normalizeStickerStyleConfig(pack.defaultStyleConfig);
+    }
+    indicesToRender.push(targetIdx);
+  }
+
+  await Promise.all(
+    indicesToRender.map(async (i) => {
+      const it = pack.items[i]!;
+      const rawBuf = await resolveAnyMediaToBuffer(labDir, it.rawImageUrl, loadBuf);
+      if (rawBuf && rawBuf.length > 0) {
+        const stickerPng = await renderStickerCardPng(rawBuf, it.caption, it.styleConfig);
+        if (stickerPng.length > 0) {
+          it.stickerUrl = saveLabFile(
+            labDir,
+            'stickers',
+            `${pack.id}-${i + 1}-sticker-${rev}.png`,
+            stickerPng
+          );
+        }
+      }
+      it.updatedAt = now;
+    })
+  );
+
+  pack.posterUrl = await rebuildStickerPackPoster(labDir, pack, loadBuf, rev);
+  saveProductsState(labDir, state);
+  return { pack, item: targetItem };
+}
+
+/** 0 GPU 切换表情包海报皮肤或标题 */
+export async function updateGnmStickerPoster(
+  params: {
+    packId: string;
+    posterTheme?: StickerPosterTheme;
+    titleOverride?: string;
+  },
+  deps: GnmLabDeps = {}
+): Promise<{ pack: GnmStickerPackRecord }> {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const loadBuf = deps.loadImageBufferFn ?? loadImageUrlAsBuffer;
+  const state = loadProductsState(labDir);
+  const pack = state.stickerPacks.find((p) => p.id === params.packId);
+  if (!pack) {
+    throw new Error(`未找到表情包套装 (${params.packId})`);
+  }
+
+  if (params.posterTheme !== undefined) {
+    pack.posterTheme = normalizeStickerPosterTheme(params.posterTheme);
+  }
+  if (typeof params.titleOverride === 'string' && params.titleOverride.trim()) {
+    pack.scriptTitle = params.titleOverride.trim().slice(0, 32);
+  }
+
+  const rev = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 4)}`;
+  pack.posterUrl = await rebuildStickerPackPoster(labDir, pack, loadBuf, rev);
+  saveProductsState(labDir, state);
+  return { pack };
+}
+
+/** 单枚表情包重拍（仅重跑这 1 格 3D 模具 + 1 次生图 + 重组贴纸与海报） */
+export async function regenerateGnmStickerItem(
+  params: {
+    packId: string;
+    itemId: string;
+    caption?: string;
+    expressionPreset?: string;
+    moodLabel?: string;
+    exprDesc?: string;
+    yawDeg?: number;
+    pitchDeg?: number;
+    rollDeg?: number;
+    styleConfig?: Partial<StickerStyleConfig>;
+  },
+  deps: GnmLabDeps = {}
+): Promise<{ pack: GnmStickerPackRecord; item: GnmStickerItem }> {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const overlayDir = deps.overlayDir || OVERLAYS_DIR;
+  const loadBuf = deps.loadImageBufferFn ?? loadImageUrlAsBuffer;
+  const settings: ProviderSettings = (deps.getSettingsFn ?? getEffectiveSettings)();
+  const genImage = deps.generateImageFn ?? generateImageWithProvider;
+
+  const initialState = loadProductsState(labDir);
+  const initialPack = initialState.stickerPacks.find((p) => p.id === params.packId);
+  if (!initialPack) {
+    throw new Error(`未找到表情包套装 (${params.packId})`);
+  }
+  const itemIdx = initialPack.items.findIndex((it) => it.id === params.itemId);
+  if (itemIdx < 0) {
+    throw new Error(`未找到对应贴纸 (${params.itemId})`);
+  }
+  const existingItem = initialPack.items[itemIdx]!;
+  const fallbackSlot = STICKER_SCRIPTS[initialPack.scriptId]?.slots[itemIdx];
+
+  // Resolve subject 3D identity
+  let identity: number[];
+  let sourceRefUrl: string;
+  if (initialPack.personaId) {
+    const prof = await ensurePersonaGnmIdentity(initialPack.personaId, deps);
+    identity = prof.identity;
+    sourceRefUrl = prof.sourceImageUrl;
+  } else if (initialPack.sourceImageUrl) {
+    const srcBuf = await resolveAnyMediaToBuffer(labDir, initialPack.sourceImageUrl, loadBuf);
+    if (!srcBuf || srcBuf.length === 0) {
+      throw new Error('无法读取原始自拍参考图，请重新生成表情包');
+    }
+    const fitResp = await callGnmFitIdentity(
+      { imageBase64: await compactToJpegB64(srcBuf, 896), quality: 'fast' },
+      { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
+    );
+    identity = fitResp.identity;
+    sourceRefUrl = bufToDataUri(srcBuf);
+  } else {
+    throw new Error('该表情包缺少原始角色或自拍信息，无法单枚重拍');
+  }
+
+  const caption =
+    params.caption !== undefined ? params.caption.trim().slice(0, 14) : existingItem.caption;
+  const expressionPreset =
+    (params.expressionPreset || '').trim() ||
+    existingItem.expressionPreset ||
+    fallbackSlot?.expressionPreset ||
+    'HAPPY';
+  const moodLabel =
+    (params.moodLabel || '').trim() ||
+    existingItem.moodLabel ||
+    fallbackSlot?.moodLabel ||
+    '自定义神态';
+  const exprDesc =
+    (params.exprDesc || '').trim() ||
+    existingItem.exprDesc ||
+    fallbackSlot?.exprDesc ||
+    'vivid expressive portrait';
+  const yawDeg =
+    typeof params.yawDeg === 'number' && Number.isFinite(params.yawDeg)
+      ? params.yawDeg
+      : (existingItem.yawDeg ?? fallbackSlot?.yawDeg ?? 0);
+  const pitchDeg =
+    typeof params.pitchDeg === 'number' && Number.isFinite(params.pitchDeg)
+      ? params.pitchDeg
+      : (existingItem.pitchDeg ?? fallbackSlot?.pitchDeg ?? 0);
+  const rollDeg =
+    typeof params.rollDeg === 'number' && Number.isFinite(params.rollDeg)
+      ? params.rollDeg
+      : (existingItem.rollDeg ?? fallbackSlot?.rollDeg ?? 0);
+  const expressionIntensity = fallbackSlot?.expressionIntensity ?? 1.0;
+
+  const rendered = await callGnmRenderPrior(
+    {
+      identity,
+      yawDeg,
+      pitchDeg,
+      rollDeg,
+      expressionPreset,
+      expressionIntensity,
+      width: 512,
+      height: 512,
+      includeObj: false,
+    },
+    { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
+  );
+
+  const rev = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 4)}`;
+  const clayBuf = Buffer.from(rendered.clayPngBase64, 'base64');
+  const depthBuf = Buffer.from(rendered.depthPngBase64, 'base64');
+  const clayUrl = saveLabFile(
+    labDir,
+    'stickers',
+    `${initialPack.id}-${itemIdx + 1}-clay-${rev}.jpg`,
+    clayBuf
+  );
+
+  const prompt = renderGnmLabPromptFromDisk({
+    templateName: resolveStickerTemplateName(initialPack.styleId),
+    slots: {
+      YAW_DEG: String(yawDeg),
+      PITCH_DEG: String(pitchDeg),
+      ROLL_DEG: String(rollDeg),
+      EXPRESSION_DESC: exprDesc,
+      CAPTION_TEXT: caption,
+    },
+    overlayDir,
+  });
+
+  const genRes = await genImage({
+    prompt,
+    aspectRatio: '1:1',
+    referenceUrls: [sourceRefUrl, bufToDataUri(clayBuf), bufToDataUri(depthBuf)],
+    requireAllReferences: true,
+    inputFidelity: 'high',
+    preferInputFidelitySupport: true,
+    settings,
+  });
+
+  const mergedStyle = normalizeStickerStyleConfig({
+    ...(initialPack.defaultStyleConfig || DEFAULT_STICKER_STYLE_CONFIG),
+    ...(existingItem.styleConfig || {}),
+    ...(params.styleConfig || {}),
+  });
+
+  const rawBuf = await resolveAnyMediaToBuffer(labDir, genRes.imageUrl, loadBuf);
+  const stickerPng = rawBuf
+    ? await renderStickerCardPng(rawBuf, caption, mergedStyle)
+    : Buffer.alloc(0);
+  const stickerUrl =
+    stickerPng.length > 0
+      ? saveLabFile(
+          labDir,
+          'stickers',
+          `${initialPack.id}-${itemIdx + 1}-sticker-${rev}.png`,
+          stickerPng
+        )
+      : genRes.imageUrl;
+
+  // Reload latest persisted state before saving to avoid clobbering concurrent changes
+  const latestState = loadProductsState(labDir);
+  const pack = latestState.stickerPacks.find((p) => p.id === params.packId);
+  if (!pack) {
+    throw new Error(`未找到表情包套装 (${params.packId})`);
+  }
+  const target = pack.items.find((it) => it.id === params.itemId);
+  if (!target) {
+    throw new Error(`未找到对应贴纸 (${params.itemId})`);
+  }
+
+  target.caption = caption;
+  target.moodLabel = moodLabel;
+  target.rawImageUrl = genRes.imageUrl;
+  target.stickerUrl = stickerUrl;
+  target.clayUrl = clayUrl;
+  target.expressionPreset = expressionPreset;
+  target.yawDeg = yawDeg;
+  target.pitchDeg = pitchDeg;
+  target.rollDeg = rollDeg;
+  target.exprDesc = exprDesc;
+  target.styleConfig = mergedStyle;
+  target.updatedAt = new Date().toISOString();
+  if (genRes.modelLabel) {
+    pack.modelLabel = genRes.modelLabel;
+  }
+
+  pack.posterUrl = await rebuildStickerPackPoster(labDir, pack, loadBuf, rev);
+  saveProductsState(labDir, latestState);
+  return { pack, item: target };
+}
+
+/** 删除指定表情包套装 */
+export function deleteGnmStickerPack(
+  packId: string,
+  deps: GnmLabDeps = {}
+): { ok: true; packId: string } {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const state = loadProductsState(labDir);
+  const idx = state.stickerPacks.findIndex((p) => p.id === packId);
+  if (idx < 0) {
+    throw new Error(`未找到表情包套装 (${packId})`);
+  }
+  state.stickerPacks.splice(idx, 1);
+  saveProductsState(labDir, state);
+  return { ok: true, packId };
 }
 
 /** 产品 B：3D 多角度形象魔镜（正面 0° + 左 30° + 右 45° 三视角 + 托尼沟通卡） */
