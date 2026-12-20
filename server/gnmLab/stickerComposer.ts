@@ -891,8 +891,8 @@ export async function renderStickerPosterPng(
     const count = stickerBufs.length;
     const cols = count <= 4 ? 2 : 4;
     const rows = Math.ceil(count / cols);
-    const tile = count <= 4 ? 320 : 284;
-    const gap = 24;
+    const tile = count <= 4 ? 320 : count <= 8 ? 280 : 240;
+    const gap = count <= 8 ? 24 : 20;
     const padX = 44;
     const headerH = 148;
     const footerH = 56;
@@ -1032,16 +1032,19 @@ async function renderXhsCoverPoster(
   subtitle: string
 ): Promise<Buffer> {
   const count = stickerBufs.length;
-  const isEight = count > 4;
-  // Exact 3:4 portrait Xiaohongshu cover ratios
-  const width = isEight ? 1080 : 900;
-  const height = isEight ? 1440 : 1200;
+  const isDense = count > 8;
+  const isLarge = count > 4;
+  // Exact 3:4 portrait Xiaohongshu cover ratios (900x1200 for <=4, 1080x1440 for 5..16)
+  const width = isLarge ? 1080 : 900;
+  const height = isLarge ? 1440 : 1200;
 
-  const cols = isEight ? 3 : 2;
-  const padX = isEight ? 54 : 56;
-  const gap = 24;
+  const cols = isDense ? 4 : isLarge ? 3 : 2;
+  const rows = Math.ceil(count / cols);
+  const padX = isDense ? 44 : isLarge ? 54 : 56;
+  const gap = isDense ? 18 : 24;
   const tile = Math.floor((width - padX * 2 - (cols - 1) * gap) / cols);
-  const gridTop = isEight ? 316 : 276;
+  const gridTop = isDense ? (rows >= 4 ? 290 : 336) : isLarge ? 316 : 276;
+  const tileRx = isDense ? 22 : 30;
 
   const safeTitle = escapeXml(title.slice(0, 26));
   const safeSub = escapeXml(subtitle.slice(0, 42));
@@ -1053,13 +1056,13 @@ async function renderXhsCoverPoster(
     const x = padX + c * (tile + gap);
     const y = gridTop + r * (tile + gap);
     tileRects.push(
-      `<rect x="${x}" y="${y}" width="${tile}" height="${tile}" rx="30" fill="#FFFFFF" stroke="#F0E3D8" stroke-width="2.5"/>`
+      `<rect x="${x}" y="${y}" width="${tile}" height="${tile}" rx="${tileRx}" fill="#FFFFFF" stroke="#F0E3D8" stroke-width="2.5"/>`
     );
   }
 
   // For 8-pack in 3x3 grid, fill the 9th cell with a stylish XHS callout tile
   let ninthTileSvg = '';
-  if (isEight && count === 8) {
+  if (!isDense && count === 8) {
     const x = padX + 2 * (tile + gap);
     const y = gridTop + 2 * (tile + gap);
     ninthTileSvg = `
@@ -1071,10 +1074,10 @@ async function renderXhsCoverPoster(
     `;
   }
 
-  const badgeW = isEight ? 420 : 380;
+  const badgeW = isLarge ? 420 : 380;
   const badgeX = Math.round((width - badgeW) / 2);
-  const titleSize = isEight ? 54 : 46;
-  const subSize = isEight ? 24 : 20;
+  const titleSize = isLarge ? 54 : 46;
+  const subSize = isLarge ? 24 : 20;
 
   const bgSvg = Buffer.from(
     `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
@@ -1089,13 +1092,13 @@ async function renderXhsCoverPoster(
       <circle cx="${width - 80}" cy="90" r="140" fill="#FF2442" fill-opacity="0.06"/>
       <circle cx="90" cy="${height - 100}" r="160" fill="#FFB703" fill-opacity="0.08"/>
       <rect x="${badgeX}" y="54" width="${badgeW}" height="48" rx="24" fill="#FF2442"/>
-      <text x="${width / 2}" y="86" text-anchor="middle" font-family="${FONT_STACK}" font-size="${isEight ? 22 : 20}" font-weight="800" fill="#FFFFFF">全套透明底表情包 · 拿图自取</text>
-      <text x="${width / 2}" y="${isEight ? 182 : 164}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${titleSize}" font-weight="900" fill="#1C1917">${safeTitle}</text>
-      <text x="${width / 2}" y="${isEight ? 236 : 212}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${subSize}" font-weight="600" fill="#786A63">${safeSub}</text>
-      <line x1="${padX + 40}" y1="${gridTop - 32}" x2="${width - padX - 40}" y2="${gridTop - 32}" stroke="#F0D8D0" stroke-width="2"/>
+      <text x="${width / 2}" y="86" text-anchor="middle" font-family="${FONT_STACK}" font-size="${isLarge ? 22 : 20}" font-weight="800" fill="#FFFFFF">全套 ${count} 枚透明底表情包 · 拿图自取</text>
+      <text x="${width / 2}" y="${isLarge ? 182 : 164}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${titleSize}" font-weight="900" fill="#1C1917">${safeTitle}</text>
+      <text x="${width / 2}" y="${isLarge ? 236 : 212}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${subSize}" font-weight="600" fill="#786A63">${safeSub}</text>
+      <line x1="${padX + 40}" y1="${gridTop - 28}" x2="${width - padX - 40}" y2="${gridTop - 28}" stroke="#F0D8D0" stroke-width="2"/>
       ${tileRects.join('')}
       ${ninthTileSvg}
-      <text x="${width / 2}" y="${height - 42}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${isEight ? 20 : 18}" font-weight="700" fill="#9E8B82">Musea · 3D 表情包工厂</text>
+      <text x="${width / 2}" y="${height - 42}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${isLarge ? 20 : 18}" font-weight="700" fill="#9E8B82">Musea · 3D 表情包工厂</text>
     </svg>`
   );
 

@@ -9,6 +9,11 @@ import type { ProviderSettings } from '../types.js';
 import type { GnmLabDeps } from './gnmLabService.js';
 import { renderGnmLabPromptFromDisk } from './gnmPromptOverlay.js';
 import { suggestDecalForMood, type StickerDecalId } from './stickerComposer.js';
+import {
+  normalizeCameraAngleId,
+  STICKER_CAMERA_ANGLES,
+  type StickerCameraAngleId,
+} from './stickerExpressionCatalog.js';
 
 // ============================================================================
 // AI Sticker Script Planner
@@ -58,6 +63,7 @@ const ALLOWED_DECALS: readonly StickerDecalId[] = [
 const ALLOWED_DECAL_SET = new Set<string>(ALLOWED_DECALS);
 
 export interface StickerCustomSlotDraft {
+  presetId?: string;
   caption: string;
   moodLabel: string;
   exprDesc: string;
@@ -65,6 +71,10 @@ export interface StickerCustomSlotDraft {
   yawDeg: number;
   pitchDeg: number;
   rollDeg: number;
+  eyeYawDeg?: number;
+  eyePitchDeg?: number;
+  cameraAngle?: StickerCameraAngleId;
+  gestureProp?: string;
   expressionIntensity?: number;
   decal?: StickerDecalId;
 }
@@ -136,11 +146,25 @@ function sanitizeDecal(raw: unknown, expressionPreset: string, caption: string):
   return suggestDecalForMood(expressionPreset, caption);
 }
 
+const FALLBACK_CAMERA_CYCLE: readonly StickerCameraAngleId[] = [
+  'hand-gesture',
+  'top-down-puppy',
+  'peek-corner',
+  'wide-05x',
+  'prop-vibe',
+  'tilt-layflat',
+  'low-angle-boss',
+  'classic-bust',
+];
+
 export function sanitizeStickerSlotDraft(
   raw: Partial<StickerCustomSlotDraft>,
   index: number,
-  fallbackSlot?: StickerCustomSlotDraft
+  fallbackSlot?: StickerCustomSlotDraft,
+  opts?: { allowDramaticAngles?: boolean }
 ): StickerCustomSlotDraft {
+  const defaultCameraAngle: StickerCameraAngleId =
+    fallbackSlot?.cameraAngle ?? FALLBACK_CAMERA_CYCLE[index % FALLBACK_CAMERA_CYCLE.length]!;
   const base = fallbackSlot || {
     caption: `表情 ${index + 1}`,
     moodLabel: '灵动神态',
@@ -149,6 +173,10 @@ export function sanitizeStickerSlotDraft(
     yawDeg: index % 2 === 0 ? -16 : 16,
     pitchDeg: 0,
     rollDeg: index % 2 === 0 ? -5 : 5,
+    eyeYawDeg: 0,
+    eyePitchDeg: 0,
+    cameraAngle: defaultCameraAngle,
+    gestureProp: '',
     expressionIntensity: 1.0,
     decal: 'sparkle' as StickerDecalId,
   };
@@ -161,14 +189,29 @@ export function sanitizeStickerSlotDraft(
   const exprDesc = (exprDescRaw || base.exprDesc).slice(0, 140);
   const expressionPreset = sanitizeExpressionPreset(raw.expressionPreset, index);
 
+  const yawLimit = opts?.allowDramaticAngles ? 50 : 35;
+  const pitchLimit = opts?.allowDramaticAngles ? 26 : 15;
+  const rollLimit = opts?.allowDramaticAngles ? 26 : 12;
+
+  const gestureRaw = typeof raw.gestureProp === 'string' ? raw.gestureProp.trim() : '';
+  const gestureProp = (gestureRaw || base.gestureProp || '').slice(0, 120);
+  const cameraAngle = normalizeCameraAngleId(raw.cameraAngle, defaultCameraAngle);
+
   return {
+    ...(typeof raw.presetId === 'string' && raw.presetId.trim()
+      ? { presetId: raw.presetId.trim() }
+      : {}),
     caption,
     moodLabel,
     exprDesc,
     expressionPreset,
-    yawDeg: clampNumber(raw.yawDeg, -35, 35, base.yawDeg),
-    pitchDeg: clampNumber(raw.pitchDeg, -15, 15, base.pitchDeg),
-    rollDeg: clampNumber(raw.rollDeg, -12, 12, base.rollDeg),
+    yawDeg: clampNumber(raw.yawDeg, -yawLimit, yawLimit, base.yawDeg),
+    pitchDeg: clampNumber(raw.pitchDeg, -pitchLimit, pitchLimit, base.pitchDeg),
+    rollDeg: clampNumber(raw.rollDeg, -rollLimit, rollLimit, base.rollDeg),
+    eyeYawDeg: clampNumber(raw.eyeYawDeg, -28, 28, base.eyeYawDeg ?? 0),
+    eyePitchDeg: clampNumber(raw.eyePitchDeg, -22, 22, base.eyePitchDeg ?? 0),
+    cameraAngle,
+    ...(gestureProp ? { gestureProp } : {}),
     expressionIntensity: clampNumber(
       raw.expressionIntensity,
       0.6,
@@ -667,13 +710,49 @@ const FALLBACK_THEMES: FallbackTemplatePack[] = [
 function buildFallbackPlan(idea: string, count: number): StickerScriptPlanResponse {
   const cleanIdea = idea.trim();
   const matched = FALLBACK_THEMES.find((t) => t.match.test(cleanIdea));
+  const fallbackGestures = [
+    'both hands raised joyfully making cute victory peace signs near cheeks',
+    'hands clasped politely together under chin begging adorably',
+    'one hand poised near cheek while peeking sideways slyly',
+    'both palms pressed dramatically to cheeks in comedic shock',
+    'holding an iced coffee cup casually near chest',
+    'resting chin lazily in open palm with carefree tilted head',
+    'poised confident boss posture with chin tilted up coolly',
+    'making a crisp cheerful finger heart gesture near cheek',
+  ];
+  const enrichFallbackSlots = (source: StickerCustomSlotDraft[]): StickerCustomSlotDraft[] => {
+    const out: StickerCustomSlotDraft[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const base = source[i % source.length]!;
+      const cam = base.cameraAngle ?? FALLBACK_CAMERA_CYCLE[i % FALLBACK_CAMERA_CYCLE.length]!;
+      const gesture = base.gestureProp ?? fallbackGestures[i % fallbackGestures.length]!;
+      const eyeYaw =
+        base.eyeYawDeg ?? (cam === 'peek-corner' ? (base.yawDeg >= 0 ? -22 : 22) : 0);
+      const eyePitch =
+        base.eyePitchDeg ?? (cam === 'top-down-puppy' ? -16 : cam === 'low-angle-boss' ? 12 : 0);
+      out.push(
+        sanitizeStickerSlotDraft(
+          {
+            ...base,
+            cameraAngle: cam,
+            gestureProp: gesture,
+            eyeYawDeg: eyeYaw,
+            eyePitchDeg: eyePitch,
+          },
+          i
+        )
+      );
+    }
+    return out;
+  };
+
   if (matched) {
     return {
       title: matched.title,
       subtitle: matched.subtitle,
       idea: cleanIdea,
       source: 'fallback',
-      slots: matched.slots.slice(0, count).map((s, i) => sanitizeStickerSlotDraft(s, i)),
+      slots: enrichFallbackSlots(matched.slots),
     };
   }
 
@@ -691,6 +770,10 @@ function buildFallbackPlan(idea: string, count: number): StickerScriptPlanRespon
       yawDeg: -18,
       pitchDeg: -7,
       rollDeg: 5,
+      eyeYawDeg: 6,
+      eyePitchDeg: -4,
+      cameraAngle: 'hand-gesture',
+      gestureProp: 'giving two enthusiastic thumbs up near chest',
       expressionIntensity: 1.05,
       decal: 'fire',
     },
@@ -702,6 +785,10 @@ function buildFallbackPlan(idea: string, count: number): StickerScriptPlanRespon
       yawDeg: 22,
       pitchDeg: 4,
       rollDeg: -6,
+      eyeYawDeg: -16,
+      eyePitchDeg: -2,
+      cameraAngle: 'peek-corner',
+      gestureProp: 'one fingertip playfully tapping nose knowingly',
       expressionIntensity: 1.0,
       decal: 'sparkle',
     },
@@ -713,6 +800,10 @@ function buildFallbackPlan(idea: string, count: number): StickerScriptPlanRespon
       yawDeg: -14,
       pitchDeg: 2,
       rollDeg: -4,
+      eyeYawDeg: 4,
+      eyePitchDeg: 2,
+      cameraAngle: 'wide-05x',
+      gestureProp: 'both palms pressed dramatically to cheeks in shock',
       expressionIntensity: 1.05,
       decal: 'question',
     },
@@ -724,6 +815,10 @@ function buildFallbackPlan(idea: string, count: number): StickerScriptPlanRespon
       yawDeg: 16,
       pitchDeg: 10,
       rollDeg: 7,
+      eyeYawDeg: -8,
+      eyePitchDeg: -16,
+      cameraAngle: 'top-down-puppy',
+      gestureProp: 'hands clasped politely together under chin begging',
       expressionIntensity: 1.0,
       decal: 'sweat',
     },
@@ -735,6 +830,10 @@ function buildFallbackPlan(idea: string, count: number): StickerScriptPlanRespon
       yawDeg: 28,
       pitchDeg: 5,
       rollDeg: -5,
+      eyeYawDeg: -22,
+      eyePitchDeg: -4,
+      cameraAngle: 'prop-vibe',
+      gestureProp: 'holding a fresh slice of red watermelon like a gossip bystander',
       expressionIntensity: 0.95,
       decal: 'question',
     },
@@ -746,6 +845,10 @@ function buildFallbackPlan(idea: string, count: number): StickerScriptPlanRespon
       yawDeg: -22,
       pitchDeg: 4,
       rollDeg: 8,
+      eyeYawDeg: 10,
+      eyePitchDeg: -4,
+      cameraAngle: 'tilt-layflat',
+      gestureProp: 'cupping both cheeks playfully with sweet pout',
       expressionIntensity: 1.0,
       decal: 'heart',
     },
@@ -757,6 +860,10 @@ function buildFallbackPlan(idea: string, count: number): StickerScriptPlanRespon
       yawDeg: 18,
       pitchDeg: -4,
       rollDeg: 7,
+      eyeYawDeg: -12,
+      eyePitchDeg: 8,
+      cameraAngle: 'low-angle-boss',
+      gestureProp: 'peace sign V gesture held playfully by cheek',
       expressionIntensity: 0.95,
       decal: 'music',
     },
@@ -768,6 +875,10 @@ function buildFallbackPlan(idea: string, count: number): StickerScriptPlanRespon
       yawDeg: -8,
       pitchDeg: 0,
       rollDeg: -3,
+      eyeYawDeg: 0,
+      eyePitchDeg: 0,
+      cameraAngle: 'classic-bust',
+      gestureProp: 'holding an iced coffee cup calmly with composed smile',
       expressionIntensity: 0.9,
       decal: 'clover',
     },
@@ -778,7 +889,7 @@ function buildFallbackPlan(idea: string, count: number): StickerScriptPlanRespon
     subtitle: `围绕「${shortTopic || cleanIdea.slice(0, 12)}」生成的专属 3D 表情剧本`,
     idea: cleanIdea,
     source: 'fallback',
-    slots: genericSlots.slice(0, count),
+    slots: enrichFallbackSlots(genericSlots),
   };
 }
 
@@ -811,7 +922,7 @@ export async function planCustomStickerScript(
     throw new Error('请输入一句表情包创意，例如「猫奴日常」「程序员加班」「考研冲刺」');
   }
 
-  const count = params.count === 8 ? 8 : 4;
+  const count = params.count === 12 ? 12 : params.count === 8 ? 8 : 4;
   const fallback = buildFallbackPlan(idea, count);
   const overlayDir = deps.overlayDir || OVERLAYS_DIR;
   const personaContext = resolvePersonaContext(params.personaId, deps);
@@ -824,6 +935,7 @@ export async function planCustomStickerScript(
       COUNT: String(count),
       PERSONA_CONTEXT: personaContext,
       ALLOWED_EXPRESSIONS: GNM_ALLOWED_EXPRESSIONS.join(', '),
+      ALLOWED_CAMERA_ANGLES: STICKER_CAMERA_ANGLES.map((a) => `${a.id} (${a.label})`).join(', '),
       ALLOWED_DECALS: ALLOWED_DECALS.join(', '),
     },
     overlayDir,

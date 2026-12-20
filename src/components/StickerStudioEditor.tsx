@@ -1,14 +1,25 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   GnmStickerItem,
+  StickerCameraAngleId,
+  StickerCameraAnglePublic,
   StickerCaptionStyle,
   StickerCutoutShape,
   StickerDecalId,
+  StickerExpressionCategory,
+  StickerExpressionPresetPublic,
   StickerGifMotion,
   StickerStyleConfig,
   StickerTextPosition,
   StickerTextSize,
 } from '../types/gnmLab.js';
+import {
+  EXPRESSION_CATEGORY_TABS,
+  QUICK_GESTURE_PROP_CHIPS,
+  getCameraAngleBadge,
+  resolveCameraAngles,
+  resolveExpressionPresets,
+} from './StickerExpressionPickerModal.js';
 
 export const DEFAULT_STICKER_STYLE_CONFIG: StickerStyleConfig = {
   cutoutShape: 'die-cut',
@@ -75,104 +86,6 @@ const QUICK_SLANG_CHIPS = [
   '别太离谱',
 ];
 
-interface ExpressionPresetOption {
-  preset: string;
-  moodLabel: string;
-  emoji: string;
-  exprDesc: string;
-}
-
-const EXPRESSION_PRESETS: ExpressionPresetOption[] = [
-  {
-    preset: 'WINK_LEFT',
-    moodLabel: '俏皮眨眼',
-    emoji: '😉',
-    exprDesc: 'playful left wink with a bright mischievous smile',
-  },
-  {
-    preset: 'SMILE_WIDE',
-    moodLabel: '开心大笑',
-    emoji: '😄',
-    exprDesc: 'big radiant open-mouth smile with crinkled happy eyes',
-  },
-  {
-    preset: 'CORNERS_DOWN',
-    moodLabel: '委屈巴巴',
-    emoji: '🥺',
-    exprDesc: 'pouty downturned mouth corners with soft puppy-dog eyes',
-  },
-  {
-    preset: 'PUCKER',
-    moodLabel: '嘟嘴卖萌',
-    emoji: '😗',
-    exprDesc: 'cute puckered lips kissy expression, playful charm',
-  },
-  {
-    preset: 'SURPRISE',
-    moodLabel: '震惊吃瓜',
-    emoji: '😱',
-    exprDesc: 'wide-eyed shocked amazed expression with dramatic gasp',
-  },
-  {
-    preset: 'SQUINT',
-    moodLabel: '暗中观察',
-    emoji: '🧐',
-    exprDesc: 'narrowed suspicious squinting eyes with a sly knowing smirk',
-  },
-  {
-    preset: 'TONGUE_CENTER',
-    moodLabel: '调皮吐舌',
-    emoji: '😜',
-    exprDesc: 'cheeky playful tongue-out grin with lively energetic vibe',
-  },
-  {
-    preset: 'DISGUST',
-    moodLabel: '嫌弃避雷',
-    emoji: '😒',
-    exprDesc: 'wrinkled nose cringe disgusted reaction, dramatic side-eye',
-  },
-  {
-    preset: 'BLOW',
-    moodLabel: '鼓腮憋气',
-    emoji: '😤',
-    exprDesc: 'puffed cheeks cute sulky huffing expression',
-  },
-  {
-    preset: 'HAPPY',
-    moodLabel: '元气治愈',
-    emoji: '😊',
-    exprDesc: 'warm gentle cheerful smile with sparkling relaxed eyes',
-  },
-  {
-    preset: 'LIPS_ROLL_IN',
-    moodLabel: '已老实忍住',
-    emoji: '🤐',
-    exprDesc: 'tightly pressed rolled-in lips awkwardly holding back laughter',
-  },
-  {
-    preset: 'SNARL',
-    moodLabel: '霸气怒怼',
-    emoji: '😼',
-    exprDesc: 'fierce dramatic snarl smirk with raised lip and bold attitude',
-  },
-];
-
-interface HeadAnglePreset {
-  id: string;
-  label: string;
-  yawDeg: number;
-  pitchDeg: number;
-  rollDeg: number;
-}
-
-const HEAD_ANGLE_PRESETS: HeadAnglePreset[] = [
-  { id: 'front', label: '正对 (0°)', yawDeg: 0, pitchDeg: 0, rollDeg: 0 },
-  { id: 'left', label: '左俏皮 (-20°)', yawDeg: -20, pitchDeg: 0, rollDeg: -4 },
-  { id: 'right', label: '右俏皮 (+20°)', yawDeg: 20, pitchDeg: 0, rollDeg: 4 },
-  { id: 'tilt', label: '歪头萌 (roll +10°)', yawDeg: 6, pitchDeg: -2, rollDeg: 10 },
-  { id: 'up', label: '仰头大笑 (pitch -10°)', yawDeg: 0, pitchDeg: -10, rollDeg: 0 },
-];
-
 export function withStickerCacheBust(url: string, version?: string): string {
   if (!url || !version) return url;
   if (url.startsWith('data:') || url.startsWith('blob:')) return url;
@@ -192,17 +105,28 @@ function resolveStyleConfig(
   };
 }
 
-function matchAnglePresetId(yaw?: number, pitch?: number, roll?: number): string {
-  const y = yaw ?? 0;
-  const p = pitch ?? 0;
-  const r = roll ?? 0;
-  const exact = HEAD_ANGLE_PRESETS.find(
-    (preset) =>
-      Math.abs(preset.yawDeg - y) <= 4 &&
-      Math.abs(preset.pitchDeg - p) <= 4 &&
-      Math.abs(preset.rollDeg - r) <= 4
+function matchInitialPreset(
+  item: GnmStickerItem,
+  presets: StickerExpressionPresetPublic[]
+): StickerExpressionPresetPublic {
+  const byMoodAndAngle = presets.find(
+    (p) =>
+      p.moodLabel === item.moodLabel &&
+      (!item.cameraAngle || p.cameraAngle === item.cameraAngle)
   );
-  return exact?.id || 'front';
+  if (byMoodAndAngle) return byMoodAndAngle;
+
+  const byExprAndAngle = presets.find(
+    (p) =>
+      p.expressionPreset === item.expressionPreset &&
+      (!item.cameraAngle || p.cameraAngle === item.cameraAngle)
+  );
+  if (byExprAndAngle) return byExprAndAngle;
+
+  const byExpr = presets.find((p) => p.expressionPreset === item.expressionPreset);
+  if (byExpr) return byExpr;
+
+  return presets[0]!;
 }
 
 export type StickerStudioEditorTab = 'craft' | 'reshoot' | 'gif';
@@ -213,10 +137,14 @@ export interface StickerStudioEditorProps {
   subjectLabel?: string;
   initialTab?: StickerStudioEditorTab;
   defaultStyleConfig?: StickerStyleConfig;
+  expressions?: StickerExpressionPresetPublic[];
+  cameraAngles?: StickerCameraAnglePublic[];
   isOnline: boolean;
   saving: boolean;
   regenerating: boolean;
   generatingGif?: boolean;
+  canDelete?: boolean;
+  deleting?: boolean;
   onClose: () => void;
   onSaveItem: (payload: {
     caption: string;
@@ -224,6 +152,7 @@ export interface StickerStudioEditorProps {
     applyStyleToAll: boolean;
   }) => Promise<void>;
   onRegenerateItem: (payload: {
+    presetId?: string;
     caption: string;
     expressionPreset: string;
     moodLabel: string;
@@ -231,9 +160,14 @@ export interface StickerStudioEditorProps {
     yawDeg: number;
     pitchDeg: number;
     rollDeg: number;
+    eyeYawDeg?: number;
+    eyePitchDeg?: number;
+    cameraAngle?: StickerCameraAngleId;
+    gestureProp?: string;
     styleConfig: StickerStyleConfig;
   }) => Promise<void>;
   onGenerateItemGif?: (itemId: string, motion: StickerGifMotion) => Promise<void>;
+  onDeleteItem?: (itemId: string) => Promise<void>;
 }
 
 export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
@@ -242,15 +176,29 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
   subjectLabel,
   initialTab = 'craft',
   defaultStyleConfig,
+  expressions,
+  cameraAngles,
   isOnline,
   saving,
   regenerating,
   generatingGif = false,
+  canDelete = false,
+  deleting = false,
   onClose,
   onSaveItem,
   onRegenerateItem,
   onGenerateItemGif,
+  onDeleteItem,
 }) => {
+  const catalogExpressions = useMemo(
+    () => resolveExpressionPresets(expressions),
+    [expressions]
+  );
+  const catalogAngles = useMemo(
+    () => resolveCameraAngles(cameraAngles),
+    [cameraAngles]
+  );
+
   const [activeTab, setActiveTab] = useState<StickerStudioEditorTab>(initialTab);
   const [previewBg, setPreviewBg] = useState<'checker' | 'wechat' | 'dark'>('checker');
 
@@ -259,26 +207,65 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
     resolveStyleConfig(item.styleConfig, defaultStyleConfig)
   );
 
-  const [selectedPreset, setSelectedPreset] = useState<string>(
-    item.expressionPreset || 'WINK_LEFT'
+  const initialPreset = useMemo(
+    () => matchInitialPreset(item, catalogExpressions),
+    [item, catalogExpressions]
   );
-  const [selectedAngleId, setSelectedAngleId] = useState<string>(() =>
-    matchAnglePresetId(item.yawDeg, item.pitchDeg, item.rollDeg)
+
+  const [reshootCategory, setReshootCategory] = useState<'all' | StickerExpressionCategory>('all');
+  const [selectedPresetId, setSelectedPresetId] = useState<string>(initialPreset.id);
+  const [selectedCameraAngle, setSelectedCameraAngle] = useState<StickerCameraAngleId>(
+    item.cameraAngle || initialPreset.cameraAngle || 'classic-bust'
   );
+  const [poseAngles, setPoseAngles] = useState<{
+    yawDeg: number;
+    pitchDeg: number;
+    rollDeg: number;
+    eyeYawDeg: number;
+    eyePitchDeg: number;
+  }>({
+    yawDeg: item.yawDeg ?? initialPreset.yawDeg,
+    pitchDeg: item.pitchDeg ?? initialPreset.pitchDeg,
+    rollDeg: item.rollDeg ?? initialPreset.rollDeg,
+    eyeYawDeg: item.eyeYawDeg ?? initialPreset.eyeYawDeg,
+    eyePitchDeg: item.eyePitchDeg ?? initialPreset.eyePitchDeg,
+  });
+  const [gestureProp, setGestureProp] = useState<string>(
+    item.gestureProp ?? initialPreset.gestureProp ?? ''
+  );
+
   const [selectedMotion, setSelectedMotion] = useState<StickerGifMotion>(
     item.gifMotion || 'bounce'
   );
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const deleteTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (deleteTimerRef.current !== null) window.clearTimeout(deleteTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab, item.id]);
 
   useEffect(() => {
+    const matched = matchInitialPreset(item, catalogExpressions);
     setCaption(item.caption);
     setStyleConfig(resolveStyleConfig(item.styleConfig, defaultStyleConfig));
-    setSelectedPreset(item.expressionPreset || 'WINK_LEFT');
-    setSelectedAngleId(matchAnglePresetId(item.yawDeg, item.pitchDeg, item.rollDeg));
+    setSelectedPresetId(matched.id);
+    setSelectedCameraAngle(item.cameraAngle || matched.cameraAngle || 'classic-bust');
+    setPoseAngles({
+      yawDeg: item.yawDeg ?? matched.yawDeg,
+      pitchDeg: item.pitchDeg ?? matched.pitchDeg,
+      rollDeg: item.rollDeg ?? matched.rollDeg,
+      eyeYawDeg: item.eyeYawDeg ?? matched.eyeYawDeg,
+      eyePitchDeg: item.eyePitchDeg ?? matched.eyePitchDeg,
+    });
+    setGestureProp(item.gestureProp ?? matched.gestureProp ?? '');
     setSelectedMotion(item.gifMotion || 'bounce');
+    setConfirmingDelete(false);
   }, [
     item.id,
     item.updatedAt,
@@ -291,27 +278,60 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
     item.yawDeg,
     item.pitchDeg,
     item.rollDeg,
+    item.eyeYawDeg,
+    item.eyePitchDeg,
+    item.cameraAngle,
+    item.gestureProp,
     defaultStyleConfig,
+    catalogExpressions,
   ]);
 
-  const busy = saving || regenerating || generatingGif;
+  const busy = saving || regenerating || generatingGif || deleting;
   const previewSrc = withStickerCacheBust(item.stickerUrl, item.updatedAt);
   const gifPreviewSrc = item.gifUrl
     ? withStickerCacheBust(item.gifUrl, item.updatedAt)
     : '';
   const currentPresetOption =
-    EXPRESSION_PRESETS.find((p) => p.preset === selectedPreset) || EXPRESSION_PRESETS[0]!;
+    catalogExpressions.find((p) => p.id === selectedPresetId) || catalogExpressions[0]!;
   const currentAngleOption =
-    HEAD_ANGLE_PRESETS.find((a) => a.id === selectedAngleId) || HEAD_ANGLE_PRESETS[0]!;
+    catalogAngles.find((a) => a.id === selectedCameraAngle) || catalogAngles[0]!;
   const activeGifMotionMeta =
     GIF_MOTION_OPTIONS.find((m) => m.id === (item.gifMotion || selectedMotion)) ||
     GIF_MOTION_OPTIONS[0]!;
+
+  const filteredReshootPresets = useMemo(() => {
+    if (reshootCategory === 'all') return catalogExpressions;
+    return catalogExpressions.filter((p) => p.category === reshootCategory);
+  }, [catalogExpressions, reshootCategory]);
 
   const updateStyle = <K extends keyof StickerStyleConfig>(
     key: K,
     value: StickerStyleConfig[K]
   ) => {
     setStyleConfig((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handleSelectPreset = (preset: StickerExpressionPresetPublic) => {
+    setSelectedPresetId(preset.id);
+    setSelectedCameraAngle(preset.cameraAngle);
+    setPoseAngles({
+      yawDeg: preset.yawDeg,
+      pitchDeg: preset.pitchDeg,
+      rollDeg: preset.rollDeg,
+      eyeYawDeg: preset.eyeYawDeg,
+      eyePitchDeg: preset.eyePitchDeg,
+    });
+    setGestureProp(preset.gestureProp || '');
+  };
+
+  const handleOverrideCameraAngle = (angle: StickerCameraAnglePublic) => {
+    setSelectedCameraAngle(angle.id);
+    setPoseAngles((prev) => ({
+      ...prev,
+      yawDeg: angle.defaultYawDeg,
+      pitchDeg: angle.defaultPitchDeg,
+      rollDeg: angle.defaultRollDeg,
+    }));
   };
 
   const handleSave = (applyStyleToAll: boolean) => {
@@ -324,15 +344,32 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
 
   const handleReshoot = () => {
     void onRegenerateItem({
+      presetId: currentPresetOption.id,
       caption: caption.trim().slice(0, 14) || item.caption,
-      expressionPreset: currentPresetOption.preset,
+      expressionPreset: currentPresetOption.expressionPreset,
       moodLabel: currentPresetOption.moodLabel,
       exprDesc: currentPresetOption.exprDesc,
-      yawDeg: currentAngleOption.yawDeg,
-      pitchDeg: currentAngleOption.pitchDeg,
-      rollDeg: currentAngleOption.rollDeg,
+      yawDeg: poseAngles.yawDeg,
+      pitchDeg: poseAngles.pitchDeg,
+      rollDeg: poseAngles.rollDeg,
+      eyeYawDeg: poseAngles.eyeYawDeg,
+      eyePitchDeg: poseAngles.eyePitchDeg,
+      cameraAngle: selectedCameraAngle,
+      gestureProp: gestureProp.trim() || undefined,
       styleConfig,
     });
+  };
+
+  const handleDeleteClick = () => {
+    if (!canDelete || !onDeleteItem || busy) return;
+    if (!confirmingDelete) {
+      setConfirmingDelete(true);
+      if (deleteTimerRef.current !== null) window.clearTimeout(deleteTimerRef.current);
+      deleteTimerRef.current = window.setTimeout(() => setConfirmingDelete(false), 3500);
+      return;
+    }
+    setConfirmingDelete(false);
+    void onDeleteItem(item.id);
   };
 
   return (
@@ -347,15 +384,40 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
           <strong>
             正在精修：#{itemIndex + 1} · {item.moodLabel || item.caption}
           </strong>
+          {(item.cameraAngleLabel || item.cameraAngle) && (
+            <span className="gnm-angle-badge">
+              🎬 {getCameraAngleBadge(item.cameraAngle, catalogAngles, item.cameraAngleLabel)}
+            </span>
+          )}
         </div>
-        <button
-          type="button"
-          className="gnm-btn small"
-          onClick={onClose}
-          disabled={busy}
-        >
-          收起
-        </button>
+        <div className="gnm-studio-header-actions">
+          {onDeleteItem && (
+            <button
+              type="button"
+              className={`gnm-btn small gnm-studio-delete-btn ${confirmingDelete ? 'confirming' : ''}`}
+              disabled={!canDelete || busy}
+              onClick={handleDeleteClick}
+              data-testid="sticker-editor-delete-btn"
+              title={
+                !canDelete
+                  ? '套包至少保留 1 枚表情'
+                  : confirmingDelete
+                    ? '再次点击确认删除这枚贴纸'
+                    : '从当前套包中移除这一枚贴纸'
+              }
+            >
+              {deleting ? '删除中…' : confirmingDelete ? '确认删除?' : '🗑 删除这枚'}
+            </button>
+          )}
+          <button
+            type="button"
+            className="gnm-btn small"
+            onClick={onClose}
+            disabled={busy}
+          >
+            收起
+          </button>
+        </div>
       </div>
 
       <div className="gnm-studio-tabs gnm-studio-tabs-3" role="tablist">
@@ -374,6 +436,7 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
           aria-selected={activeTab === 'reshoot'}
           className={`gnm-studio-tab-btn ${activeTab === 'reshoot' ? 'active' : ''}`}
           onClick={() => setActiveTab('reshoot')}
+          data-testid="sticker-editor-tab-reshoot"
         >
           🔄 换表情重拍
         </button>
@@ -588,46 +651,89 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
           </div>
         </div>
       ) : activeTab === 'reshoot' ? (
-        <div className="gnm-studio-reshoot">
+        <div className="gnm-studio-reshoot" data-testid="sticker-reshoot-panel">
           {!isOnline && (
             <div className="gnm-error-banner">
               3D 算力当前离线，无法重拍表情；你仍可切回左侧「花字精修」或右侧「合成动态 GIF」零算力加工贴纸。
             </div>
           )}
 
+          {/* 1. 6 大分类筛选 + 32+ 表情预设滚动网格 */}
           <div className="gnm-field">
             <div className="gnm-field-label">
-              <span>选择 3D 表情预设（12 种高辨识度神态）</span>
-              <span>当前：{currentPresetOption.moodLabel}</span>
+              <span>选择 3D 表情图鉴（{catalogExpressions.length} 款戏精神态）</span>
+              <span>
+                已选：{currentPresetOption.moodLabel}（{currentPresetOption.defaultCaption}）
+              </span>
             </div>
-            <div className="gnm-expression-grid">
-              {EXPRESSION_PRESETS.map((opt) => (
+
+            <div className="gnm-reshoot-cat-pills" role="tablist" aria-label="重拍表情分类">
+              {EXPRESSION_CATEGORY_TABS.map((cat) => (
                 <button
-                  key={opt.preset}
+                  key={cat.id}
                   type="button"
-                  className={`gnm-expression-chip ${selectedPreset === opt.preset ? 'active' : ''}`}
-                  onClick={() => setSelectedPreset(opt.preset)}
+                  role="tab"
+                  aria-selected={reshootCategory === cat.id}
+                  className={`gnm-chip gnm-reshoot-cat-pill ${reshootCategory === cat.id ? 'active' : ''}`}
+                  onClick={() => setReshootCategory(cat.id)}
                   disabled={busy}
                 >
-                  <span className="gnm-expression-emoji">{opt.emoji}</span>
-                  <span>{opt.moodLabel}</span>
+                  {cat.emoji} {cat.label}
                 </button>
               ))}
             </div>
+
+            <div className="gnm-reshoot-preset-scroll">
+              <div className="gnm-reshoot-preset-grid">
+                {filteredReshootPresets.map((opt) => {
+                  const isActive = selectedPresetId === opt.id;
+                  const angleLabel = getCameraAngleBadge(opt.cameraAngle, catalogAngles);
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`gnm-reshoot-preset-card ${isActive ? 'active' : ''}`}
+                      onClick={() => handleSelectPreset(opt)}
+                      disabled={busy}
+                      data-testid={`reshoot-preset-${opt.id}`}
+                    >
+                      <div className="gnm-reshoot-preset-top">
+                        <strong>{opt.defaultCaption}</strong>
+                        {angleLabel && (
+                          <span className="gnm-angle-badge">{angleLabel}</span>
+                        )}
+                      </div>
+                      <div className="gnm-reshoot-preset-sub">
+                        <span>{opt.moodLabel}</span>
+                        {opt.gestureProp && (
+                          <span className="gnm-reshoot-prop-hint">· {opt.gestureProp}</span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
 
+          {/* 2. 8 大戏精镜头视角覆写排 */}
           <div className="gnm-field">
             <div className="gnm-field-label">
-              <span>头部视角</span>
+              <span>🎬 镜头视角（选表情自动匹配，也可自由切换）</span>
+              <span>{currentAngleOption.label}</span>
             </div>
-            <div className="gnm-chip-row">
-              {HEAD_ANGLE_PRESETS.map((ang) => (
+            <div className="gnm-reshoot-angle-row" role="radiogroup" aria-label="镜头视角">
+              {catalogAngles.map((ang) => (
                 <button
                   key={ang.id}
                   type="button"
-                  className={`gnm-chip ${selectedAngleId === ang.id ? 'active' : ''}`}
-                  onClick={() => setSelectedAngleId(ang.id)}
+                  role="radio"
+                  aria-checked={selectedCameraAngle === ang.id}
+                  className={`gnm-chip gnm-reshoot-angle-pill ${selectedCameraAngle === ang.id ? 'active' : ''}`}
+                  onClick={() => handleOverrideCameraAngle(ang)}
                   disabled={busy}
+                  title={ang.desc}
+                  data-testid={`reshoot-angle-${ang.id}`}
                 >
                   {ang.label}
                 </button>
@@ -635,10 +741,63 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
             </div>
           </div>
 
+          {/* 3. 手势 / 道具加戏输入（可选） */}
+          <div className="gnm-field">
+            <div className="gnm-field-label">
+              <span>🪄 手势 / 道具加戏（可选）</span>
+              {gestureProp.trim() && (
+                <button
+                  type="button"
+                  className="gnm-text-link"
+                  disabled={busy}
+                  onClick={() => setGestureProp('')}
+                >
+                  清空加戏
+                </button>
+              )}
+            </div>
+            <input
+              type="text"
+              className="gnm-input"
+              maxLength={40}
+              value={gestureProp}
+              onChange={(e) => setGestureProp(e.target.value)}
+              placeholder="例如：双手比心 / 捧珍珠奶茶 / 扶额无语 / 举红色大红包…"
+              disabled={busy}
+              data-testid="reshoot-gesture-input"
+            />
+            <div className="gnm-chip-row">
+              {QUICK_GESTURE_PROP_CHIPS.map((prop) => (
+                <button
+                  key={prop}
+                  type="button"
+                  className={`gnm-chip ${gestureProp === prop ? 'active' : ''}`}
+                  onClick={() => setGestureProp(gestureProp === prop ? '' : prop)}
+                  disabled={busy}
+                >
+                  + {prop}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 4. 重拍配字文案 */}
           <div className="gnm-field">
             <div className="gnm-field-label">
               <span>重拍配字文案</span>
-              <span>{caption.length}/14</span>
+              <span className="gnm-reshoot-caption-meta">
+                {currentPresetOption.defaultCaption !== caption && (
+                  <button
+                    type="button"
+                    className="gnm-text-link"
+                    disabled={busy}
+                    onClick={() => setCaption(currentPresetOption.defaultCaption)}
+                  >
+                    填入「{currentPresetOption.defaultCaption}」
+                  </button>
+                )}
+                <span>{caption.length}/14</span>
+              </span>
             </div>
             <input
               type="text"
@@ -657,11 +816,12 @@ export const StickerStudioEditor: React.FC<StickerStudioEditorProps> = ({
               className="gnm-btn primary"
               disabled={!isOnline || busy}
               onClick={handleReshoot}
+              data-testid="sticker-reshoot-submit-btn"
             >
               {regenerating ? '正在重拍 3D 骨相与贴纸 (~12s)…' : '🔄 仅重拍这一枚 (~12s)'}
             </button>
             <span className="gnm-card-sub">
-              重拍将保留整套其余贴纸，仅重新生成这 1 枚的 3D 表情并自动刷新炫耀海报
+              重拍将保留整套其余贴纸，仅重新生成这 1 枚的 3D 表情与视角并自动刷新炫耀海报
             </span>
           </div>
         </div>

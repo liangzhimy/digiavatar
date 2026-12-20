@@ -49,6 +49,24 @@ import {
   type StickerGifMotion,
 } from './stickerGifEngine.js';
 import {
+  buildCameraAndGestureSlots,
+  getCameraAngleSpec,
+  getExpressionPresetById,
+  listPublicCameraAngles,
+  listPublicExpressionPresets,
+  normalizeCameraAngleId,
+  normalizeStickerAngleMode,
+  STICKER_CAMERA_ANGLES,
+  STICKER_EXPRESSION_CATALOG,
+  type StickerAngleMode,
+  type StickerCameraAngleId,
+  type StickerCameraAnglePublic,
+  type StickerCameraAngleSpec,
+  type StickerExpressionCategory,
+  type StickerExpressionPresetPublic,
+  type StickerExpressionPresetSpec,
+} from './stickerExpressionCatalog.js';
+import {
   planCustomStickerScript,
   sanitizeStickerSlotDraft,
   type StickerCustomSlotDraft,
@@ -56,7 +74,14 @@ import {
 } from './stickerScriptPlanner.js';
 
 export {
+  buildCameraAndGestureSlots,
   DEFAULT_STICKER_STYLE_CONFIG,
+  getCameraAngleSpec,
+  getExpressionPresetById,
+  listPublicCameraAngles,
+  listPublicExpressionPresets,
+  normalizeCameraAngleId,
+  normalizeStickerAngleMode,
   normalizeStickerGifMotion,
   normalizeStickerPosterTheme,
   normalizeStickerStyleConfig,
@@ -65,12 +90,21 @@ export {
   renderPackFlipbookGif,
   renderStickerCardPng,
   renderStickerPosterPng,
+  STICKER_CAMERA_ANGLES,
+  STICKER_EXPRESSION_CATALOG,
   STICKER_GIF_MOTIONS,
   suggestDecalForMood,
+  type StickerAngleMode,
+  type StickerCameraAngleId,
+  type StickerCameraAnglePublic,
+  type StickerCameraAngleSpec,
   type StickerCaptionStyle,
   type StickerCustomSlotDraft,
   type StickerCutoutShape,
   type StickerDecalId,
+  type StickerExpressionCategory,
+  type StickerExpressionPresetPublic,
+  type StickerExpressionPresetSpec,
   type StickerGifMotion,
   type StickerPosterTheme,
   type StickerScriptPlanResponse,
@@ -93,8 +127,9 @@ export type GnmStickerScriptId =
   | 'gossip'
   | 'unhinged'
   | 'livestream'
+  | 'mix-pick'
   | 'custom';
-export type BuiltinGnmStickerScriptId = Exclude<GnmStickerScriptId, 'custom'>;
+export type BuiltinGnmStickerScriptId = Exclude<GnmStickerScriptId, 'custom' | 'mix-pick'>;
 export type GnmStickerStyleId =
   | 'realistic'
   | 'film-anime'
@@ -135,6 +170,11 @@ export interface GnmStickerItem {
   yawDeg?: number;
   pitchDeg?: number;
   rollDeg?: number;
+  eyeYawDeg?: number;
+  eyePitchDeg?: number;
+  cameraAngle?: StickerCameraAngleId;
+  cameraAngleLabel?: string;
+  gestureProp?: string;
   exprDesc?: string;
   styleConfig?: StickerStyleConfig;
   favorited?: boolean;
@@ -150,6 +190,7 @@ export interface GnmStickerPackRecord {
   scriptTitle: string;
   styleId: GnmStickerStyleId;
   styleTitle: string;
+  angleMode?: StickerAngleMode;
   items: GnmStickerItem[];
   posterUrl: string;
   packGifUrl?: string;
@@ -216,6 +257,10 @@ interface StickerSlotSpec {
   yawDeg: number;
   pitchDeg: number;
   rollDeg: number;
+  eyeYawDeg?: number;
+  eyePitchDeg?: number;
+  cameraAngle?: StickerCameraAngleId;
+  gestureProp?: string;
   expressionPreset: string;
   expressionIntensity: number;
   decal?: StickerDecalId;
@@ -227,431 +272,871 @@ export const STICKER_SCRIPTS: Record<
 > = {
   office: {
     title: '打工人精神状态',
-    subtitle: '职场群聊高频自救 · 已老实、暗中观察、下班狂喜',
+    subtitle: '职场群聊高频自救 · 已老实、暗中观察、下班狂喜、冰美式续命',
     slots: [
       {
         caption: '微笑面对',
         moodLabel: '礼貌假笑',
-        exprDesc: 'polite bright office smile',
+        exprDesc: 'polite bright composed office smile holding quiet resilience',
         yawDeg: 8,
         pitchDeg: 0,
         rollDeg: 4,
+        eyeYawDeg: -4,
+        eyePitchDeg: 0,
+        cameraAngle: 'classic-bust',
+        gestureProp: 'holding an iced Americano coffee cup politely near chest',
         expressionPreset: 'HAPPY',
         expressionIntensity: 0.95,
       },
       {
         caption: '已老实 求放过',
         moodLabel: '委屈求饶',
-        exprDesc: 'pouty helpless pleading eyes looking slightly up',
+        exprDesc: 'pouty helpless pleading puppy eyes looking upward from below',
         yawDeg: -14,
-        pitchDeg: 10,
-        rollDeg: -7,
+        pitchDeg: 18,
+        rollDeg: -8,
+        eyeYawDeg: 8,
+        eyePitchDeg: -16,
+        cameraAngle: 'top-down-puppy',
+        gestureProp: 'hands clasped politely together under chin begging adorably',
         expressionPreset: 'CORNERS_DOWN',
         expressionIntensity: 1.0,
       },
       {
         caption: '暗中观察',
         moodLabel: '斜眼偷瞄',
-        exprDesc: 'playful suspicious squinting side glance',
-        yawDeg: 28,
+        exprDesc: 'playful suspicious squinting side-eye glance peeking slyly',
+        yawDeg: 38,
         pitchDeg: 6,
-        rollDeg: -5,
+        rollDeg: -8,
+        eyeYawDeg: -22,
+        eyePitchDeg: -4,
+        cameraAngle: 'peek-corner',
+        gestureProp: 'one hand poised playfully at edge of frame peeking around a corner',
         expressionPreset: 'SQUINT',
         expressionIntensity: 0.95,
       },
       {
         caption: '下班狂喜！',
         moodLabel: '仰头大笑',
-        exprDesc: 'ecstatic wide open-mouth joyful laugh',
+        exprDesc: 'ecstatic wide open-mouth joyful laugh celebrating freedom',
         yawDeg: -20,
-        pitchDeg: -10,
+        pitchDeg: -14,
         rollDeg: 6,
+        eyeYawDeg: 0,
+        eyePitchDeg: -6,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'both hands thrown up joyously in victory peace signs beside shoulders',
         expressionPreset: 'SMILE_WIDE',
         expressionIntensity: 1.1,
       },
       {
         caption: '震惊！真的假的',
         moodLabel: '挑眉惊呆',
-        exprDesc: 'wide-eyed shocked raised eyebrows',
-        yawDeg: 12,
-        pitchDeg: 4,
-        rollDeg: -4,
+        exprDesc: 'wide-eyed shocked raised eyebrows leaning eagerly toward lens',
+        yawDeg: 10,
+        pitchDeg: -4,
+        rollDeg: -6,
+        eyeYawDeg: -4,
+        eyePitchDeg: 2,
+        cameraAngle: 'wide-05x',
+        gestureProp: 'both palms hovering near cheeks in comical startled disbelief',
         expressionPreset: 'SURPRISE',
         expressionIntensity: 1.05,
       },
       {
+        caption: '精神很稳定',
+        moodLabel: '生无可恋抿嘴',
+        exprDesc: 'deadpan calm slight pursed lips barely keeping sanity',
+        yawDeg: -14,
+        pitchDeg: 8,
+        rollDeg: 21,
+        eyeYawDeg: 12,
+        eyePitchDeg: -8,
+        cameraAngle: 'tilt-layflat',
+        gestureProp: 'dramatic one-hand facepalm resting lightly on forehead while eyes stay clear',
+        expressionPreset: 'LIPS_ROLL_IN',
+        expressionIntensity: 0.95,
+      },
+      {
         caption: '好的收到~',
         moodLabel: '俏皮眨眼',
-        exprDesc: 'cheerful cooperative wink with bright smile',
+        exprDesc: 'cheerful cooperative left-eye wink with bright dependable smile',
         yawDeg: -18,
-        pitchDeg: 4,
+        pitchDeg: 2,
         rollDeg: -6,
+        eyeYawDeg: 10,
+        eyePitchDeg: -2,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'making a crisp cheerful OK hand sign beside cheek',
         expressionPreset: 'WINK_LEFT',
         expressionIntensity: 1.0,
       },
       {
-        caption: '精神很稳定',
-        moodLabel: '生无可恋抿嘴',
-        exprDesc: 'deadpan calm slight pursed lips',
-        yawDeg: 0,
-        pitchDeg: 5,
-        rollDeg: 0,
-        expressionPreset: 'LIPS_ROLL_IN',
+        caption: '偷偷摸鱼中',
+        moodLabel: '俏皮吐舌',
+        exprDesc: 'cheeky playful slight tongue peek smile sneaking off',
+        yawDeg: 32,
+        pitchDeg: -4,
+        rollDeg: 10,
+        eyeYawDeg: -20,
+        eyePitchDeg: -2,
+        cameraAngle: 'peek-corner',
+        gestureProp: 'waving playfully while leaning sideways like sneaking away from desk',
+        expressionPreset: 'TONGUE_CENTER',
+        expressionIntensity: 0.95,
+      },
+      {
+        caption: '早C续命',
+        moodLabel: '咖啡回血',
+        exprDesc: 'refreshed relieved soft smile sipping morning caffeine',
+        yawDeg: 14,
+        pitchDeg: -2,
+        rollDeg: -5,
+        eyeYawDeg: -6,
+        eyePitchDeg: 0,
+        cameraAngle: 'prop-vibe',
+        gestureProp: 'holding a tall iced coffee cup with straw like a life-saving elixir',
+        expressionPreset: 'HAPPY',
         expressionIntensity: 0.9,
       },
       {
-        caption: '偷偷摸鱼中',
-        moodLabel: '俏皮吐舌',
-        exprDesc: 'cheeky playful slight tongue peek smile',
-        yawDeg: 22,
-        pitchDeg: -4,
-        rollDeg: 8,
-        expressionPreset: 'TONGUE_CENTER',
+        caption: '微笑警告',
+        moodLabel: '霸气冷笑',
+        exprDesc: 'fierce cool boss snarl smirk peering down over the lens',
+        yawDeg: 24,
+        pitchDeg: -18,
+        rollDeg: -4,
+        eyeYawDeg: -18,
+        eyePitchDeg: 14,
+        cameraAngle: 'low-angle-boss',
+        gestureProp: 'one finger raised lightly in a cool calm boss warning gesture',
+        expressionPreset: 'SNARL',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '累了毁灭吧',
+        moodLabel: '托腮躺平',
+        exprDesc: 'hilariously hollowed-cheek exhausted bored stare lounging lazily',
+        yawDeg: 18,
+        pitchDeg: 6,
+        rollDeg: 22,
+        eyeYawDeg: -16,
+        eyePitchDeg: 8,
+        cameraAngle: 'tilt-layflat',
+        gestureProp: 'resting chin lazily in open palm with carefree exhausted sigh',
+        expressionPreset: 'SUCK',
         expressionIntensity: 0.95,
+      },
+      {
+        caption: '又改需求？',
+        moodLabel: '抓狂崩坏',
+        exprDesc: 'comical clenched-jaw strained frustration face leaning close',
+        yawDeg: -10,
+        pitchDeg: 8,
+        rollDeg: -8,
+        eyeYawDeg: 6,
+        eyePitchDeg: -6,
+        cameraAngle: 'wide-05x',
+        gestureProp: 'two tight playful fists raised near chin in dramatic exasperation',
+        expressionPreset: 'PLATYSMA',
+        expressionIntensity: 1.05,
       },
     ],
   },
   romance: {
     title: '情侣 / 暧昧撒娇包',
-    subtitle: '高情商甜宠互动 · Wink、委屈巴巴、鼓嘴生闷气',
+    subtitle: '高情商甜宠互动 · 比心 Wink、委屈巴巴、鼓嘴傲娇、探头偷看',
     slots: [
       {
         caption: '俏皮 Wink~',
         moodLabel: '放电眨眼',
-        exprDesc: 'flirty playful wink with sweet smile',
-        yawDeg: -24,
-        pitchDeg: 8,
-        rollDeg: -7,
+        exprDesc: 'flirty playful wink with sweet radiant smile',
+        yawDeg: -22,
+        pitchDeg: 6,
+        rollDeg: -8,
+        eyeYawDeg: 12,
+        eyePitchDeg: -4,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'hand raised near cheek making a crisp cute Korean finger heart',
         expressionPreset: 'WINK_LEFT',
         expressionIntensity: 1.0,
       },
       {
         caption: '委屈巴巴',
         moodLabel: '可怜撇嘴',
-        exprDesc: 'adorable pouting puppy-dog eyes',
+        exprDesc: 'adorable pouting puppy-dog eyes gazing upward pleadingly',
         yawDeg: 14,
-        pitchDeg: 10,
-        rollDeg: 7,
+        pitchDeg: 18,
+        rollDeg: 10,
+        eyeYawDeg: -10,
+        eyePitchDeg: -16,
+        cameraAngle: 'top-down-puppy',
+        gestureProp: 'two index fingers shyly poking together near chin in a cute timid pose',
         expressionPreset: 'CORNERS_DOWN',
         expressionIntensity: 1.0,
       },
       {
         caption: '哼！哄我',
         moodLabel: '鼓嘴傲娇',
-        exprDesc: 'cute pouting pursed lips side turn',
-        yawDeg: -26,
+        exprDesc: 'cute puffed cheeks sulky pouting side turn waiting to be coaxed',
+        yawDeg: -28,
+        pitchDeg: 6,
+        rollDeg: -18,
+        eyeYawDeg: 22,
+        eyePitchDeg: -6,
+        cameraAngle: 'tilt-layflat',
+        gestureProp: 'arms crossed cutely in playful sulky protest',
+        expressionPreset: 'BLOW',
+        expressionIntensity: 1.05,
+      },
+      {
+        caption: '贴贴求抱抱',
+        moodLabel: '广角嘟嘴',
+        exprDesc: 'adorable kissy puckered lips leaning affectionately toward lens',
+        yawDeg: -14,
         pitchDeg: 4,
-        rollDeg: 6,
+        rollDeg: 8,
+        eyeYawDeg: 8,
+        eyePitchDeg: -4,
+        cameraAngle: 'wide-05x',
+        gestureProp: 'cupping both cheeks playfully while leaning close to camera',
         expressionPreset: 'PUCKER',
         expressionIntensity: 1.05,
       },
       {
-        caption: '开心到起飞',
-        moodLabel: '甜美露齿笑',
-        exprDesc: 'radiant happy open-mouth sweet laugh',
-        yawDeg: 20,
-        pitchDeg: -8,
-        rollDeg: -5,
-        expressionPreset: 'SMILE_WIDE',
-        expressionIntensity: 1.0,
+        caption: '偷看你一眼',
+        moodLabel: '探头暗恋',
+        exprDesc: 'shy warm fond side glance smile with soft blush',
+        yawDeg: 38,
+        pitchDeg: 6,
+        rollDeg: 8,
+        eyeYawDeg: -24,
+        eyePitchDeg: -6,
+        cameraAngle: 'peek-corner',
+        gestureProp: 'shy fingertips resting gently near cheek while peeking sideways',
+        expressionPreset: 'HAPPY',
+        expressionIntensity: 0.9,
       },
       {
-        caption: '偷看你一眼',
-        moodLabel: '侧颜含笑',
-        exprDesc: 'shy warm side glance smile',
-        yawDeg: 32,
-        pitchDeg: 4,
-        rollDeg: 4,
-        expressionPreset: 'HAPPY',
-        expressionIntensity: 0.85,
+        caption: '开心到起飞',
+        moodLabel: '甜美露齿笑',
+        exprDesc: 'radiant happy open-mouth sweet laugh full of joy',
+        yawDeg: 20,
+        pitchDeg: -10,
+        rollDeg: -6,
+        eyeYawDeg: -6,
+        eyePitchDeg: -4,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'both hands making cute open cheer wave beside face',
+        expressionPreset: 'SMILE_WIDE',
+        expressionIntensity: 1.05,
       },
       {
         caption: '哇！好惊喜',
         moodLabel: '惊喜睁大眼',
-        exprDesc: 'delighted surprised bright eyes',
+        exprDesc: 'delighted surprised bright sparkling eyes in sweet amazement',
         yawDeg: -10,
         pitchDeg: -4,
-        rollDeg: -4,
+        rollDeg: -5,
+        eyeYawDeg: 4,
+        eyePitchDeg: 0,
+        cameraAngle: 'prop-vibe',
+        gestureProp: 'holding a small cute wrapped gift box happily near chest',
         expressionPreset: 'SURPRISE',
         expressionIntensity: 0.95,
       },
       {
         caption: '略略略~',
         moodLabel: '调皮吐舌',
-        exprDesc: 'cute teasing slight tongue peek',
-        yawDeg: 18,
-        pitchDeg: 6,
-        rollDeg: 8,
+        exprDesc: 'cute teasing grin with playful slight tongue peek',
+        yawDeg: 20,
+        pitchDeg: 4,
+        rollDeg: 20,
+        eyeYawDeg: -14,
+        eyePitchDeg: -4,
+        cameraAngle: 'tilt-layflat',
+        gestureProp: 'one fingertip playfully tapping cheek while teasing',
         expressionPreset: 'TONGUE_CENTER',
         expressionIntensity: 0.95,
       },
       {
-        caption: '贴贴求抱抱',
-        moodLabel: '歪头温柔笑',
-        exprDesc: 'soft affectionate head-tilt warm smile',
-        yawDeg: -12,
+        caption: '在干嘛呀',
+        moodLabel: '托腮想你',
+        exprDesc: 'sweet affectionate dreamy warm smile leaning chin in palm',
+        yawDeg: -16,
         pitchDeg: 6,
-        rollDeg: 10,
+        rollDeg: 14,
+        eyeYawDeg: 10,
+        eyePitchDeg: -6,
+        cameraAngle: 'classic-bust',
+        gestureProp: 'resting chin softly on one palm gazing warmly at viewer',
         expressionPreset: 'HAPPY',
+        expressionIntensity: 0.95,
+      },
+      {
+        caption: '被你拿捏了',
+        moodLabel: '捂嘴甜笑',
+        exprDesc: 'bashful delighted giggle with crinkled smiling eyes',
+        yawDeg: 24,
+        pitchDeg: 6,
+        rollDeg: 8,
+        eyeYawDeg: -16,
+        eyePitchDeg: -4,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'one hand lightly covering mouth giggling shyly',
+        expressionPreset: 'HAPPY',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '不许看别人',
+        moodLabel: '霸道傲娇',
+        exprDesc: 'playful possessive cool boss stare peering down cheekily',
+        yawDeg: 22,
+        pitchDeg: -16,
+        rollDeg: -5,
+        eyeYawDeg: -18,
+        eyePitchDeg: 12,
+        cameraAngle: 'low-angle-boss',
+        gestureProp: 'playfully pointing one finger forward in cute mock warning',
+        expressionPreset: 'SQUINT',
+        expressionIntensity: 0.95,
+      },
+      {
+        caption: '晚安好梦',
+        moodLabel: '温柔挥手',
+        exprDesc: 'cozy tender affectionate right-eye wink with sweet bedtime smile',
+        yawDeg: 14,
+        pitchDeg: 2,
+        rollDeg: -8,
+        eyeYawDeg: -8,
+        eyePitchDeg: -2,
+        cameraAngle: 'prop-vibe',
+        gestureProp: 'holding a warm cup of milk tea cozily near chest',
+        expressionPreset: 'WINK_RIGHT',
         expressionIntensity: 0.95,
       },
     ],
   },
   blogger: {
     title: '小红书博主高赞神态',
-    subtitle: '封面情绪贴纸 · 惊呆了家人们、真心安利、避雷皱眉',
+    subtitle: '封面情绪贴纸 · 惊呆了家人们、真心安利、避雷打叉、高冷拿捏',
     slots: [
       {
         caption: '惊呆了家人们',
         moodLabel: '种草震惊',
-        exprDesc: 'dramatic excited surprised expression',
-        yawDeg: 14,
-        pitchDeg: 2,
-        rollDeg: -4,
+        exprDesc: 'dramatic excited wide-eyed surprised reaction leaning toward lens',
+        yawDeg: 12,
+        pitchDeg: -4,
+        rollDeg: -6,
+        eyeYawDeg: -4,
+        eyePitchDeg: 2,
+        cameraAngle: 'wide-05x',
+        gestureProp: 'both palms pressed dramatically to cheeks in wow disbelief',
         expressionPreset: 'SURPRISE',
         expressionIntensity: 1.05,
       },
       {
         caption: '真心强推！',
-        moodLabel: '真诚大笑',
-        exprDesc: 'confident radiant open-mouth enthusiastic smile',
+        moodLabel: '双手爆赞',
+        exprDesc: 'confident radiant open-mouth enthusiastic recommendation smile',
         yawDeg: -18,
         pitchDeg: -6,
         rollDeg: 4,
+        eyeYawDeg: 8,
+        eyePitchDeg: -2,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'giving two enthusiastic thumbs up near chest with vibrant energy',
         expressionPreset: 'SMILE_WIDE',
-        expressionIntensity: 1.0,
+        expressionIntensity: 1.05,
+      },
+      {
+        caption: '高冷拿捏',
+        moodLabel: '大佬俯视',
+        exprDesc: 'cool chic poised editorial gaze peering down stylishly',
+        yawDeg: 28,
+        pitchDeg: -16,
+        rollDeg: -4,
+        eyeYawDeg: -20,
+        eyePitchDeg: 12,
+        cameraAngle: 'low-angle-boss',
+        gestureProp: 'coolly holding sleek dark sunglasses perched slightly down on nose',
+        expressionPreset: 'NEUTRAL',
+        expressionIntensity: 0.7,
       },
       {
         caption: '快逃！避雷',
-        moodLabel: '皱眉嫌弃',
-        exprDesc: 'skeptical furrowed brow slight disgust look',
+        moodLabel: '打叉避雷',
+        exprDesc: 'skeptical scrunched-face furrowed brow warning expression',
         yawDeg: 22,
         pitchDeg: 4,
-        rollDeg: -6,
+        rollDeg: -7,
+        eyeYawDeg: -16,
+        eyePitchDeg: 4,
+        cameraAngle: 'prop-vibe',
+        gestureProp: 'crossing both hands in a bold clear X stop sign warning',
         expressionPreset: 'DISGUST',
-        expressionIntensity: 0.9,
+        expressionIntensity: 0.95,
       },
       {
         caption: '听我一句劝',
         moodLabel: '俏皮眨眼',
-        exprDesc: 'savvy friendly wink confident grin',
+        exprDesc: 'savvy friendly wink with confident insider grin',
         yawDeg: -22,
         pitchDeg: 6,
         rollDeg: -5,
+        eyeYawDeg: 14,
+        eyePitchDeg: -2,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'one index finger raised smartly in an insider tip gesture',
         expressionPreset: 'WINK_RIGHT',
         expressionIntensity: 1.0,
       },
       {
         caption: '绝绝子！',
         moodLabel: '侧颜甜笑',
-        exprDesc: 'chic charming 3/4 angle warm smile',
-        yawDeg: 30,
+        exprDesc: 'chic charming 3/4 angle warm beaming smile',
+        yawDeg: 26,
         pitchDeg: -4,
-        rollDeg: 3,
+        rollDeg: 18,
+        eyeYawDeg: -14,
+        eyePitchDeg: -2,
+        cameraAngle: 'tilt-layflat',
+        gestureProp: 'peace sign V gesture held playfully beside cheek',
         expressionPreset: 'HAPPY',
         expressionIntensity: 0.95,
       },
       {
         caption: '悄悄告诉你',
-        moodLabel: '嘟嘴神秘',
-        exprDesc: 'playful secretive pursed lips tilt',
-        yawDeg: -16,
+        moodLabel: '探头揭秘',
+        exprDesc: 'playful secretive pursed lips tilt leaning in conspiratorially',
+        yawDeg: -34,
         pitchDeg: 5,
         rollDeg: 7,
+        eyeYawDeg: 22,
+        eyePitchDeg: -4,
+        cameraAngle: 'peek-corner',
+        gestureProp: 'one hand cupped beside mouth sharing an insider secret',
         expressionPreset: 'PUCKER',
         expressionIntensity: 0.95,
       },
       {
-        caption: '高冷拿捏',
-        moodLabel: '酷感微斜',
-        exprDesc: 'cool chic poised editorial gaze',
-        yawDeg: 24,
-        pitchDeg: -5,
-        rollDeg: -3,
-        expressionPreset: 'NEUTRAL',
-        expressionIntensity: 0.6,
-      },
-      {
         caption: '先收藏再看',
         moodLabel: '元气微笑',
-        exprDesc: 'bright friendly inviting smile',
+        exprDesc: 'bright friendly inviting smile with sparkling catchlights',
         yawDeg: -8,
         pitchDeg: 2,
         rollDeg: 5,
+        eyeYawDeg: 4,
+        eyePitchDeg: 0,
+        cameraAngle: 'classic-bust',
+        gestureProp: 'pointing playfully with both index fingers toward camera',
         expressionPreset: 'HAPPY',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '求求别涨价',
+        moodLabel: '俯拍求饶',
+        exprDesc: 'cute pleading puppy-dog eyes gazing upward earnestly',
+        yawDeg: -14,
+        pitchDeg: 18,
+        rollDeg: -9,
+        eyeYawDeg: 8,
+        eyePitchDeg: -16,
+        cameraAngle: 'top-down-puppy',
+        gestureProp: 'hands clasped politely together under chin pleadingly',
+        expressionPreset: 'CORNERS_DOWN',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '这波真香',
+        moodLabel: '端杯享受',
+        exprDesc: 'delighted impressed cheerful wide grin savoring a great find',
+        yawDeg: 16,
+        pitchDeg: -4,
+        rollDeg: 6,
+        eyeYawDeg: -8,
+        eyePitchDeg: -2,
+        cameraAngle: 'prop-vibe',
+        gestureProp: 'holding a stylish iced matcha latte cup proudly near chest',
+        expressionPreset: 'SMILE_WIDE',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '已入坑不亏',
+        moodLabel: '俏皮吐舌',
+        exprDesc: 'playful cheeky satisfied grin with slight tongue peek',
+        yawDeg: -20,
+        pitchDeg: 4,
+        rollDeg: 19,
+        eyeYawDeg: 14,
+        eyePitchDeg: -4,
+        cameraAngle: 'tilt-layflat',
+        gestureProp: 'making a cute finger heart near cheek with playful tilt',
+        expressionPreset: 'TONGUE_CENTER',
+        expressionIntensity: 0.95,
+      },
+      {
+        caption: '懂行姐妹懂',
+        moodLabel: '斜眼暗示',
+        exprDesc: 'knowing sharp asymmetrical smirk with savvy side-eye',
+        yawDeg: -34,
+        pitchDeg: 2,
+        rollDeg: 6,
+        eyeYawDeg: 22,
+        eyePitchDeg: -2,
+        cameraAngle: 'peek-corner',
+        gestureProp: 'one fingertip tapping nose knowingly with insider charm',
+        expressionPreset: 'MOUTH_RIGHT',
         expressionIntensity: 1.0,
       },
     ],
   },
   festival: {
     title: '节日 / 暴富祝福包',
-    subtitle: '朋友圈拜年必备 · 暴富大笑、谢谢老板、锦鲤附体',
+    subtitle: '朋友圈拜年必备 · 红包接财、谢谢老板、锦鲤附体、万事胜意',
     slots: [
       {
         caption: '恭喜发财！',
-        moodLabel: '灿烂大笑',
-        exprDesc: 'joyful festive wide open smile',
-        yawDeg: 15,
+        moodLabel: '红包暴富',
+        exprDesc: 'joyful festive wide open beaming smile full of luck',
+        yawDeg: 14,
         pitchDeg: -6,
-        rollDeg: 4,
+        rollDeg: 5,
+        eyeYawDeg: -6,
+        eyePitchDeg: -2,
+        cameraAngle: 'prop-vibe',
+        gestureProp: 'holding a festive red and gold lucky envelope happily near chest',
         expressionPreset: 'SMILE_WIDE',
         expressionIntensity: 1.05,
       },
       {
         caption: '谢谢老板！',
-        moodLabel: '甜美 Wink',
-        exprDesc: 'grateful cheerful wink smile',
+        moodLabel: '甜美比心',
+        exprDesc: 'grateful cheerful wink with radiant thank-you smile',
         yawDeg: -20,
         pitchDeg: 6,
         rollDeg: -6,
+        eyeYawDeg: 12,
+        eyePitchDeg: -4,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'both hands making a bright cheerful Korean finger heart gesture',
         expressionPreset: 'WINK_LEFT',
         expressionIntensity: 1.0,
       },
       {
         caption: '暴富锦鲤',
-        moodLabel: '惊喜开心',
-        exprDesc: 'excited amazed happy expression',
+        moodLabel: '广角惊喜',
+        exprDesc: 'excited amazed wide-eyed joyful surprise leaning forward',
         yawDeg: 10,
         pitchDeg: -4,
-        rollDeg: -4,
+        rollDeg: -5,
+        eyeYawDeg: -4,
+        eyePitchDeg: 0,
+        cameraAngle: 'wide-05x',
+        gestureProp: 'both hands raised happily framing glowing excited face',
         expressionPreset: 'SURPRISE',
         expressionIntensity: 0.95,
       },
       {
-        caption: '比心祝福',
-        moodLabel: '温柔歪头笑',
-        exprDesc: 'sweet gentle celebratory smile',
-        yawDeg: -14,
-        pitchDeg: 4,
-        rollDeg: 7,
-        expressionPreset: 'HAPPY',
+        caption: '红包拿来~',
+        moodLabel: '俯拍讨红包',
+        exprDesc: 'playful cute asking puckered lips looking up endearingly',
+        yawDeg: 16,
+        pitchDeg: 18,
+        rollDeg: -8,
+        eyeYawDeg: -8,
+        eyePitchDeg: -16,
+        cameraAngle: 'top-down-puppy',
+        gestureProp: 'holding both open palms out expectantly asking for a lucky envelope',
+        expressionPreset: 'PUCKER',
         expressionIntensity: 0.95,
       },
       {
-        caption: '红包拿来~',
-        moodLabel: '俏皮嘟嘴',
-        exprDesc: 'playful cute asking pursed lips',
-        yawDeg: 20,
-        pitchDeg: 6,
-        rollDeg: -6,
-        expressionPreset: 'PUCKER',
+        caption: '比心祝福',
+        moodLabel: '歪头温柔笑',
+        exprDesc: 'sweet gentle celebratory smile with warm head tilt',
+        yawDeg: -14,
+        pitchDeg: 4,
+        rollDeg: 20,
+        eyeYawDeg: 8,
+        eyePitchDeg: -2,
+        cameraAngle: 'tilt-layflat',
+        gestureProp: 'peace sign V gesture held cheerfully near cheek',
+        expressionPreset: 'HAPPY',
         expressionIntensity: 0.95,
       },
       {
         caption: '元气满满',
         moodLabel: '侧颜大笑',
-        exprDesc: 'energetic sunlit side laugh',
-        yawDeg: -28,
-        pitchDeg: -6,
+        exprDesc: 'energetic sunlit radiant wide grin bursting with vitality',
+        yawDeg: -26,
+        pitchDeg: -8,
         rollDeg: 4,
+        eyeYawDeg: 14,
+        eyePitchDeg: -4,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'giving two enthusiastic thumbs up near chest',
         expressionPreset: 'SMILE_WIDE',
         expressionIntensity: 1.0,
       },
       {
         caption: '许愿必成',
-        moodLabel: '眯眼笑意',
-        exprDesc: 'blissful joyful squinting smile',
+        moodLabel: '虔诚眯眼笑',
+        exprDesc: 'blissful joyful squinting smile making a sincere wish',
         yawDeg: 12,
-        pitchDeg: 4,
+        pitchDeg: 6,
         rollDeg: 5,
+        eyeYawDeg: -6,
+        eyePitchDeg: -4,
+        cameraAngle: 'classic-bust',
+        gestureProp: 'hands clasped gently together near chin making a heartfelt wish',
         expressionPreset: 'SQUINT',
         expressionIntensity: 0.9,
       },
       {
         caption: '万事胜意',
         moodLabel: '清雅微笑',
-        exprDesc: 'graceful serene festive smile',
+        exprDesc: 'graceful serene festive warm smile with gentle poise',
         yawDeg: 0,
         pitchDeg: 0,
         rollDeg: 0,
+        eyeYawDeg: 0,
+        eyePitchDeg: 0,
+        cameraAngle: 'classic-bust',
+        gestureProp: 'graceful festive greeting posture with warm clasped hands',
         expressionPreset: 'HAPPY',
         expressionIntensity: 0.85,
+      },
+      {
+        caption: '财运敲门',
+        moodLabel: '探头送福',
+        exprDesc: 'cheerful curious peeking smile popping in with good news',
+        yawDeg: 36,
+        pitchDeg: 4,
+        rollDeg: -8,
+        eyeYawDeg: -22,
+        eyePitchDeg: -2,
+        cameraAngle: 'peek-corner',
+        gestureProp: 'waving cheerfully as if peeking through the door bringing good luck',
+        expressionPreset: 'WINK_RIGHT',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '今年必发',
+        moodLabel: '霸气开运',
+        exprDesc: 'confident triumphant boss smile looking down coolly',
+        yawDeg: 22,
+        pitchDeg: -16,
+        rollDeg: -4,
+        eyeYawDeg: -16,
+        eyePitchDeg: 12,
+        cameraAngle: 'low-angle-boss',
+        gestureProp: 'confident cool pose holding a lucky red envelope effortlessly',
+        expressionPreset: 'HAPPY',
+        expressionIntensity: 0.95,
+      },
+      {
+        caption: '吃好喝好',
+        moodLabel: '俏皮干杯',
+        exprDesc: 'festive cheeky laughing grin with playful slight tongue peek',
+        yawDeg: -18,
+        pitchDeg: -4,
+        rollDeg: 12,
+        eyeYawDeg: 10,
+        eyePitchDeg: -2,
+        cameraAngle: 'prop-vibe',
+        gestureProp: 'raising a festive sparkling drink cup in a joyful toast',
+        expressionPreset: 'TONGUE_CENTER',
+        expressionIntensity: 0.95,
+      },
+      {
+        caption: '接好运啦',
+        moodLabel: '捂嘴乐开花',
+        exprDesc: 'delighted radiant laugh crinkling eyes in pure happiness',
+        yawDeg: 20,
+        pitchDeg: 4,
+        rollDeg: 8,
+        eyeYawDeg: -14,
+        eyePitchDeg: -4,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'one hand covering mouth giggling happily at great fortune',
+        expressionPreset: 'SMILE_WIDE',
+        expressionIntensity: 1.0,
       },
     ],
   },
   gossip: {
     title: '吃瓜闺蜜吐槽局',
-    subtitle: '闺蜜小群高频神态 · 细说展开、我先笑为敬、别太离谱',
+    subtitle: '闺蜜小群高频神态 · 端瓜吃瓜、细说展开、优雅翻白眼、我先笑为敬',
     slots: [
       {
-        caption: '细说展开讲讲',
-        moodLabel: '八卦眯眼',
-        exprDesc: 'eager curious squinting gossip lean-in glance',
-        yawDeg: 24,
+        caption: '吃瓜第一线',
+        moodLabel: '端瓜看戏',
+        exprDesc: 'eager curious squinting gossip spectator gaze full of amusement',
+        yawDeg: 26,
         pitchDeg: 4,
-        rollDeg: -5,
+        rollDeg: -6,
+        eyeYawDeg: -22,
+        eyePitchDeg: -2,
+        cameraAngle: 'prop-vibe',
+        gestureProp: 'holding a fresh triangular slice of red watermelon like a gossip bystander',
         expressionPreset: 'SQUINT',
         expressionIntensity: 1.0,
       },
       {
         caption: '我先笑为敬',
-        moodLabel: '仰头爆笑',
-        exprDesc: 'unrestrained joyful open-mouth laugh tilting back',
+        moodLabel: '捂嘴爆笑',
+        exprDesc: 'unrestrained joyful open-mouth laugh tilting back gleefully',
         yawDeg: -18,
-        pitchDeg: -8,
+        pitchDeg: -10,
         rollDeg: 6,
+        eyeYawDeg: 8,
+        eyePitchDeg: -6,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'one hand lightly covering mouth while laughing uncontrollably',
         expressionPreset: 'SMILE_WIDE',
         expressionIntensity: 1.1,
       },
       {
-        caption: '姐很冷静',
-        moodLabel: '淡定抿嘴',
-        exprDesc: 'poised unbothered slight lip tuck cool gaze',
-        yawDeg: 14,
-        pitchDeg: -3,
-        rollDeg: -3,
-        expressionPreset: 'LIPS_ROLL_IN',
-        expressionIntensity: 0.9,
-      },
-      {
         caption: '别太离谱',
-        moodLabel: '皱眉无语',
-        exprDesc: 'dramatic skeptical furrowed brow side-eye disgust',
+        moodLabel: '优雅翻白眼',
+        exprDesc: 'dramatic skeptical furrowed brow disgust with eyes rolling upward',
         yawDeg: -22,
-        pitchDeg: 4,
-        rollDeg: -6,
+        pitchDeg: -14,
+        rollDeg: 6,
+        eyeYawDeg: 14,
+        eyePitchDeg: -20,
+        cameraAngle: 'low-angle-boss',
+        gestureProp: 'dismissive flick of one hand brushing off absurd drama',
         expressionPreset: 'DISGUST',
-        expressionIntensity: 0.95,
+        expressionIntensity: 1.0,
       },
       {
         caption: '真的假的？',
-        moodLabel: '惊掉下巴',
-        exprDesc: 'wide-eyed amazed jaw-drop shocked disbelief',
-        yawDeg: 12,
-        pitchDeg: 2,
+        moodLabel: '广角震惊',
+        exprDesc: 'wide-eyed amazed jaw-drop shocked disbelief leaning toward lens',
+        yawDeg: 10,
+        pitchDeg: -4,
         rollDeg: 5,
+        eyeYawDeg: -4,
+        eyePitchDeg: 2,
+        cameraAngle: 'wide-05x',
+        gestureProp: 'both palms pressed dramatically to cheeks in classic shock',
         expressionPreset: 'SURPRISE',
         expressionIntensity: 1.1,
       },
       {
-        caption: '吃瓜群众',
-        moodLabel: '俏皮吹气',
-        exprDesc: 'amused playful puffed cheeks spectator grin',
-        yawDeg: -26,
-        pitchDeg: 4,
-        rollDeg: 7,
-        expressionPreset: 'BLOW',
+        caption: '细说展开讲讲',
+        moodLabel: '凑近说八卦',
+        exprDesc: 'conspiratorial eager pursed funnel-lip whisper expression leaning in',
+        yawDeg: -34,
+        pitchDeg: 6,
+        rollDeg: -8,
+        eyeYawDeg: 22,
+        eyePitchDeg: -4,
+        cameraAngle: 'peek-corner',
+        gestureProp: 'one hand cupped beside mouth whispering juicy gossip eagerly',
+        expressionPreset: 'FUNNELER',
         expressionIntensity: 0.95,
+      },
+      {
+        caption: '姐很冷静',
+        moodLabel: '淡定抿嘴',
+        exprDesc: 'poised unbothered slight lip tuck cool unimpressed gaze',
+        yawDeg: 14,
+        pitchDeg: -3,
+        rollDeg: -3,
+        eyeYawDeg: -10,
+        eyePitchDeg: 4,
+        cameraAngle: 'classic-bust',
+        gestureProp: 'holding a dainty teacup calmly while judging the drama',
+        expressionPreset: 'LIPS_ROLL_IN',
+        expressionIntensity: 0.9,
       },
       {
         caption: '懂的都懂',
         moodLabel: '意味深长 Wink',
-        exprDesc: 'knowing mischievous wink with sly confident smile',
-        yawDeg: 20,
+        exprDesc: 'knowing mischievous wink with sly confident side-eye smile',
+        yawDeg: 22,
         pitchDeg: 4,
-        rollDeg: -6,
+        rollDeg: -7,
+        eyeYawDeg: -16,
+        eyePitchDeg: -2,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'one fingertip playfully tapping nose knowingly',
         expressionPreset: 'WINK_LEFT',
         expressionIntensity: 1.0,
       },
       {
         caption: '笑发财了',
-        moodLabel: '俏皮吐舌笑',
+        moodLabel: '歪头吐舌笑',
         exprDesc: 'hilarious cheeky laughing expression with slight tongue peek',
-        yawDeg: -14,
+        yawDeg: -16,
         pitchDeg: -4,
-        rollDeg: 8,
+        rollDeg: 20,
+        eyeYawDeg: 12,
+        eyePitchDeg: -4,
+        cameraAngle: 'tilt-layflat',
+        gestureProp: 'peace sign V gesture held cheekily beside laughing face',
         expressionPreset: 'TONGUE_CENTER',
         expressionIntensity: 1.0,
+      },
+      {
+        caption: '就这？',
+        moodLabel: '歪嘴嫌弃',
+        exprDesc: 'skeptical unimpressed mouth-left grimace with sharp side-eye',
+        yawDeg: 34,
+        pitchDeg: -6,
+        rollDeg: -7,
+        eyeYawDeg: -24,
+        eyePitchDeg: 6,
+        cameraAngle: 'peek-corner',
+        gestureProp: 'one hand on hip giving an incredulous side-eye glare',
+        expressionPreset: 'MOUTH_LEFT',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '惊掉下巴',
+        moodLabel: '目瞪口呆',
+        exprDesc: 'exaggerated jaw-dropped stunned gasp leaning close',
+        yawDeg: -12,
+        pitchDeg: -6,
+        rollDeg: 7,
+        eyeYawDeg: 6,
+        eyePitchDeg: 4,
+        cameraAngle: 'wide-05x',
+        gestureProp: 'both hands hovering startled near jaw in hilarious awe',
+        expressionPreset: 'STRETCH_FACE',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '憋笑憋不住',
+        moodLabel: '鼓腮憋笑',
+        exprDesc: 'amused puffed cheeks barely holding back an explosive laugh',
+        yawDeg: -24,
+        pitchDeg: 6,
+        rollDeg: 16,
+        eyeYawDeg: 18,
+        eyePitchDeg: -4,
+        cameraAngle: 'tilt-layflat',
+        gestureProp: 'fingers pressing gently near lips trying not to burst out laughing',
+        expressionPreset: 'BLOW',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '求求发截图',
+        moodLabel: '俯拍求瓜',
+        exprDesc: 'adorable eager pleading puppy-dog eyes begging for the tea',
+        yawDeg: 14,
+        pitchDeg: 18,
+        rollDeg: -9,
+        eyeYawDeg: -8,
+        eyePitchDeg: -16,
+        cameraAngle: 'top-down-puppy',
+        gestureProp: 'hands clasped politely together begging for screenshots',
+        expressionPreset: 'CORNERS_DOWN',
+        expressionIntensity: 0.95,
       },
     ],
   },
@@ -662,20 +1147,70 @@ export const STICKER_SCRIPTS: Record<
       {
         caption: '体面人',
         moodLabel: '标准假笑',
-        exprDesc: 'overly polite rigidly composed graceful smile',
+        exprDesc: 'overly polite rigidly composed graceful smile hiding chaos',
         yawDeg: 6,
         pitchDeg: 0,
         rollDeg: 3,
+        eyeYawDeg: 0,
+        eyePitchDeg: -2,
+        cameraAngle: 'classic-bust',
+        gestureProp: 'composed poised shoulders maintaining hilarious overly polite dignity',
         expressionPreset: 'HAPPY',
         expressionIntensity: 0.95,
       },
       {
+        caption: '微笑警告',
+        moodLabel: '大佬冷笑',
+        exprDesc: 'fierce dangerous raised-lip smirk warning gaze from above',
+        yawDeg: 24,
+        pitchDeg: -18,
+        rollDeg: -5,
+        eyeYawDeg: -18,
+        eyePitchDeg: 14,
+        cameraAngle: 'low-angle-boss',
+        gestureProp: 'one finger raised lightly in a chillingly polite boss warning',
+        expressionPreset: 'SNARL',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '情绪很稳定',
+        moodLabel: '广角瞪眼',
+        exprDesc: 'wide-eyed intensely unblinking hilariously stressed stare leaning close',
+        yawDeg: -8,
+        pitchDeg: 2,
+        rollDeg: -7,
+        eyeYawDeg: 4,
+        eyePitchDeg: 0,
+        cameraAngle: 'wide-05x',
+        gestureProp: 'holding an iced coffee cup tightly with stiff comedic poise',
+        expressionPreset: 'SURPRISE',
+        expressionIntensity: 1.05,
+      },
+      {
+        caption: '已读乱回',
+        moodLabel: '歪头发疯',
+        exprDesc: 'chaotic cheeky playful tongue-out grin tilting head wildly',
+        yawDeg: -18,
+        pitchDeg: -4,
+        rollDeg: 22,
+        eyeYawDeg: 14,
+        eyePitchDeg: -8,
+        cameraAngle: 'tilt-layflat',
+        gestureProp: 'peace sign V gesture tilted carelessly beside cheek',
+        expressionPreset: 'TONGUE_CENTER',
+        expressionIntensity: 1.05,
+      },
+      {
         caption: '问题不大',
-        moodLabel: '绷住抿嘴',
-        exprDesc: 'tightly pressed rolled-in lips barely holding composure',
+        moodLabel: '痛苦扶额',
+        exprDesc: 'tightly pressed rolled-in lips barely holding polite composure',
         yawDeg: -14,
-        pitchDeg: 5,
-        rollDeg: -4,
+        pitchDeg: 10,
+        rollDeg: -8,
+        eyeYawDeg: 8,
+        eyePitchDeg: -6,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'dramatic one-hand facepalm resting over forehead while eyes stay visible',
         expressionPreset: 'LIPS_ROLL_IN',
         expressionIntensity: 1.0,
       },
@@ -683,61 +1218,99 @@ export const STICKER_SCRIPTS: Record<
         caption: '谢邀勿扰',
         moodLabel: '高冷侧颜',
         exprDesc: 'aloof cool unbothered editorial side-profile gaze',
-        yawDeg: 28,
-        pitchDeg: -5,
-        rollDeg: -3,
+        yawDeg: 36,
+        pitchDeg: -10,
+        rollDeg: -4,
+        eyeYawDeg: -24,
+        eyePitchDeg: 10,
+        cameraAngle: 'peek-corner',
+        gestureProp: 'coolly raising one hand in a polite stop-sign dismissal',
         expressionPreset: 'NEUTRAL',
         expressionIntensity: 0.7,
       },
       {
-        caption: '微笑警告',
-        moodLabel: '霸气冷笑',
-        exprDesc: 'fierce dangerous raised-lip smirk warning gaze',
-        yawDeg: -18,
-        pitchDeg: 6,
-        rollDeg: 5,
-        expressionPreset: 'SNARL',
-        expressionIntensity: 1.0,
-      },
-      {
-        caption: '情绪很稳定',
-        moodLabel: '瞪眼强撑',
-        exprDesc: 'wide-eyed intensely unblinking hilariously stressed stare',
-        yawDeg: 10,
-        pitchDeg: 2,
-        rollDeg: -6,
-        expressionPreset: 'SURPRISE',
-        expressionIntensity: 1.0,
-      },
-      {
         caption: '累了毁灭吧',
-        moodLabel: '生无可恋',
-        exprDesc: 'dramatically exhausted downturned pouty gaze',
-        yawDeg: -20,
-        pitchDeg: 10,
-        rollDeg: -8,
+        moodLabel: '俯拍生无可恋',
+        exprDesc: 'dramatically exhausted downturned pouty gaze looking up helplessly',
+        yawDeg: -16,
+        pitchDeg: 18,
+        rollDeg: -10,
+        eyeYawDeg: 10,
+        eyePitchDeg: -16,
+        cameraAngle: 'top-down-puppy',
+        gestureProp: 'resting chin limply on clasped hands in comedic defeat',
         expressionPreset: 'CORNERS_DOWN',
         expressionIntensity: 1.05,
       },
       {
         caption: '随它去吧',
         moodLabel: '鼓腮摆烂',
-        exprDesc: 'exasperated cute puffed cheeks sighing expression',
+        exprDesc: 'exasperated cute puffed cheeks sighing expression letting go',
         yawDeg: 22,
         pitchDeg: -4,
-        rollDeg: 7,
+        rollDeg: 18,
+        eyeYawDeg: -16,
+        eyePitchDeg: -12,
+        cameraAngle: 'tilt-layflat',
+        gestureProp: 'shrugging casually with open palms up in carefree surrender',
         expressionPreset: 'BLOW',
         expressionIntensity: 1.0,
       },
       {
-        caption: '已读乱回',
-        moodLabel: '发疯吐舌',
-        exprDesc: 'chaotic cheeky playful tongue-out grin',
-        yawDeg: -16,
-        pitchDeg: -6,
-        rollDeg: 9,
-        expressionPreset: 'TONGUE_CENTER',
+        caption: '气到质壁分离',
+        moodLabel: '咬牙抓狂',
+        exprDesc: 'hilariously intense clenched-jaw strained neck rage comedy face',
+        yawDeg: -10,
+        pitchDeg: 8,
+        rollDeg: -8,
+        eyeYawDeg: 6,
+        eyePitchDeg: -8,
+        cameraAngle: 'wide-05x',
+        gestureProp: 'two tight comical fists shaking near chin in dramatic outrage',
+        expressionPreset: 'PLATYSMA',
         expressionIntensity: 1.05,
+      },
+      {
+        caption: '灵魂出窍',
+        moodLabel: '放空托腮',
+        exprDesc: 'vacant hollowed-cheek spaced-out stare totally checked out',
+        yawDeg: 20,
+        pitchDeg: 8,
+        rollDeg: -20,
+        eyeYawDeg: -16,
+        eyePitchDeg: -14,
+        cameraAngle: 'prop-vibe',
+        gestureProp: 'holding an empty ceramic office mug limply in hilarious trance',
+        expressionPreset: 'SUCK',
+        expressionIntensity: 0.95,
+      },
+      {
+        caption: '优雅翻白眼',
+        moodLabel: '无语白眼',
+        exprDesc: 'unimpressed wrinkled-nose disgust with exaggerated upward eye roll',
+        yawDeg: -20,
+        pitchDeg: -12,
+        rollDeg: 6,
+        eyeYawDeg: 12,
+        eyePitchDeg: -20,
+        cameraAngle: 'low-angle-boss',
+        gestureProp: 'light dismissive wave of one hand brushing away chaos',
+        expressionPreset: 'DISGUST',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '别逼我发疯',
+        moodLabel: '拧巴皱脸',
+        exprDesc: 'scrunched-face dramatic cringe warning expression',
+        yawDeg: 24,
+        pitchDeg: 4,
+        rollDeg: -8,
+        eyeYawDeg: -16,
+        eyePitchDeg: 4,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'both hands gripping imaginary air in comical restrained chaos',
+        expressionPreset: 'COMPRESS_FACE',
+        expressionIntensity: 1.0,
       },
     ],
   },
@@ -747,41 +1320,71 @@ export const STICKER_SCRIPTS: Record<
     slots: [
       {
         caption: '欢迎宝子',
-        moodLabel: '甜美迎客笑',
+        moodLabel: '挥手迎客',
         exprDesc: 'warm radiant welcoming host smile with sparkling eyes',
-        yawDeg: -12,
-        pitchDeg: 2,
-        rollDeg: 5,
+        yawDeg: -14,
+        pitchDeg: 0,
+        rollDeg: 6,
+        eyeYawDeg: 8,
+        eyePitchDeg: 0,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'waving one open hand cheerfully beside shoulder in warm hello',
         expressionPreset: 'HAPPY',
         expressionIntensity: 1.0,
       },
       {
         caption: '冲冲冲！',
-        moodLabel: '高燃大笑',
-        exprDesc: 'super enthusiastic high-energy wide open shout smile',
-        yawDeg: 16,
-        pitchDeg: -8,
-        rollDeg: -4,
+        moodLabel: '高燃广角',
+        exprDesc: 'super enthusiastic high-energy wide open shout smile leaning in',
+        yawDeg: 12,
+        pitchDeg: -6,
+        rollDeg: -5,
+        eyeYawDeg: -4,
+        eyePitchDeg: -2,
+        cameraAngle: 'wide-05x',
+        gestureProp: 'pumping both fists enthusiastically in lively cheering energy',
         expressionPreset: 'SMILE_WIDE',
         expressionIntensity: 1.15,
       },
       {
         caption: '绝了必入',
-        moodLabel: '惊艳种草',
+        moodLabel: '道具种草',
         exprDesc: 'amazed excited wide-eyed impressed recommendation look',
-        yawDeg: -18,
+        yawDeg: -16,
         pitchDeg: -2,
         rollDeg: -5,
+        eyeYawDeg: 6,
+        eyePitchDeg: 0,
+        cameraAngle: 'prop-vibe',
+        gestureProp: 'holding a shiny wrapped gift box proudly beside cheek',
         expressionPreset: 'SURPRISE',
         expressionIntensity: 1.0,
       },
       {
+        caption: '别眨眼',
+        moodLabel: '探头剧透',
+        exprDesc: 'playful teasing suspenseful squint with knowing smirk',
+        yawDeg: 36,
+        pitchDeg: 4,
+        rollDeg: -8,
+        eyeYawDeg: -22,
+        eyePitchDeg: -2,
+        cameraAngle: 'peek-corner',
+        gestureProp: 'one fingertip playfully tapping chin teasing an upcoming deal',
+        expressionPreset: 'SQUINT',
+        expressionIntensity: 0.95,
+      },
+      {
         caption: '安排上了',
-        moodLabel: '干脆眨眼',
-        exprDesc: 'confident snappy wink with cheerful host grin',
-        yawDeg: 22,
+        moodLabel: 'OK 眨眼',
+        exprDesc: 'confident snappy right-eye wink with cheerful host grin',
+        yawDeg: 20,
         pitchDeg: 4,
         rollDeg: 6,
+        eyeYawDeg: -12,
+        eyePitchDeg: -2,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'making a crisp confident OK hand sign beside cheek',
         expressionPreset: 'WINK_RIGHT',
         expressionIntensity: 1.0,
       },
@@ -790,30 +1393,28 @@ export const STICKER_SCRIPTS: Record<
         moodLabel: '飞吻宠粉',
         exprDesc: 'grateful sweet kissy pucker thank-you expression',
         yawDeg: -20,
-        pitchDeg: 5,
-        rollDeg: 7,
+        pitchDeg: 6,
+        rollDeg: 16,
+        eyeYawDeg: 12,
+        eyePitchDeg: -4,
+        cameraAngle: 'tilt-layflat',
+        gestureProp: 'blowing a cute playful kiss with open palm near lips',
         expressionPreset: 'PUCKER',
         expressionIntensity: 1.05,
       },
       {
         caption: '点个关注',
-        moodLabel: '放电 Wink',
+        moodLabel: '比心放电',
         exprDesc: 'charming playful left-eye wink inviting smile',
         yawDeg: 18,
         pitchDeg: 4,
         rollDeg: -6,
+        eyeYawDeg: -10,
+        eyePitchDeg: -2,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'both hands making a bright Korean finger heart near chest',
         expressionPreset: 'WINK_LEFT',
         expressionIntensity: 1.0,
-      },
-      {
-        caption: '别眨眼',
-        moodLabel: '神秘微眯',
-        exprDesc: 'playful teasing suspenseful squint with knowing smirk',
-        yawDeg: -24,
-        pitchDeg: 4,
-        rollDeg: -4,
-        expressionPreset: 'SQUINT',
-        expressionIntensity: 0.95,
       },
       {
         caption: '宠粉福利',
@@ -821,8 +1422,68 @@ export const STICKER_SCRIPTS: Record<
         exprDesc: 'lively cheeky celebratory grin with playful tongue peek',
         yawDeg: 14,
         pitchDeg: -4,
-        rollDeg: 8,
+        rollDeg: 18,
+        eyeYawDeg: -10,
+        eyePitchDeg: -4,
+        cameraAngle: 'tilt-layflat',
+        gestureProp: 'holding a festive red coupon envelope playfully near cheek',
         expressionPreset: 'TONGUE_CENTER',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '全场最低价',
+        moodLabel: '大佬压价',
+        exprDesc: 'confident cool commanding boss gaze delivering a killer deal',
+        yawDeg: 24,
+        pitchDeg: -16,
+        rollDeg: -4,
+        eyeYawDeg: -18,
+        eyePitchDeg: 12,
+        cameraAngle: 'low-angle-boss',
+        gestureProp: 'pointing coolly downward with boss energy announcing a price drop',
+        expressionPreset: 'HAPPY',
+        expressionIntensity: 0.95,
+      },
+      {
+        caption: '求求点个赞',
+        moodLabel: '俯拍卖萌',
+        exprDesc: 'adorable big pleading puppy eyes gazing upward endearingly',
+        yawDeg: -14,
+        pitchDeg: 18,
+        rollDeg: -9,
+        eyeYawDeg: 8,
+        eyePitchDeg: -16,
+        cameraAngle: 'top-down-puppy',
+        gestureProp: 'hands clasped politely together under chin asking for likes',
+        expressionPreset: 'CORNERS_DOWN',
+        expressionIntensity: 0.95,
+      },
+      {
+        caption: '手慢无哦',
+        moodLabel: '捂嘴催单',
+        exprDesc: 'playful urgent amused grin crinkling eyes cheekily',
+        yawDeg: -24,
+        pitchDeg: 4,
+        rollDeg: 7,
+        eyeYawDeg: 16,
+        eyePitchDeg: -2,
+        cameraAngle: 'classic-bust',
+        gestureProp: 'one hand cupped beside mouth calling out excitedly',
+        expressionPreset: 'SMILE_WIDE',
+        expressionIntensity: 1.0,
+      },
+      {
+        caption: '下播拜拜',
+        moodLabel: '挥手道别',
+        exprDesc: 'warm cheerful farewell smile waving goodbye affectionately',
+        yawDeg: 18,
+        pitchDeg: 2,
+        rollDeg: -8,
+        eyeYawDeg: -10,
+        eyePitchDeg: -2,
+        cameraAngle: 'hand-gesture',
+        gestureProp: 'waving goodbye warmly with both hands beside shoulders',
+        expressionPreset: 'HAPPY',
         expressionIntensity: 1.0,
       },
     ],
@@ -1169,6 +1830,8 @@ export function getGnmProductsOverview(deps: GnmLabDeps = {}): {
   mirrorSessions: GnmMirrorSessionRecord[];
   catalogs: {
     stickerScripts: Array<{ id: BuiltinGnmStickerScriptId; title: string; subtitle: string; captions: string[] }>;
+    stickerCameraAngles: StickerCameraAnglePublic[];
+    stickerExpressions: StickerExpressionPresetPublic[];
     stickerGifMotions: typeof STICKER_GIF_MOTIONS;
     mirrorPresets: typeof MIRROR_PRESETS;
   };
@@ -1186,6 +1849,8 @@ export function getGnmProductsOverview(deps: GnmLabDeps = {}): {
         subtitle: STICKER_SCRIPTS[id].subtitle,
         captions: STICKER_SCRIPTS[id].slots.map((s) => s.caption),
       })),
+      stickerCameraAngles: listPublicCameraAngles(),
+      stickerExpressions: listPublicExpressionPresets(),
       stickerGifMotions: STICKER_GIF_MOTIONS,
       mirrorPresets: MIRROR_PRESETS,
     },
@@ -1362,13 +2027,31 @@ export interface RunGnmStickerPackParams {
   subjectName?: string;
   scriptId: GnmStickerScriptId;
   styleId: GnmStickerStyleId;
+  angleMode?: StickerAngleMode;
   count?: number;
   customCaptions?: string[];
   customTitle?: string;
-  customSlots?: StickerCustomSlotDraft[];
+  customSlots?: Array<Partial<StickerCustomSlotDraft>>;
   styleConfig?: Partial<StickerStyleConfig>;
   posterTheme?: StickerPosterTheme;
   onProgress?: (patch: Partial<GnmStickerJobStatus>) => void;
+}
+
+export interface AppendGnmStickerSlotInput {
+  presetId?: string;
+  caption?: string;
+  moodLabel?: string;
+  exprDesc?: string;
+  expressionPreset?: string;
+  expressionIntensity?: number;
+  yawDeg?: number;
+  pitchDeg?: number;
+  rollDeg?: number;
+  eyeYawDeg?: number;
+  eyePitchDeg?: number;
+  cameraAngle?: StickerCameraAngleId;
+  gestureProp?: string;
+  decal?: StickerDecalId;
 }
 
 const MAX_STICKER_JOBS = 30;
@@ -1445,6 +2128,88 @@ async function rebuildStickerPackPoster(
   return saveLabFile(labDir, 'stickers', filename, posterBuf);
 }
 
+function hydrateRawSlotWithPreset(
+  rawSlot: Partial<StickerCustomSlotDraft>,
+  index: number
+): StickerSlotSpec {
+  const preset = rawSlot.presetId ? getExpressionPresetById(rawSlot.presetId) : undefined;
+  const mergedInput: Partial<StickerCustomSlotDraft> = preset
+    ? {
+        caption: rawSlot.caption ?? preset.defaultCaption,
+        moodLabel: rawSlot.moodLabel ?? preset.moodLabel,
+        exprDesc: rawSlot.exprDesc ?? preset.exprDesc,
+        expressionPreset: rawSlot.expressionPreset ?? preset.expressionPreset,
+        expressionIntensity: rawSlot.expressionIntensity ?? preset.expressionIntensity,
+        yawDeg: rawSlot.yawDeg ?? preset.yawDeg,
+        pitchDeg: rawSlot.pitchDeg ?? preset.pitchDeg,
+        rollDeg: rawSlot.rollDeg ?? preset.rollDeg,
+        eyeYawDeg: rawSlot.eyeYawDeg ?? preset.eyeYawDeg,
+        eyePitchDeg: rawSlot.eyePitchDeg ?? preset.eyePitchDeg,
+        cameraAngle: rawSlot.cameraAngle ?? preset.cameraAngle,
+        gestureProp: rawSlot.gestureProp ?? preset.gestureProp,
+        decal: rawSlot.decal ?? preset.decal,
+      }
+    : rawSlot;
+
+  const clean = sanitizeStickerSlotDraft(mergedInput, index, undefined, {
+    allowDramaticAngles: true,
+  });
+
+  return {
+    caption: clean.caption,
+    moodLabel: clean.moodLabel,
+    exprDesc: clean.exprDesc,
+    yawDeg: clean.yawDeg,
+    pitchDeg: clean.pitchDeg,
+    rollDeg: clean.rollDeg,
+    eyeYawDeg: clean.eyeYawDeg ?? 0,
+    eyePitchDeg: clean.eyePitchDeg ?? 0,
+    cameraAngle: clean.cameraAngle,
+    gestureProp: clean.gestureProp,
+    expressionPreset: clean.expressionPreset,
+    expressionIntensity: clean.expressionIntensity ?? 1.0,
+    decal: clean.decal,
+  };
+}
+
+function resolveBuiltinStickerCount(rawCount?: number): 4 | 8 | 12 {
+  if (rawCount === 12) return 12;
+  if (rawCount === 8) return 8;
+  return 4;
+}
+
+function resolveCustomStickerCount(rawCount: number | undefined, availableLen: number): number {
+  const cappedAvail = Math.min(12, Math.max(1, availableLen));
+  if (typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 1) {
+    return Math.min(cappedAvail, Math.min(12, Math.floor(rawCount)));
+  }
+  return cappedAvail;
+}
+
+async function resolveExistingPackIdentity(
+  pack: GnmStickerPackRecord,
+  labDir: string,
+  loadBuf: typeof loadImageUrlAsBuffer,
+  deps: GnmLabDeps
+): Promise<{ identity: number[]; sourceRefUrl: string }> {
+  if (pack.personaId) {
+    const prof = await ensurePersonaGnmIdentity(pack.personaId, deps);
+    return { identity: prof.identity, sourceRefUrl: prof.sourceImageUrl };
+  }
+  if (pack.sourceImageUrl) {
+    const srcBuf = await resolveAnyMediaToBuffer(labDir, pack.sourceImageUrl, loadBuf);
+    if (!srcBuf || srcBuf.length === 0) {
+      throw new Error('无法读取原始自拍参考图，请重新生成表情包');
+    }
+    const fitResp = await callGnmFitIdentity(
+      { imageBase64: await compactToJpegB64(srcBuf, 896), quality: 'fast' },
+      { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
+    );
+    return { identity: fitResp.identity, sourceRefUrl: bufToDataUri(srcBuf) };
+  }
+  throw new Error('该表情包缺少原始角色或自拍信息，无法继续生成');
+}
+
 /** 产品 A：爆款真人 / IP 表情包工厂 */
 export async function runGnmStickerPack(
   params: RunGnmStickerPackParams,
@@ -1458,46 +2223,35 @@ export async function runGnmStickerPack(
   const genImage = deps.generateImageFn ?? generateImageWithProvider;
 
   const hasCustomSlots = Array.isArray(params.customSlots) && params.customSlots.length > 0;
-  const builtinScript =
-    params.scriptId !== 'custom' && params.scriptId in STICKER_SCRIPTS
-      ? STICKER_SCRIPTS[params.scriptId as BuiltinGnmStickerScriptId]
-      : STICKER_SCRIPTS.office;
+  const isBuiltinScript =
+    params.scriptId !== 'custom' &&
+    params.scriptId !== 'mix-pick' &&
+    params.scriptId in STICKER_SCRIPTS;
+  const builtinScript = isBuiltinScript
+    ? STICKER_SCRIPTS[params.scriptId as BuiltinGnmStickerScriptId]
+    : STICKER_SCRIPTS.office;
   const styleId = normalizeStickerStyleId(params.styleId);
-  const requestedCount = params.count === 8 ? 8 : params.count === 4 ? 4 : undefined;
+  const angleMode = normalizeStickerAngleMode(params.angleMode);
 
   let chosenSlots: StickerSlotSpec[];
   let scriptTitle: string;
   let effectiveScriptId: GnmStickerScriptId;
 
   if (hasCustomSlots) {
-    const maxSlots = requestedCount ?? 8;
+    const targetCount = resolveCustomStickerCount(params.count, params.customSlots!.length);
     chosenSlots = params.customSlots!
-      .slice(0, maxSlots)
-      .map((rawSlot, idx) => {
-        const clean = sanitizeStickerSlotDraft(rawSlot, idx);
-        return {
-          caption: clean.caption,
-          moodLabel: clean.moodLabel,
-          exprDesc: clean.exprDesc,
-          yawDeg: clean.yawDeg,
-          pitchDeg: clean.pitchDeg,
-          rollDeg: clean.rollDeg,
-          expressionPreset: clean.expressionPreset,
-          expressionIntensity: clean.expressionIntensity ?? 1.0,
-          decal: clean.decal,
-        };
-      });
-    scriptTitle = (params.customTitle || '').trim().slice(0, 32) || 'AI 定制专属剧本';
-    effectiveScriptId = 'custom';
+      .slice(0, targetCount)
+      .map((rawSlot, idx) => hydrateRawSlotWithPreset(rawSlot, idx));
+    effectiveScriptId = params.scriptId === 'mix-pick' ? 'mix-pick' : 'custom';
+    scriptTitle =
+      (params.customTitle || '').trim().slice(0, 32) ||
+      (effectiveScriptId === 'mix-pick' ? '自由混搭表情包' : 'AI 定制专属剧本');
   } else {
-    const count = requestedCount ?? 4;
+    const count = resolveBuiltinStickerCount(params.count);
     chosenSlots = builtinScript.slots.slice(0, count);
     scriptTitle =
       (params.customTitle || '').trim().slice(0, 32) || builtinScript.title;
-    effectiveScriptId =
-      params.scriptId !== 'custom' && params.scriptId in STICKER_SCRIPTS
-        ? params.scriptId
-        : 'office';
+    effectiveScriptId = isBuiltinScript ? (params.scriptId as BuiltinGnmStickerScriptId) : 'office';
   }
 
   const count = chosenSlots.length;
@@ -1515,11 +2269,12 @@ export async function runGnmStickerPack(
   const subject = await resolveSubjectForProduct(params, deps);
   const packId = `stk-${crypto.randomUUID().slice(0, 8)}`;
 
-  // 1. 先批量快速渲染全部 3D 表情模具
+  // 1. 先批量快速渲染全部 3D 表情模具（含眼球视线控制）
   const molds: Array<{
     slot: StickerSlotSpec;
     caption: string;
     itemStyleConfig: StickerStyleConfig;
+    effectiveCameraAngle: StickerCameraAngleId;
     clayUrl: string;
     clayDataUri: string;
     depthDataUri: string;
@@ -1546,6 +2301,10 @@ export async function runGnmStickerPack(
         ? baseStyleConfig.decal
         : slot.decal || suggestDecalForMood(slot.expressionPreset, caption),
     };
+    const effectiveCameraAngle: StickerCameraAngleId =
+      angleMode === 'classic-headshot'
+        ? 'classic-bust'
+        : normalizeCameraAngleId(slot.cameraAngle, 'classic-bust');
 
     const rendered = await callGnmRenderPrior(
       {
@@ -1553,6 +2312,8 @@ export async function runGnmStickerPack(
         yawDeg: slot.yawDeg,
         pitchDeg: slot.pitchDeg,
         rollDeg: slot.rollDeg,
+        eyeYawDeg: slot.eyeYawDeg ?? 0,
+        eyePitchDeg: slot.eyePitchDeg ?? 0,
         expressionPreset: slot.expressionPreset,
         expressionIntensity: slot.expressionIntensity,
         width: 512,
@@ -1569,6 +2330,7 @@ export async function runGnmStickerPack(
       slot,
       caption,
       itemStyleConfig,
+      effectiveCameraAngle,
       clayUrl,
       clayDataUri: bufToDataUri(clayBuf),
       depthDataUri: bufToDataUri(depthBuf),
@@ -1601,6 +2363,10 @@ export async function runGnmStickerPack(
     const results = await Promise.all(
       batch.map(async (m, offset) => {
         const idx = i + offset + 1;
+        const { cameraNote, gestureNote } = buildCameraAndGestureSlots(
+          { cameraAngle: m.effectiveCameraAngle, gestureProp: m.slot.gestureProp },
+          angleMode
+        );
         const prompt = renderGnmLabPromptFromDisk({
           templateName,
           slots: {
@@ -1608,6 +2374,8 @@ export async function runGnmStickerPack(
             PITCH_DEG: String(m.slot.pitchDeg),
             ROLL_DEG: String(m.slot.rollDeg),
             EXPRESSION_DESC: m.slot.exprDesc,
+            CAMERA_ANGLE_NOTE: cameraNote,
+            GESTURE_PROP_NOTE: gestureNote,
             CAPTION_TEXT: m.caption,
           },
           overlayDir,
@@ -1630,6 +2398,7 @@ export async function runGnmStickerPack(
           stickerPng.length > 0
             ? saveLabFile(labDir, 'stickers', `${packId}-${idx}-sticker.png`, stickerPng)
             : genRes.imageUrl;
+        const angleSpec = getCameraAngleSpec(m.effectiveCameraAngle);
         return {
           item: {
             id: `${packId}-${idx}`,
@@ -1642,6 +2411,11 @@ export async function runGnmStickerPack(
             yawDeg: m.slot.yawDeg,
             pitchDeg: m.slot.pitchDeg,
             rollDeg: m.slot.rollDeg,
+            eyeYawDeg: m.slot.eyeYawDeg ?? 0,
+            eyePitchDeg: m.slot.eyePitchDeg ?? 0,
+            cameraAngle: m.effectiveCameraAngle,
+            cameraAngleLabel: angleSpec.label,
+            gestureProp: angleMode === 'classic-headshot' ? undefined : m.slot.gestureProp,
             exprDesc: m.slot.exprDesc,
             styleConfig: m.itemStyleConfig,
             updatedAt: new Date().toISOString(),
@@ -1662,7 +2436,7 @@ export async function runGnmStickerPack(
     });
   }
 
-  // 3. 合成「炫耀四/八宫格海报图」
+  // 3. 合成「炫耀四/八/十二宫格海报图」
   params.onProgress?.({
     phase: 'poster',
     phaseLabel: '正在合成炫耀海报...',
@@ -1691,6 +2465,7 @@ export async function runGnmStickerPack(
     scriptTitle,
     styleId,
     styleTitle: STYLE_TITLE_MAP[styleId],
+    angleMode,
     items,
     posterUrl,
     posterTheme,
@@ -1726,13 +2501,8 @@ export function startGnmStickerPackJob(
   const jobId = `stkjob-${crypto.randomUUID().slice(0, 10)}`;
   const hasCustomSlots = Array.isArray(params.customSlots) && params.customSlots.length > 0;
   const totalCount = hasCustomSlots
-    ? Math.min(
-        params.count === 8 || params.count === 4 ? params.count : 8,
-        params.customSlots!.length
-      )
-    : params.count === 8
-      ? 8
-      : 4;
+    ? resolveCustomStickerCount(params.count, params.customSlots!.length)
+    : resolveBuiltinStickerCount(params.count);
 
   const job: GnmStickerJobStatus = {
     jobId,
@@ -1921,6 +2691,7 @@ export async function regenerateGnmStickerItem(
   params: {
     packId: string;
     itemId: string;
+    presetId?: string;
     caption?: string;
     expressionPreset?: string;
     moodLabel?: string;
@@ -1928,6 +2699,10 @@ export async function regenerateGnmStickerItem(
     yawDeg?: number;
     pitchDeg?: number;
     rollDeg?: number;
+    eyeYawDeg?: number;
+    eyePitchDeg?: number;
+    cameraAngle?: StickerCameraAngleId;
+    gestureProp?: string;
     styleConfig?: Partial<StickerStyleConfig>;
   },
   deps: GnmLabDeps = {}
@@ -1949,62 +2724,74 @@ export async function regenerateGnmStickerItem(
   }
   const existingItem = initialPack.items[itemIdx]!;
   const fallbackSlot =
-    initialPack.scriptId !== 'custom' && initialPack.scriptId in STICKER_SCRIPTS
+    initialPack.scriptId !== 'custom' &&
+    initialPack.scriptId !== 'mix-pick' &&
+    initialPack.scriptId in STICKER_SCRIPTS
       ? STICKER_SCRIPTS[initialPack.scriptId as BuiltinGnmStickerScriptId]?.slots[itemIdx]
       : undefined;
+  const chosenPreset = params.presetId ? getExpressionPresetById(params.presetId) : undefined;
 
   // Resolve subject 3D identity
-  let identity: number[];
-  let sourceRefUrl: string;
-  if (initialPack.personaId) {
-    const prof = await ensurePersonaGnmIdentity(initialPack.personaId, deps);
-    identity = prof.identity;
-    sourceRefUrl = prof.sourceImageUrl;
-  } else if (initialPack.sourceImageUrl) {
-    const srcBuf = await resolveAnyMediaToBuffer(labDir, initialPack.sourceImageUrl, loadBuf);
-    if (!srcBuf || srcBuf.length === 0) {
-      throw new Error('无法读取原始自拍参考图，请重新生成表情包');
-    }
-    const fitResp = await callGnmFitIdentity(
-      { imageBase64: await compactToJpegB64(srcBuf, 896), quality: 'fast' },
-      { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
-    );
-    identity = fitResp.identity;
-    sourceRefUrl = bufToDataUri(srcBuf);
-  } else {
-    throw new Error('该表情包缺少原始角色或自拍信息，无法单枚重拍');
-  }
+  const { identity, sourceRefUrl } = await resolveExistingPackIdentity(
+    initialPack,
+    labDir,
+    loadBuf,
+    deps
+  );
 
   const caption =
-    params.caption !== undefined ? params.caption.trim().slice(0, 14) : existingItem.caption;
+    params.caption !== undefined
+      ? params.caption.trim().slice(0, 14)
+      : (chosenPreset?.defaultCaption ?? existingItem.caption);
   const expressionPreset =
     (params.expressionPreset || '').trim() ||
+    chosenPreset?.expressionPreset ||
     existingItem.expressionPreset ||
     fallbackSlot?.expressionPreset ||
     'HAPPY';
   const moodLabel =
     (params.moodLabel || '').trim() ||
+    chosenPreset?.moodLabel ||
     existingItem.moodLabel ||
     fallbackSlot?.moodLabel ||
     '自定义神态';
   const exprDesc =
     (params.exprDesc || '').trim() ||
+    chosenPreset?.exprDesc ||
     existingItem.exprDesc ||
     fallbackSlot?.exprDesc ||
     'vivid expressive portrait';
   const yawDeg =
     typeof params.yawDeg === 'number' && Number.isFinite(params.yawDeg)
       ? params.yawDeg
-      : (existingItem.yawDeg ?? fallbackSlot?.yawDeg ?? 0);
+      : (chosenPreset?.yawDeg ?? existingItem.yawDeg ?? fallbackSlot?.yawDeg ?? 0);
   const pitchDeg =
     typeof params.pitchDeg === 'number' && Number.isFinite(params.pitchDeg)
       ? params.pitchDeg
-      : (existingItem.pitchDeg ?? fallbackSlot?.pitchDeg ?? 0);
+      : (chosenPreset?.pitchDeg ?? existingItem.pitchDeg ?? fallbackSlot?.pitchDeg ?? 0);
   const rollDeg =
     typeof params.rollDeg === 'number' && Number.isFinite(params.rollDeg)
       ? params.rollDeg
-      : (existingItem.rollDeg ?? fallbackSlot?.rollDeg ?? 0);
-  const expressionIntensity = fallbackSlot?.expressionIntensity ?? 1.0;
+      : (chosenPreset?.rollDeg ?? existingItem.rollDeg ?? fallbackSlot?.rollDeg ?? 0);
+  const eyeYawDeg =
+    typeof params.eyeYawDeg === 'number' && Number.isFinite(params.eyeYawDeg)
+      ? params.eyeYawDeg
+      : (chosenPreset?.eyeYawDeg ?? existingItem.eyeYawDeg ?? fallbackSlot?.eyeYawDeg ?? 0);
+  const eyePitchDeg =
+    typeof params.eyePitchDeg === 'number' && Number.isFinite(params.eyePitchDeg)
+      ? params.eyePitchDeg
+      : (chosenPreset?.eyePitchDeg ?? existingItem.eyePitchDeg ?? fallbackSlot?.eyePitchDeg ?? 0);
+  const angleMode = normalizeStickerAngleMode(initialPack.angleMode);
+  const cameraAngle = normalizeCameraAngleId(
+    params.cameraAngle ?? chosenPreset?.cameraAngle ?? existingItem.cameraAngle ?? fallbackSlot?.cameraAngle,
+    'classic-bust'
+  );
+  const gestureProp =
+    params.gestureProp !== undefined
+      ? params.gestureProp.trim().slice(0, 120)
+      : (chosenPreset?.gestureProp ?? existingItem.gestureProp ?? fallbackSlot?.gestureProp);
+  const expressionIntensity =
+    chosenPreset?.expressionIntensity ?? fallbackSlot?.expressionIntensity ?? 1.0;
 
   const rendered = await callGnmRenderPrior(
     {
@@ -2012,6 +2799,8 @@ export async function regenerateGnmStickerItem(
       yawDeg,
       pitchDeg,
       rollDeg,
+      eyeYawDeg,
+      eyePitchDeg,
       expressionPreset,
       expressionIntensity,
       width: 512,
@@ -2031,6 +2820,11 @@ export async function regenerateGnmStickerItem(
     clayBuf
   );
 
+  const { cameraNote, gestureNote } = buildCameraAndGestureSlots(
+    { cameraAngle, gestureProp },
+    angleMode
+  );
+
   const prompt = renderGnmLabPromptFromDisk({
     templateName: resolveStickerTemplateName(initialPack.styleId),
     slots: {
@@ -2038,6 +2832,8 @@ export async function regenerateGnmStickerItem(
       PITCH_DEG: String(pitchDeg),
       ROLL_DEG: String(rollDeg),
       EXPRESSION_DESC: exprDesc,
+      CAMERA_ANGLE_NOTE: cameraNote,
+      GESTURE_PROP_NOTE: gestureNote,
       CAPTION_TEXT: caption,
     },
     overlayDir,
@@ -2056,6 +2852,7 @@ export async function regenerateGnmStickerItem(
   const mergedStyle = normalizeStickerStyleConfig({
     ...(initialPack.defaultStyleConfig || DEFAULT_STICKER_STYLE_CONFIG),
     ...(existingItem.styleConfig || {}),
+    ...(chosenPreset && !params.styleConfig?.decal ? { decal: chosenPreset.decal } : {}),
     ...(params.styleConfig || {}),
   });
 
@@ -2084,6 +2881,9 @@ export async function regenerateGnmStickerItem(
     throw new Error(`未找到对应贴纸 (${params.itemId})`);
   }
 
+  const effectiveAngle: StickerCameraAngleId =
+    angleMode === 'classic-headshot' ? 'classic-bust' : cameraAngle;
+
   target.caption = caption;
   target.moodLabel = moodLabel;
   target.rawImageUrl = genRes.imageUrl;
@@ -2094,6 +2894,11 @@ export async function regenerateGnmStickerItem(
   target.yawDeg = yawDeg;
   target.pitchDeg = pitchDeg;
   target.rollDeg = rollDeg;
+  target.eyeYawDeg = eyeYawDeg;
+  target.eyePitchDeg = eyePitchDeg;
+  target.cameraAngle = effectiveAngle;
+  target.cameraAngleLabel = getCameraAngleSpec(effectiveAngle).label;
+  target.gestureProp = angleMode === 'classic-headshot' ? undefined : gestureProp;
   target.exprDesc = exprDesc;
   target.styleConfig = mergedStyle;
   target.updatedAt = new Date().toISOString();
@@ -2104,6 +2909,231 @@ export async function regenerateGnmStickerItem(
   pack.posterUrl = await rebuildStickerPackPoster(labDir, pack, loadBuf, rev);
   saveProductsState(labDir, latestState);
   return { pack, item: target };
+}
+
+/** 追加 1~4 枚新表情到已有套包（套包上限 16 枚，复用当前画风与贴纸排版风格） */
+export async function appendGnmStickerItems(
+  params: {
+    packId: string;
+    slots: AppendGnmStickerSlotInput[];
+  },
+  deps: GnmLabDeps = {}
+): Promise<{ pack: GnmStickerPackRecord; addedItems: GnmStickerItem[] }> {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const overlayDir = deps.overlayDir || OVERLAYS_DIR;
+  const loadBuf = deps.loadImageBufferFn ?? loadImageUrlAsBuffer;
+  const settings: ProviderSettings = (deps.getSettingsFn ?? getEffectiveSettings)();
+  const genImage = deps.generateImageFn ?? generateImageWithProvider;
+
+  if (!Array.isArray(params.slots) || params.slots.length < 1 || params.slots.length > 4) {
+    throw new Error('单次追加需选择 1~4 枚表情');
+  }
+
+  const initialState = loadProductsState(labDir);
+  const initialPack = initialState.stickerPacks.find((p) => p.id === params.packId);
+  if (!initialPack) {
+    throw new Error(`未找到表情包套装 (${params.packId})`);
+  }
+  if (initialPack.items.length + params.slots.length > 16) {
+    throw new Error(
+      `单个表情包套装最多支持 16 枚贴纸（当前已有 ${initialPack.items.length} 枚，最多还可追加 ${Math.max(0, 16 - initialPack.items.length)} 枚）`
+    );
+  }
+
+  const { identity, sourceRefUrl } = await resolveExistingPackIdentity(
+    initialPack,
+    labDir,
+    loadBuf,
+    deps
+  );
+
+  const angleMode = normalizeStickerAngleMode(initialPack.angleMode);
+  const baseStyleConfig = normalizeStickerStyleConfig(initialPack.defaultStyleConfig);
+  const templateName = resolveStickerTemplateName(initialPack.styleId);
+  const rev = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 4)}`;
+
+  const resolvedSlots = params.slots.map((raw, idx) =>
+    hydrateRawSlotWithPreset(raw, initialPack.items.length + idx)
+  );
+
+  // 1. 渲染新增槽位的 3D 表情模具
+  const molds: Array<{
+    slot: StickerSlotSpec;
+    itemStyleConfig: StickerStyleConfig;
+    effectiveCameraAngle: StickerCameraAngleId;
+    clayUrl: string;
+    clayDataUri: string;
+    depthDataUri: string;
+  }> = [];
+
+  for (let i = 0; i < resolvedSlots.length; i += 1) {
+    const slot = resolvedSlots[i]!;
+    const effectiveCameraAngle: StickerCameraAngleId =
+      angleMode === 'classic-headshot'
+        ? 'classic-bust'
+        : normalizeCameraAngleId(slot.cameraAngle, 'classic-bust');
+    const itemStyleConfig: StickerStyleConfig = {
+      ...baseStyleConfig,
+      decal: slot.decal || suggestDecalForMood(slot.expressionPreset, slot.caption),
+    };
+
+    const rendered = await callGnmRenderPrior(
+      {
+        identity,
+        yawDeg: slot.yawDeg,
+        pitchDeg: slot.pitchDeg,
+        rollDeg: slot.rollDeg,
+        eyeYawDeg: slot.eyeYawDeg ?? 0,
+        eyePitchDeg: slot.eyePitchDeg ?? 0,
+        expressionPreset: slot.expressionPreset,
+        expressionIntensity: slot.expressionIntensity,
+        width: 512,
+        height: 512,
+        includeObj: false,
+      },
+      { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
+    );
+    const clayBuf = Buffer.from(rendered.clayPngBase64, 'base64');
+    const depthBuf = Buffer.from(rendered.depthPngBase64, 'base64');
+    const clayUrl = saveLabFile(
+      labDir,
+      'stickers',
+      `${initialPack.id}-add-${rev}-${i + 1}-clay.jpg`,
+      clayBuf
+    );
+    molds.push({
+      slot,
+      itemStyleConfig,
+      effectiveCameraAngle,
+      clayUrl,
+      clayDataUri: bufToDataUri(clayBuf),
+      depthDataUri: bufToDataUri(depthBuf),
+    });
+  }
+
+  // 2. 并发 2 路生成图片并合成透明白边贴纸
+  const addedItems: GnmStickerItem[] = [];
+  let modelLabelUsed: string | undefined;
+
+  for (let i = 0; i < molds.length; i += 2) {
+    const batch = molds.slice(i, i + 2);
+    const batchRes = await Promise.all(
+      batch.map(async (m, offset) => {
+        const seq = i + offset + 1;
+        const { cameraNote, gestureNote } = buildCameraAndGestureSlots(
+          { cameraAngle: m.effectiveCameraAngle, gestureProp: m.slot.gestureProp },
+          angleMode
+        );
+        const prompt = renderGnmLabPromptFromDisk({
+          templateName,
+          slots: {
+            YAW_DEG: String(m.slot.yawDeg),
+            PITCH_DEG: String(m.slot.pitchDeg),
+            ROLL_DEG: String(m.slot.rollDeg),
+            EXPRESSION_DESC: m.slot.exprDesc,
+            CAMERA_ANGLE_NOTE: cameraNote,
+            GESTURE_PROP_NOTE: gestureNote,
+            CAPTION_TEXT: m.slot.caption,
+          },
+          overlayDir,
+        });
+        const genRes = await genImage({
+          prompt,
+          aspectRatio: '1:1',
+          referenceUrls: [sourceRefUrl, m.clayDataUri, m.depthDataUri],
+          requireAllReferences: true,
+          inputFidelity: 'high',
+          preferInputFidelitySupport: true,
+          settings,
+        });
+        modelLabelUsed = genRes.modelLabel;
+        const rawBuf = await resolveAnyMediaToBuffer(labDir, genRes.imageUrl, loadBuf);
+        const stickerPng = rawBuf
+          ? await renderStickerCardPng(rawBuf, m.slot.caption, m.itemStyleConfig)
+          : Buffer.alloc(0);
+        const stickerUrl =
+          stickerPng.length > 0
+            ? saveLabFile(
+                labDir,
+                'stickers',
+                `${initialPack.id}-add-${rev}-${seq}-sticker.png`,
+                stickerPng
+              )
+            : genRes.imageUrl;
+        const angleSpec = getCameraAngleSpec(m.effectiveCameraAngle);
+        return {
+          id: `${initialPack.id}-add-${rev}-${seq}`,
+          caption: m.slot.caption,
+          moodLabel: m.slot.moodLabel,
+          rawImageUrl: genRes.imageUrl,
+          stickerUrl,
+          clayUrl: m.clayUrl,
+          expressionPreset: m.slot.expressionPreset,
+          yawDeg: m.slot.yawDeg,
+          pitchDeg: m.slot.pitchDeg,
+          rollDeg: m.slot.rollDeg,
+          eyeYawDeg: m.slot.eyeYawDeg ?? 0,
+          eyePitchDeg: m.slot.eyePitchDeg ?? 0,
+          cameraAngle: m.effectiveCameraAngle,
+          cameraAngleLabel: angleSpec.label,
+          gestureProp: angleMode === 'classic-headshot' ? undefined : m.slot.gestureProp,
+          exprDesc: m.slot.exprDesc,
+          styleConfig: m.itemStyleConfig,
+          updatedAt: new Date().toISOString(),
+        } satisfies GnmStickerItem;
+      })
+    );
+    addedItems.push(...batchRes);
+  }
+
+  // 3. 重新读取最新状态并追加、刷新海报
+  const latestState = loadProductsState(labDir);
+  const pack = latestState.stickerPacks.find((p) => p.id === params.packId);
+  if (!pack) {
+    throw new Error(`未找到表情包套装 (${params.packId})`);
+  }
+  if (pack.items.length + addedItems.length > 16) {
+    throw new Error('单个表情包套装最多支持 16 枚贴纸');
+  }
+
+  pack.items.push(...addedItems);
+  pack.packGifUrl = undefined;
+  if (modelLabelUsed) {
+    pack.modelLabel = modelLabelUsed;
+  }
+  pack.posterUrl = await rebuildStickerPackPoster(labDir, pack, loadBuf, rev);
+  saveProductsState(labDir, latestState);
+
+  return { pack, addedItems };
+}
+
+/** 删除套包中的单枚表情贴纸（至少保留 1 枚）并自动刷新海报 */
+export async function deleteGnmStickerItem(
+  params: { packId: string; itemId: string },
+  deps: GnmLabDeps = {}
+): Promise<{ pack: GnmStickerPackRecord; deletedItemId: string }> {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const loadBuf = deps.loadImageBufferFn ?? loadImageUrlAsBuffer;
+  const state = loadProductsState(labDir);
+  const pack = state.stickerPacks.find((p) => p.id === params.packId);
+  if (!pack) {
+    throw new Error(`未找到表情包套装 (${params.packId})`);
+  }
+  if (pack.items.length <= 1) {
+    throw new Error('套包至少需要保留 1 枚表情包');
+  }
+  const itemIdx = pack.items.findIndex((it) => it.id === params.itemId);
+  if (itemIdx < 0) {
+    throw new Error(`未找到对应贴纸 (${params.itemId})`);
+  }
+
+  pack.items.splice(itemIdx, 1);
+  pack.packGifUrl = undefined;
+  const rev = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 4)}`;
+  pack.posterUrl = await rebuildStickerPackPoster(labDir, pack, loadBuf, rev);
+  saveProductsState(labDir, state);
+
+  return { pack, deletedItemId: params.itemId };
 }
 
 /** 0 GPU 一键将单枚透明贴纸合成为微信原生 240x240 动图 GIF（6 种动效） */

@@ -195,7 +195,59 @@ export type GnmStickerScriptId =
   | 'gossip'
   | 'unhinged'
   | 'livestream'
-  | 'custom';
+  | 'custom'
+  | 'mix-pick';
+
+export type StickerCameraAngleId =
+  | 'classic-bust'
+  | 'wide-05x'
+  | 'top-down-puppy'
+  | 'low-angle-boss'
+  | 'peek-corner'
+  | 'tilt-layflat'
+  | 'hand-gesture'
+  | 'prop-vibe';
+
+export type StickerExpressionCategory =
+  | 'happy'
+  | 'plead'
+  | 'gossip'
+  | 'angry'
+  | 'slacking'
+  | 'social';
+
+export type StickerAngleMode = 'cinematic-mix' | 'classic-headshot';
+
+export interface StickerCameraAnglePublic {
+  id: StickerCameraAngleId;
+  label: string;
+  shortLabel: string;
+  badge: string;
+  desc: string;
+  defaultYawDeg: number;
+  defaultPitchDeg: number;
+  defaultRollDeg: number;
+}
+
+export interface StickerExpressionPresetPublic {
+  id: string;
+  category: StickerExpressionCategory;
+  categoryLabel: string;
+  label: string;
+  defaultCaption: string;
+  moodLabel: string;
+  expressionPreset: string;
+  expressionIntensity: number;
+  yawDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+  eyeYawDeg: number;
+  eyePitchDeg: number;
+  cameraAngle: StickerCameraAngleId;
+  gestureProp?: string;
+  exprDesc: string;
+  decal: StickerDecalId;
+}
 export type GnmStickerStyleId =
   | 'realistic'
   | 'film-anime'
@@ -243,6 +295,10 @@ export interface StickerCustomSlotDraft {
   yawDeg: number;
   pitchDeg: number;
   rollDeg: number;
+  eyeYawDeg?: number;
+  eyePitchDeg?: number;
+  cameraAngle?: StickerCameraAngleId;
+  gestureProp?: string;
   expressionIntensity?: number;
   decal?: StickerDecalId;
 }
@@ -285,6 +341,11 @@ export interface GnmStickerItem {
   yawDeg?: number;
   pitchDeg?: number;
   rollDeg?: number;
+  eyeYawDeg?: number;
+  eyePitchDeg?: number;
+  cameraAngle?: StickerCameraAngleId;
+  cameraAngleLabel?: string;
+  gestureProp?: string;
   exprDesc?: string;
   styleConfig?: StickerStyleConfig;
   gifUrl?: string;
@@ -302,6 +363,7 @@ export interface GnmStickerPackRecord {
   scriptTitle: string;
   styleId: GnmStickerStyleId;
   styleTitle: string;
+  angleMode?: StickerAngleMode;
   items: GnmStickerItem[];
   posterUrl: string;
   posterTheme?: StickerPosterTheme;
@@ -366,6 +428,8 @@ export interface GnmProductsOverviewResponse {
       subtitle: string;
       captions: string[];
     }>;
+    stickerCameraAngles?: StickerCameraAnglePublic[];
+    stickerExpressions?: StickerExpressionPresetPublic[];
     mirrorPresets: Record<
       GnmMirrorCategory,
       Array<{ id: string; label: string; tag: string; instruction: string }>
