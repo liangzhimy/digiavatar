@@ -258,7 +258,7 @@ def _drive_single_frame(
     max_edge = int(np.clip(cfg.get("maxEdge", 640), 256, 960))
 
     with torch.inference_mode():
-        I_d = wrapper.prepare_videos(driving_256[None, ...])[0]
+        I_d = wrapper.prepare_source(driving_256)
         x_d_i_info = wrapper.get_kp_info(I_d)
         R_d_i = get_rotation_matrix(x_d_i_info["pitch"], x_d_i_info["yaw"], x_d_i_info["roll"])
 
