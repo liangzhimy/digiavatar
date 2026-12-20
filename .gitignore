@@ -4,6 +4,7 @@ dist/
 .worktrees/
 current_tunnel_url.txt
 current_gnm_tunnel_url.txt
+current_liveportrait_tunnel_url.txt
 data/media/
 data/gnm-lab/
 data/yolioku/media/

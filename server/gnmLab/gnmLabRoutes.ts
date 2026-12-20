@@ -79,9 +79,15 @@ import {
   getOpenLabRigMeta,
   shootFromOpenLabPose,
 } from './gnmOpenLabService.js';
+import {
+  preparePersonaLivePortraitSource,
+  probeLivePortraitHealth,
+  saveLivePortraitBaseUrl,
+  type LivePortraitDeps,
+} from './livePortraitClient.js';
 import { PROJECT_ROOT } from '../paths.js';
 
-export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void {
+export function registerGnmLabRoutes(app: Express, deps: LivePortraitDeps = {}): void {
   const labDir = deps.labDir || GNM_LAB_DIR;
   fs.mkdirSync(labDir, { recursive: true });
 
@@ -1266,6 +1272,47 @@ export function registerGnmLabRoutes(app: Express, deps: GnmLabDeps = {}): void 
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : '按 3D 视角生成写实照失败',
+      });
+    }
+  });
+
+  // ===== LivePortrait 实时真人分身驱动（Colab GPU WebSocket Worker）=====
+  app.get('/api/labs/gnm/open-lab/liveportrait/health', async (_req, res) => {
+    try {
+      const health = await probeLivePortraitHealth(deps);
+      res.json({ health });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : '检测 LivePortrait 实时服务失败',
+      });
+    }
+  });
+
+  app.post('/api/labs/gnm/open-lab/liveportrait/config', async (req, res) => {
+    try {
+      const rawUrl = typeof req.body?.baseUrl === 'string' ? req.body.baseUrl : '';
+      saveLivePortraitBaseUrl(rawUrl, deps.livePortraitTunnelFile);
+      const health = await probeLivePortraitHealth(deps);
+      res.json({ health });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : '保存 LivePortrait 服务地址失败',
+      });
+    }
+  });
+
+  app.post('/api/labs/gnm/open-lab/liveportrait/prepare', async (req, res) => {
+    try {
+      const personaId = typeof req.body?.personaId === 'string' ? req.body.personaId.trim() : '';
+      if (!personaId) {
+        res.status(400).json({ error: '缺少 personaId' });
+        return;
+      }
+      const prepared = await preparePersonaLivePortraitSource(personaId, deps);
+      res.json({ prepared });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : '预加载人设锁脸源图失败',
       });
     }
   });

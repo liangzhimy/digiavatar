@@ -618,3 +618,27 @@ export interface OpenLabShootResult {
   expressionSummary: string;
   timingMs: number;
 }
+
+export interface LivePortraitHealth {
+  reachable: boolean;
+  baseUrl: string;
+  wsBaseUrl: string;
+  engine?: string;
+  gpu?: string;
+  vramMb?: number;
+  modelLoaded?: boolean;
+  cachedSources?: string[];
+  error?: string;
+  checkedAt: string;
+}
+
+export interface LivePortraitPrepareResult {
+  ok: boolean;
+  sourceId: string;
+  personaName: string;
+  width: number;
+  height: number;
+  timingMs: number;
+  baseUrl: string;
+  wsUrl: string;
+}

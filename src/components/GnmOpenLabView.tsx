@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api/client.js';
 import type { AspectRatio, PersonaEntity } from '../types.js';
 import type {
+  LivePortraitHealth,
   OpenLabControlNetPackResult,
   OpenLabRigMeta,
   OpenLabShaderMode,
@@ -27,7 +28,7 @@ import { GnmThreeViewport, type GnmThreeViewportHandle } from './GnmThreeViewpor
 import { PersonaSwitcher } from './PersonaSwitcher.js';
 import '../styles/gnmOpenLab.css';
 
-type OpenLabTab = 'interactive' | 'webcam' | 'talking' | 'export';
+type OpenLabTab = 'interactive' | 'webcam' | 'liveportrait' | 'talking' | 'export';
 
 interface GnmOpenLabViewProps {
   persona: PersonaEntity | null;
@@ -163,6 +164,30 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
   const [controlNetPack, setControlNetPack] = useState<OpenLabControlNetPackResult | null>(null);
   const [downloadingZip, setDownloadingZip] = useState(false);
 
+  // Real-time LivePortrait GPU Avatar state
+  const [lpHealth, setLpHealth] = useState<LivePortraitHealth | null>(null);
+  const [lpHealthLoading, setLpHealthLoading] = useState(false);
+  const [lpUrlInput, setLpUrlInput] = useState('');
+  const [lpSavingUrl, setLpSavingUrl] = useState(false);
+  const [lpRunning, setLpRunning] = useState(false);
+  const [lpConnecting, setLpConnecting] = useState(false);
+  const [lpError, setLpError] = useState<string | null>(null);
+  const [lpFrameUrl, setLpFrameUrl] = useState<string | null>(null);
+  const [lpStats, setLpStats] = useState<{ fps: number; inferMs: number }>({ fps: 0, inferMs: 0 });
+  const [lpDrivingMult, setLpDrivingMult] = useState(1.0);
+  const [lpFollowHead, setLpFollowHead] = useState(true);
+  const [lpPasteBack, setLpPasteBack] = useState(true);
+  const [lpMaxEdge, setLpMaxEdge] = useState(640);
+  const [lpSnapshotUrl, setLpSnapshotUrl] = useState<string | null>(null);
+
+  const lpVideoRef = useRef<HTMLVideoElement | null>(null);
+  const lpStreamRef = useRef<MediaStream | null>(null);
+  const lpWsRef = useRef<WebSocket | null>(null);
+  const lpRafRef = useRef<number>(0);
+  const lpCaptureCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lpLastBlobUrlRef = useRef<string | null>(null);
+  const lpWsUrlRef = useRef<string>('');
+
   // Pre-fill greeting line whenever persona changes (if user hasn't typed custom text)
   useEffect(() => {
     const name = persona?.name || '小助手';
@@ -189,6 +214,28 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
   useEffect(() => {
     void refreshMeta();
   }, [refreshMeta, offlineEngineSyncTick]);
+
+  // Probe LivePortrait Colab GPU worker health
+  const refreshLpHealth = useCallback(async () => {
+    setLpHealthLoading(true);
+    try {
+      const { health } = await api.getLivePortraitHealth();
+      setLpHealth(health);
+      if (health.baseUrl) {
+        setLpUrlInput((prev) => prev || health.baseUrl);
+      }
+    } catch {
+      // ignore initial probe error
+    } finally {
+      setLpHealthLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'liveportrait') {
+      void refreshLpHealth();
+    }
+  }, [activeTab, refreshLpHealth]);
 
   // Load browser speech synthesis voices for Advanced Settings
   useEffect(() => {
@@ -260,11 +307,42 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
     setTalkLevel(0);
   }, []);
 
+  // Stop LivePortrait real-time GPU streaming cleanly
+  const stopLivePortrait = useCallback(() => {
+    if (lpRafRef.current) {
+      window.cancelAnimationFrame(lpRafRef.current);
+      lpRafRef.current = 0;
+    }
+    if (lpWsRef.current) {
+      try {
+        lpWsRef.current.close();
+      } catch {
+        // ignore
+      }
+      lpWsRef.current = null;
+    }
+    if (lpStreamRef.current) {
+      lpStreamRef.current.getTracks().forEach((t) => t.stop());
+      lpStreamRef.current = null;
+    }
+    if (lpVideoRef.current) {
+      lpVideoRef.current.srcObject = null;
+    }
+    setLpRunning(false);
+    setLpConnecting(false);
+    setLpStats({ fps: 0, inferMs: 0 });
+  }, []);
+
   // Cleanup all live drivers on unmount
   useEffect(() => {
     return () => {
       stopWebcam();
       stopTalking();
+      stopLivePortrait();
+      if (lpLastBlobUrlRef.current) {
+        URL.revokeObjectURL(lpLastBlobUrlRef.current);
+        lpLastBlobUrlRef.current = null;
+      }
       if (landmarkerRef.current?.close) {
         try {
           landmarkerRef.current.close();
@@ -273,7 +351,7 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
         }
       }
     };
-  }, [stopWebcam, stopTalking]);
+  }, [stopWebcam, stopTalking, stopLivePortrait]);
 
   // Switch tabs safely (stop camera/audio if leaving their tab, keep advanced collapsed)
   const handleSelectTab = (next: OpenLabTab) => {
@@ -282,6 +360,9 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
     }
     if (next !== 'talking' && talkPlaying) {
       stopTalking();
+    }
+    if (next !== 'liveportrait' && lpRunning) {
+      stopLivePortrait();
     }
     setActiveTab(next);
     setAdvancedOpen(false);
@@ -468,6 +549,256 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
       }
     };
   }, [webcamRunning, activeTab]);
+
+  // Start / Stop LivePortrait Real-Time Photorealistic Avatar
+  const handleSaveLpUrl = async () => {
+    setLpSavingUrl(true);
+    setLpError(null);
+    try {
+      const { health } = await api.saveLivePortraitConfig(lpUrlInput.trim());
+      setLpHealth(health);
+      if (health.reachable) {
+        onNotify(`已连接 LivePortrait GPU 服务（${health.gpu || 'GPU'}）`);
+      } else {
+        onNotify(health.error || '地址已保存，但服务暂未就绪');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '保存 LivePortrait 地址失败';
+      setLpError(msg);
+      onNotify(msg);
+    } finally {
+      setLpSavingUrl(false);
+    }
+  };
+
+  const handleToggleLivePortrait = async () => {
+    if (lpRunning || lpConnecting) {
+      stopLivePortrait();
+      return;
+    }
+    if (!persona) {
+      onNotify('请先选择一位人设角色');
+      return;
+    }
+    setLpError(null);
+    setLpConnecting(true);
+
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error('当前浏览器不支持摄像头访问');
+      }
+      // 1. Pre-extract persona face appearance features on Colab GPU
+      const { prepared } = await api.prepareLivePortraitPersona(persona.id);
+      lpWsUrlRef.current = prepared.wsUrl;
+
+      // 2. Open local webcam
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 480 }, height: { ideal: 480 }, facingMode: 'user' },
+        audio: false,
+      });
+      lpStreamRef.current = stream;
+      setLpRunning(true);
+      setLpConnecting(false);
+      onNotify(`已预加载「${prepared.personaName}」真人外观（${prepared.timingMs}ms），开始实时驱动`);
+    } catch (err) {
+      stopLivePortrait();
+      const msg = err instanceof Error ? err.message : '启动实时真人分身失败';
+      setLpError(msg);
+      onNotify(msg);
+    }
+  };
+
+  // Live WebSocket frame pump (runs cleanly AFTER <video ref={lpVideoRef}> commits to DOM)
+  useEffect(() => {
+    if (!lpRunning || activeTab !== 'liveportrait') return;
+    const video = lpVideoRef.current;
+    const stream = lpStreamRef.current;
+    const wsUrl = lpWsUrlRef.current;
+    if (!video || !stream || !wsUrl) return;
+
+    let cancelled = false;
+    let inFlight = false;
+    let lastSendMs = 0;
+    let framesInWindow = 0;
+    let windowStartMs = performance.now();
+    let latestInferMs = 0;
+
+    if (!lpCaptureCanvasRef.current) {
+      const c = document.createElement('canvas');
+      c.width = 256;
+      c.height = 256;
+      lpCaptureCanvasRef.current = c;
+    }
+    const captureCanvas = lpCaptureCanvasRef.current;
+    const captureCtx = captureCanvas.getContext('2d');
+
+    video.srcObject = stream;
+    void video.play().catch(() => {});
+
+    const ws = new WebSocket(wsUrl);
+    ws.binaryType = 'arraybuffer';
+    lpWsRef.current = ws;
+
+    ws.onopen = () => {
+      if (cancelled) return;
+      ws.send(
+        JSON.stringify({
+          type: 'config',
+          drivingMultiplier: lpDrivingMult,
+          followHeadPose: lpFollowHead,
+          pasteBack: lpPasteBack,
+          maxEdge: lpMaxEdge,
+          jpegQuality: 84,
+        })
+      );
+    };
+
+    ws.onmessage = (evt) => {
+      if (cancelled) return;
+      if (typeof evt.data === 'string') {
+        try {
+          const msg = JSON.parse(evt.data) as { type?: string; message?: string };
+          if (msg.type === 'error' && msg.message) {
+            setLpError(msg.message);
+            inFlight = false;
+          }
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      if (evt.data instanceof ArrayBuffer && evt.data.byteLength > 4) {
+        inFlight = false;
+        const view = new DataView(evt.data);
+        latestInferMs = view.getUint32(0, true);
+        const jpegBlob = new Blob([evt.data.slice(4)], { type: 'image/jpeg' });
+        const nextUrl = URL.createObjectURL(jpegBlob);
+        if (lpLastBlobUrlRef.current) {
+          URL.revokeObjectURL(lpLastBlobUrlRef.current);
+        }
+        lpLastBlobUrlRef.current = nextUrl;
+        setLpFrameUrl(nextUrl);
+
+        framesInWindow += 1;
+        const now = performance.now();
+        if (now - windowStartMs >= 800) {
+          const fps = Math.round((framesInWindow * 1000) / Math.max(1, now - windowStartMs));
+          setLpStats({ fps, inferMs: latestInferMs });
+          framesInWindow = 0;
+          windowStartMs = now;
+        }
+      }
+    };
+
+    ws.onerror = () => {
+      if (!cancelled) {
+        setLpError('与 Colab LivePortrait 实时连接中断，请检查服务是否在线');
+      }
+    };
+
+    ws.onclose = () => {
+      if (!cancelled) {
+        inFlight = false;
+      }
+    };
+
+    const pump = () => {
+      if (cancelled) return;
+      lpRafRef.current = window.requestAnimationFrame(pump);
+
+      if (ws.readyState !== WebSocket.OPEN || !captureCtx) return;
+      const now = performance.now();
+      // Backpressure: wait for previous GPU frame (with 2.5s watchdog)
+      if (inFlight && now - lastSendMs < 2500) return;
+      if (now - lastSendMs < 35) return;
+      if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0 || video.paused) {
+        return;
+      }
+
+      // Center-square crop from webcam onto 256x256 canvas
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      const side = Math.min(vw, vh);
+      const sx = (vw - side) * 0.5;
+      const sy = (vh - side) * 0.5;
+      captureCtx.drawImage(video, sx, sy, side, side, 0, 0, 256, 256);
+
+      inFlight = true;
+      lastSendMs = now;
+      captureCanvas.toBlob(
+        (blob) => {
+          if (!blob || cancelled || ws.readyState !== WebSocket.OPEN) {
+            inFlight = false;
+            return;
+          }
+          void blob.arrayBuffer().then((buf) => {
+            if (!cancelled && ws.readyState === WebSocket.OPEN) {
+              ws.send(buf);
+            } else {
+              inFlight = false;
+            }
+          });
+        },
+        'image/jpeg',
+        0.72
+      );
+    };
+
+    lpRafRef.current = window.requestAnimationFrame(pump);
+
+    return () => {
+      cancelled = true;
+      if (lpRafRef.current) {
+        window.cancelAnimationFrame(lpRafRef.current);
+        lpRafRef.current = 0;
+      }
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    };
+  }, [lpRunning, activeTab]);
+
+  // Push live config changes over open WebSocket without reconnecting
+  useEffect(() => {
+    const ws = lpWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(
+      JSON.stringify({
+        type: 'config',
+        drivingMultiplier: lpDrivingMult,
+        followHeadPose: lpFollowHead,
+        pasteBack: lpPasteBack,
+        maxEdge: lpMaxEdge,
+      })
+    );
+  }, [lpDrivingMult, lpFollowHead, lpPasteBack, lpMaxEdge]);
+
+  const handleCalibrateLp = () => {
+    const ws = lpWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'calibrate' }));
+      onNotify('已重新校准自然表情零位');
+    }
+  };
+
+  const handleSnapshotLp = () => {
+    if (!lpFrameUrl) return;
+    fetch(lpFrameUrl)
+      .then((r) => r.blob())
+      .then((blob) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === 'string') {
+            setLpSnapshotUrl(reader.result);
+            onNotify('已定格保存当前实时真人帧');
+          }
+        };
+        reader.readAsDataURL(blob);
+      })
+      .catch(() => {});
+  };
 
   // Start Text-to-Speech Lip-Sync Talking Avatar
   const handleStartTtsTalk = () => {
@@ -773,6 +1104,16 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === 'liveportrait'}
+            className={`open-lab-tab ${activeTab === 'liveportrait' ? 'active' : ''}`}
+            onClick={() => handleSelectTab('liveportrait')}
+            data-testid="open-lab-tab-liveportrait"
+          >
+            实时真人分身<span className="open-lab-tab-badge">GPU</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === 'talking'}
             className={`open-lab-tab ${activeTab === 'talking' ? 'active' : ''}`}
             onClick={() => handleSelectTab('talking')}
@@ -793,9 +1134,9 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
         </nav>
       </header>
 
-      {/* 主体双栏：左 60fps 实时 3D 视口 + 右单目标操作与结果区 */}
+      {/* 主体双栏：左 60fps 实时 3D 视口（或实时真人分身画布）+ 右单目标操作与结果区 */}
       <div className="open-lab-body">
-        {!metaLoading && meta && !meta.ready ? (
+        {activeTab !== 'liveportrait' && !metaLoading && meta && !meta.ready ? (
           <div className="open-lab-empty-card">
             <h3>本地离线 3D 骨架尚未准备就绪</h3>
             <p>
@@ -813,82 +1154,146 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
           </div>
         ) : (
           <>
-            {/* 左侧：共享 60fps Three.js 实时 3D 画布 */}
+            {/* 左侧：共享 60fps Three.js 实时 3D 画布 / 实时真人分身画布 */}
             <section className="open-lab-stage-pane">
               <div className="open-lab-stage-card">
-                <GnmThreeViewport
-                  ref={viewportRef}
-                  glbUrl={meta?.ready ? meta.glbUrl : null}
-                  shaderMode={shaderMode}
-                  expressionWeights={activeExpressionWeights}
-                  drivenPoseDeg={activeDrivenPose}
-                  enableIdleAlive={!webcamRunning && !webcamFrozen && !talkPlaying}
-                  onCameraPoseChange={setCameraPose}
-                  onLoaded={({ targetNames }) => setLoadedTargetNames(targetNames)}
-                  onError={onNotify}
-                />
-
-                {/* 顶部轻量视角读数 + 复位 */}
-                <div className="open-lab-stage-hud">
-                  <span className="open-lab-hud-chip">
-                    左右 {effectivePose.yawDeg > 0 ? `+${effectivePose.yawDeg}` : effectivePose.yawDeg}° · 俯仰{' '}
-                    {effectivePose.pitchDeg > 0 ? `+${effectivePose.pitchDeg}` : effectivePose.pitchDeg}°
-                  </span>
-                  <button
-                    type="button"
-                    className="open-lab-hud-reset"
-                    onClick={() => viewportRef.current?.resetCamera()}
-                    title="重置视角到正面"
-                  >
-                    回正面
-                  </button>
-                </div>
-
-                {/* 摄像头模式右上角镜像小窗 */}
-                {activeTab === 'webcam' && webcamRunning && (
-                  <div className="open-lab-webcam-pip">
-                    <video
-                      ref={videoRef}
-                      autoPlay
-                      playsInline
-                      muted
-                      className={webcamMirror ? 'is-mirrored' : ''}
-                    />
-                    <span className="open-lab-pip-tag">
-                      {webcamFrozen
-                        ? '已定格'
-                        : webcamTrackState === 'tracking'
-                          ? '已锁定人脸'
-                          : webcamTrackState === 'no-face'
-                            ? '未检测到人脸'
-                            : '等待画面…'}
-                    </span>
-                  </div>
-                )}
-
-                {/* 说话模式底部极简声波进度条 */}
-                {activeTab === 'talking' && talkPlaying && (
-                  <div className="open-lab-talk-meter" aria-hidden="true">
-                    <span className="open-lab-talk-dot" />
-                    <span>
-                      {talkSource === 'tts'
-                        ? '正在朗读并同步唇舌动画…'
-                        : talkSource === 'mic'
-                          ? '正在收听麦克风实时跟口型…'
-                          : '正在按音频节奏同步口型…'}
-                    </span>
-                    <div className="open-lab-talk-bar">
-                      <div
-                        className="open-lab-talk-fill"
-                        style={{ width: `${Math.round(Math.min(1, talkLevel) * 100)}%` }}
-                      />
+                {activeTab === 'liveportrait' ? (
+                  <>
+                    <div className="open-lab-lp-stage" data-testid="open-lab-lp-stage">
+                      {lpRunning && lpFrameUrl ? (
+                        <img
+                          className="open-lab-lp-frame"
+                          src={lpFrameUrl}
+                          alt="实时真人分身画面"
+                        />
+                      ) : meta?.portraitUrl || persona?.coverImageUrl ? (
+                        <>
+                          <img
+                            className="open-lab-lp-frame"
+                            src={meta?.portraitUrl || persona?.coverImageUrl}
+                            alt={persona?.name || '人设锁脸照'}
+                          />
+                          <span className="open-lab-lp-standby-pill">
+                            {lpConnecting
+                              ? '正在把人设外观载入 A100/GPU 显存…'
+                              : lpRunning
+                                ? '已接通，等待首帧真人画面回传…'
+                                : '待机中 · 点击右侧「开启实时真人分身」立刻驱动'}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="open-lab-lp-standby-pill">
+                          请先选择已完成锁脸定妆的人设角色
+                        </span>
+                      )}
                     </div>
-                  </div>
-                )}
 
-                <div className="open-lab-stage-hint">
-                  鼠标左键拖拽旋转 · 滚轮缩放 · 实时 60fps 本地 WebGL 渲染（零算力消耗）
-                </div>
+                    {/* 顶部实时帧率与 GPU 状态 HUD */}
+                    <div className="open-lab-stage-hud">
+                      <span className="open-lab-hud-chip">
+                        {lpRunning
+                          ? `${lpStats.fps} FPS · GPU ${lpStats.inferMs}ms`
+                          : lpHealth?.reachable
+                            ? `在线 · ${lpHealth.gpu || 'GPU Ready'}`
+                            : '未连接 GPU Worker'}
+                      </span>
+                    </div>
+
+                    {/* 右上角本人摄像头镜像小窗 */}
+                    {lpRunning && (
+                      <div className="open-lab-webcam-pip">
+                        <video
+                          ref={lpVideoRef}
+                          autoPlay
+                          playsInline
+                          muted
+                          className="is-mirrored"
+                        />
+                        <span className="open-lab-pip-tag">实时驱动中</span>
+                      </div>
+                    )}
+
+                    <div className="open-lab-stage-hint">
+                      LivePortrait PyTorch FP16 实时神经渲染 · 完整保留人设真实发丝、肤质、服饰与背景光影
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <GnmThreeViewport
+                      ref={viewportRef}
+                      glbUrl={meta?.ready ? meta.glbUrl : null}
+                      shaderMode={shaderMode}
+                      expressionWeights={activeExpressionWeights}
+                      drivenPoseDeg={activeDrivenPose}
+                      enableIdleAlive={!webcamRunning && !webcamFrozen && !talkPlaying}
+                      onCameraPoseChange={setCameraPose}
+                      onLoaded={({ targetNames }) => setLoadedTargetNames(targetNames)}
+                      onError={onNotify}
+                    />
+
+                    {/* 顶部轻量视角读数 + 复位 */}
+                    <div className="open-lab-stage-hud">
+                      <span className="open-lab-hud-chip">
+                        左右 {effectivePose.yawDeg > 0 ? `+${effectivePose.yawDeg}` : effectivePose.yawDeg}° · 俯仰{' '}
+                        {effectivePose.pitchDeg > 0 ? `+${effectivePose.pitchDeg}` : effectivePose.pitchDeg}°
+                      </span>
+                      <button
+                        type="button"
+                        className="open-lab-hud-reset"
+                        onClick={() => viewportRef.current?.resetCamera()}
+                        title="重置视角到正面"
+                      >
+                        回正面
+                      </button>
+                    </div>
+
+                    {/* 摄像头模式右上角镜像小窗 */}
+                    {activeTab === 'webcam' && webcamRunning && (
+                      <div className="open-lab-webcam-pip">
+                        <video
+                          ref={videoRef}
+                          autoPlay
+                          playsInline
+                          muted
+                          className={webcamMirror ? 'is-mirrored' : ''}
+                        />
+                        <span className="open-lab-pip-tag">
+                          {webcamFrozen
+                            ? '已定格'
+                            : webcamTrackState === 'tracking'
+                              ? '已锁定人脸'
+                              : webcamTrackState === 'no-face'
+                                ? '未检测到人脸'
+                                : '等待画面…'}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* 说话模式底部极简声波进度条 */}
+                    {activeTab === 'talking' && talkPlaying && (
+                      <div className="open-lab-talk-meter" aria-hidden="true">
+                        <span className="open-lab-talk-dot" />
+                        <span>
+                          {talkSource === 'tts'
+                            ? '正在朗读并同步唇舌动画…'
+                            : talkSource === 'mic'
+                              ? '正在收听麦克风实时跟口型…'
+                              : '正在按音频节奏同步口型…'}
+                        </span>
+                        <div className="open-lab-talk-bar">
+                          <div
+                            className="open-lab-talk-fill"
+                            style={{ width: `${Math.round(Math.min(1, talkLevel) * 100)}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="open-lab-stage-hint">
+                      鼠标左键拖拽旋转 · 滚轮缩放 · 实时 60fps 本地 WebGL 渲染（零算力消耗）
+                    </div>
+                  </>
+                )}
               </div>
             </section>
 
@@ -1149,6 +1554,202 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
                       </div>
                     )}
                   </div>
+                </div>
+              )}
+
+              {/* 模式 2.5：实时真人分身（LivePortrait Colab GPU WebSocket） */}
+              {activeTab === 'liveportrait' && (
+                <div className="open-lab-panel">
+                  <div className="open-lab-panel-head">
+                    <h3>跟真人视频一样，实时驱动人设高清照</h3>
+                    <p>
+                      把你的摄像头表情和转头实时推给 Colab GPU（LivePortrait FP16），完整保留人设真实头发、肤质、服装与环境光影。
+                    </p>
+                  </div>
+
+                  <div className={`open-lab-lp-status-box ${lpHealth?.reachable ? 'online' : ''}`}>
+                    <span>
+                      {lpHealthLoading
+                        ? '正在检测 Colab GPU 实时服务…'
+                        : lpHealth?.reachable
+                          ? `GPU 在线：${lpHealth.gpu || 'CUDA GPU'}`
+                          : '尚未连上 Colab LivePortrait 服务'}
+                    </span>
+                    <button
+                      type="button"
+                      className="open-lab-link-btn"
+                      onClick={() => void refreshLpHealth()}
+                    >
+                      刷新状态
+                    </button>
+                  </div>
+
+                  {!lpHealth?.reachable && (
+                    <div className="open-lab-lp-config-row">
+                      <input
+                        type="text"
+                        className="open-lab-input"
+                        value={lpUrlInput}
+                        onChange={(e) => setLpUrlInput(e.target.value)}
+                        placeholder="粘贴 Colab 输出的 https://xxxx.trycloudflare.com"
+                      />
+                      <button
+                        type="button"
+                        className="open-lab-secondary-btn"
+                        disabled={lpSavingUrl || !lpUrlInput.trim()}
+                        onClick={() => void handleSaveLpUrl()}
+                      >
+                        {lpSavingUrl ? '连接中…' : '连接'}
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="open-lab-primary-actions">
+                    <button
+                      type="button"
+                      className="open-lab-primary-btn"
+                      disabled={lpConnecting || !persona || !lpHealth?.reachable}
+                      onClick={() => void handleToggleLivePortrait()}
+                      data-testid="open-lab-lp-toggle-btn"
+                    >
+                      {lpConnecting
+                        ? '正在载入人设到 GPU 显存…'
+                        : lpRunning
+                          ? '停止实时分身'
+                          : '开启实时真人分身'}
+                    </button>
+
+                    {lpRunning && (
+                      <>
+                        <button
+                          type="button"
+                          className="open-lab-secondary-btn"
+                          onClick={handleCalibrateLp}
+                        >
+                          校准表情零位
+                        </button>
+                        <button
+                          type="button"
+                          className="open-lab-secondary-btn"
+                          disabled={!lpFrameUrl}
+                          onClick={handleSnapshotLp}
+                        >
+                          定格抓拍
+                        </button>
+                      </>
+                    )}
+                  </div>
+
+                  {lpError && <div className="open-lab-inline-alert">{lpError}</div>}
+
+                  {/* 默认折叠的高级设置 */}
+                  <div className="open-lab-advanced">
+                    <button
+                      type="button"
+                      className="open-lab-advanced-toggle"
+                      onClick={() => setAdvancedOpen((v) => !v)}
+                      aria-expanded={advancedOpen}
+                    >
+                      <span>高级设置（表情力度 / 画质 / 转头跟随 / GPU 地址）</span>
+                      <span>{advancedOpen ? '收起' : '展开'}</span>
+                    </button>
+                    {advancedOpen && (
+                      <div className="open-lab-advanced-body">
+                        <label className="open-lab-slider-item">
+                          <span className="open-lab-slider-head">
+                            <span>表情驱动强度</span>
+                            <span>{lpDrivingMult.toFixed(2)}×</span>
+                          </span>
+                          <input
+                            type="range"
+                            min={0.5}
+                            max={1.5}
+                            step={0.05}
+                            value={lpDrivingMult}
+                            onChange={(e) => setLpDrivingMult(Number(e.target.value))}
+                          />
+                        </label>
+                        <label className="open-lab-checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={lpFollowHead}
+                            onChange={(e) => setLpFollowHead(e.target.checked)}
+                          />
+                          <span>跟随头部左右转动与点头</span>
+                        </label>
+                        <label className="open-lab-checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={lpPasteBack}
+                            onChange={(e) => setLpPasteBack(e.target.checked)}
+                          />
+                          <span>无缝融合回原图头发与背景</span>
+                        </label>
+                        <div className="open-lab-adv-block">
+                          <label className="open-lab-adv-label">实时画面清晰度</label>
+                          <div className="open-lab-chip-row compact">
+                            {[
+                              { v: 512, label: '512px 流畅' },
+                              { v: 640, label: '640px 均衡' },
+                              { v: 800, label: '800px 超清' },
+                            ].map((opt) => (
+                              <button
+                                key={opt.v}
+                                type="button"
+                                className={`open-lab-chip small ${lpMaxEdge === opt.v ? 'active' : ''}`}
+                                onClick={() => setLpMaxEdge(opt.v)}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="open-lab-adv-block">
+                          <label className="open-lab-adv-label">Colab Worker 服务地址</label>
+                          <div className="open-lab-lp-config-row">
+                            <input
+                              type="text"
+                              className="open-lab-input"
+                              value={lpUrlInput}
+                              onChange={(e) => setLpUrlInput(e.target.value)}
+                              placeholder="https://xxxx.trycloudflare.com"
+                            />
+                            <button
+                              type="button"
+                              className="open-lab-secondary-btn"
+                              disabled={lpSavingUrl}
+                              onClick={() => void handleSaveLpUrl()}
+                            >
+                              保存
+                            </button>
+                          </div>
+                          <pre className="open-lab-lp-code">
+                            colab run -s liveportrait scripts/colab-deploy-liveportrait-worker.py
+                          </pre>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {lpSnapshotUrl && (
+                    <div className="open-lab-result-card">
+                      <div className="open-lab-result-head">
+                        <span>实时真人抓拍</span>
+                        <a
+                          className="open-lab-link-btn"
+                          href={lpSnapshotUrl}
+                          download={`${sanitizeArchiveFilename(persona?.name || 'avatar')}-live.jpg`}
+                        >
+                          下载抓拍照
+                        </a>
+                      </div>
+                      <img
+                        className="open-lab-shoot-main"
+                        src={lpSnapshotUrl}
+                        alt="LivePortrait 实时抓拍照"
+                      />
+                    </div>
+                  )}
                 </div>
               )}
 
