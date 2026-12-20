@@ -77,6 +77,11 @@ import {
   getPersonaGnmIdentityPack,
   getPersonaGnmIdentityVectorOffline,
 } from '../gnmLab/gnmIdentityPackService.js';
+import {
+  findPersonaLocalObjPath,
+  inspectOfflineEngineStatus,
+  resolveOfflineFirstMoldPrior,
+} from '../gnmLab/gnmOfflineMoldHub.js';
 import { evaluatePhotoShoot3dPoseDiversity } from '../gnmLab/gnmPoseDiversityQa.js';
 import {
   callGnmAnalyzePose,
@@ -3243,6 +3248,9 @@ export async function adjustPhotoShootCandidateExpression(
   let mode: 'gnm_3d_online' | 'offline_local' = 'offline_local';
   let prompt = '';
   let tweakOverlayHash = '';
+  let targetYaw = clampDeg(presetCfg.yawDelta, -55, 55);
+  let targetPitch = clampDeg(presetCfg.pitchDelta, -25, 25);
+  let targetRoll = clampDeg(presetCfg.rollDelta, -18, 18);
 
   const offlineVector = persona
     ? getPersonaGnmIdentityVectorOffline(persona.id, labDir)
@@ -3280,9 +3288,9 @@ export async function adjustPhotoShootCandidateExpression(
           // 反推原图姿态失败时以 0° 为基准叠加增量
         }
 
-        const targetYaw = clampDeg(basePose.yaw + presetCfg.yawDelta, -55, 55);
-        const targetPitch = clampDeg(basePose.pitch + presetCfg.pitchDelta, -25, 25);
-        const targetRoll = clampDeg(basePose.roll + presetCfg.rollDelta, -18, 18);
+        targetYaw = clampDeg(basePose.yaw + presetCfg.yawDelta, -55, 55);
+        targetPitch = clampDeg(basePose.pitch + presetCfg.pitchDelta, -25, 25);
+        targetRoll = clampDeg(basePose.roll + presetCfg.rollDelta, -18, 18);
 
         const rendered = await renderPriorFn(
           {
@@ -3342,7 +3350,74 @@ export async function adjustPhotoShootCandidateExpression(
         }
       }
     } catch {
-      // 在线 3D 增量失败时自动无缝回退至离线约束重绘模式
+      // 在线 3D 增量失败时自动无缝回退至本地 CPU 3D 离线引擎 / 离线约束重绘模式
+    }
+  }
+
+  // 在线 L4 不可达或渲染失败时：优先调用本地 CPU 3D 离线引擎（.obj / 21 表情离线骨架）生成精准 3D 角度/表情先验
+  if (!prompt) {
+    const offlineStatus = inspectOfflineEngineStatus(labDir, false);
+    const hasLocal3dEngine =
+      offlineStatus.rigReady || Boolean(findPersonaLocalObjPath(labDir, persona?.id));
+    if (hasLocal3dEngine) {
+      try {
+        const resolved = await resolveOfflineFirstMoldPrior(
+          {
+            labDir,
+            personaId: persona?.id,
+            expressionPreset: presetCfg.gnmExpressionPreset,
+            expressionIntensity: presetCfg.expressionIntensity,
+            yawDeg: targetYaw,
+            pitchDeg: targetPitch,
+            rollDeg: targetRoll,
+            eyeYawDeg: presetCfg.eyeYawDelta,
+            eyePitchDeg: presetCfg.eyePitchDelta,
+            moldMode: 'auto-offline',
+            remoteOnline: false,
+            width: 512,
+            height: 640,
+          },
+          { fetchFn: deps.gnmFetchFn, tunnelFile: deps.gnmTunnelFile }
+        );
+
+        const stamp = `ps-tweak-offline-${crypto.randomUUID().slice(0, 8)}`;
+        const priorTags: string[] = [];
+        if (resolved.clayPng && referenceUrls.length < MAX_PHOTO_SHOOT_REFERENCE_SLOTS) {
+          const clayUrl = savePhotoShootPriorBinary(labDir, `${stamp}-clay.png`, resolved.clayPng);
+          referenceUrls.push(clayUrl);
+          priorTags.push(`<Picture ${referenceUrls.length}>`);
+        }
+        if (resolved.depthPng && referenceUrls.length < MAX_PHOTO_SHOOT_REFERENCE_SLOTS) {
+          const depthUrl = savePhotoShootPriorBinary(
+            labDir,
+            `${stamp}-depth.png`,
+            resolved.depthPng
+          );
+          referenceUrls.push(depthUrl);
+          priorTags.push(`<Picture ${referenceUrls.length}>`);
+        }
+
+        if (priorTags.length > 0) {
+          const tpl = renderPhotoShootOverlayTemplateFromDisk({
+            scope: 'expression-tweak',
+            templateName: 'photo-expression-tweak-3d',
+            overlayDir,
+            slots: {
+              TWEAK_INSTRUCTION: presetCfg.instructionEn,
+              FACE_LOCK_TAG: faceLockTag,
+              PRIOR_TAGS: priorTags.join(' and '),
+              TARGET_YAW: String(targetYaw),
+              TARGET_PITCH: String(targetPitch),
+              TARGET_ROLL: String(targetRoll),
+            },
+          });
+          prompt = tpl.prompt;
+          tweakOverlayHash = tpl.overlaySignature;
+          mode = 'offline_local';
+        }
+      } catch {
+        // 本地 3D 离线渲染异常时继续回退至离线包/纯约束重绘
+      }
     }
   }
 

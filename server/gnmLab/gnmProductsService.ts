@@ -20,6 +20,7 @@ import type {
   ProviderSettings,
 } from '../types.js';
 import { renderGnmLabPromptFromDisk, type GnmLabTemplateName } from './gnmPromptOverlay.js';
+import { getPersonaGnmIdentityPack } from './gnmIdentityPackService.js';
 import {
   ensurePersonaGnmIdentity,
   findPersonaFaceLockImageUrl,
@@ -38,7 +39,6 @@ import {
 } from './gnmOfflineMoldHub.js';
 import {
   callGnmFitIdentity,
-  callGnmRenderPrior,
   callGnmTransferPose,
   getLastKnownGnmRemoteOnline,
   type GnmFaceMetrics,
@@ -300,6 +300,7 @@ export interface GnmMirrorViewItem {
   pitchDeg: number;
   imageUrl: string;
   clayUrl: string;
+  moldSource?: ResolvedMoldSource;
 }
 
 export interface GnmMirrorSessionRecord {
@@ -314,6 +315,7 @@ export interface GnmMirrorSessionRecord {
   faceMetrics: GnmFaceMetrics;
   views: GnmMirrorViewItem[];
   tonyCardUrl: string;
+  moldSourceSummary?: string;
   modelLabel?: string;
   timingSec: number;
   createdAt: string;
@@ -2190,55 +2192,6 @@ function escapeXml(str: string): string {
 function bufToDataUri(buf: Buffer): string {
   const mime = buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xd8 ? 'image/jpeg' : 'image/png';
   return `data:${mime};base64,${buf.toString('base64')}`;
-}
-
-async function resolveSubjectForProduct(
-  params: { personaId?: string; selfieDataUrl?: string; subjectName?: string },
-  deps: GnmLabDeps
-): Promise<{
-  personaId?: string;
-  subjectLabel: string;
-  sourceImageUrl: string;
-  sourceImageDataUriOrUrl: string;
-  identity: number[];
-  faceMetrics: GnmFaceMetrics;
-}> {
-  const labDir = deps.labDir || GNM_LAB_DIR;
-  if (params.selfieDataUrl && params.selfieDataUrl.trim()) {
-    const clean = params.selfieDataUrl.trim();
-    const match = clean.match(/^data:image\/([a-zA-Z0-9.+-]+);base64,(.+)$/);
-    if (!match) {
-      throw new Error('自拍图片格式无效，请上传 PNG/JPG 照片');
-    }
-    const rawBuf = Buffer.from(match[2]!, 'base64');
-    const ext = match[1]?.includes('png') ? 'png' : 'jpg';
-    const selfieName = `selfie-${crypto.randomUUID().slice(0, 8)}.${ext}`;
-    const selfieUrl = saveLabFile(labDir, 'selfies', selfieName, rawBuf);
-    const fitResp = await callGnmFitIdentity(
-      { imageBase64: await compactToJpegB64(rawBuf, 896), quality: 'fast' },
-      { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
-    );
-    return {
-      subjectLabel: (params.subjectName || '').trim() || '我的自拍',
-      sourceImageUrl: selfieUrl,
-      sourceImageDataUriOrUrl: clean,
-      identity: fitResp.identity,
-      faceMetrics: fitResp.faceMetrics || DEFAULT_FACE_METRICS,
-    };
-  }
-
-  if (!params.personaId) {
-    throw new Error('请选择一位数字人或上传一张正面自拍');
-  }
-  const prof = await ensurePersonaGnmIdentity(params.personaId, deps);
-  return {
-    personaId: prof.personaId,
-    subjectLabel: prof.personaName,
-    sourceImageUrl: prof.sourceImageUrl,
-    sourceImageDataUriOrUrl: prof.sourceImageUrl,
-    identity: prof.identity,
-    faceMetrics: prof.faceMetrics || DEFAULT_FACE_METRICS,
-  };
 }
 
 async function resolvePartnerForSticker(
@@ -5067,7 +5020,126 @@ export function deleteGnmStickerPack(
   return { ok: true, packId };
 }
 
-/** 产品 B：3D 多角度形象魔镜（正面 0° + 左 30° + 右 45° 三视角 + 托尼沟通卡） */
+async function resolveSubjectOfflineFirstForMirror(
+  params: { personaId?: string; selfieDataUrl?: string; subjectName?: string },
+  deps: GnmLabDeps
+): Promise<{
+  personaId?: string;
+  subjectLabel: string;
+  sourceImageUrl: string;
+  sourceImageDataUriOrUrl: string;
+  identity?: number[];
+  faceMetrics: GnmFaceMetrics;
+  remoteReachable: boolean;
+}> {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const offlineStatus = inspectOfflineEngineStatus(labDir, false);
+  const localEngineCanCover = offlineStatus.rigReady || offlineStatus.staticMoldCount > 0;
+  const hasExplicitFit = Boolean(deps.fitIdentityFn);
+  const fitIdentity = deps.fitIdentityFn ?? callGnmFitIdentity;
+
+  if (params.selfieDataUrl && params.selfieDataUrl.trim()) {
+    const clean = params.selfieDataUrl.trim();
+    const match = clean.match(/^data:image\/([a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (!match) {
+      throw new Error('自拍图片格式无效，请上传 PNG/JPG 照片');
+    }
+    const rawBuf = Buffer.from(match[2]!, 'base64');
+    const ext = match[1]?.includes('png') ? 'png' : 'jpg';
+    const selfieName = `selfie-${crypto.randomUUID().slice(0, 8)}.${ext}`;
+    const selfieUrl = saveLabFile(labDir, 'selfies', selfieName, rawBuf);
+    const subjectLabel = (params.subjectName || '').trim() || '我的自拍';
+
+    if (hasExplicitFit || (!localEngineCanCover && getLastKnownGnmRemoteOnline())) {
+      try {
+        const fitResp = await fitIdentity(
+          { imageBase64: await compactToJpegB64(rawBuf, 896), quality: 'fast' },
+          { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
+        );
+        return {
+          subjectLabel,
+          sourceImageUrl: selfieUrl,
+          sourceImageDataUriOrUrl: clean,
+          identity: fitResp.identity,
+          faceMetrics: fitResp.faceMetrics || DEFAULT_FACE_METRICS,
+          remoteReachable: true,
+        };
+      } catch {
+        // Fallback smoothly to offline mirror mode
+      }
+    }
+
+    return {
+      subjectLabel,
+      sourceImageUrl: selfieUrl,
+      sourceImageDataUriOrUrl: clean,
+      identity: undefined,
+      faceMetrics: DEFAULT_FACE_METRICS,
+      remoteReachable: false,
+    };
+  }
+
+  if (!params.personaId) {
+    throw new Error('请选择一位数字人或上传一张正面自拍');
+  }
+
+  const pid = params.personaId.trim();
+  const cached = getCachedPersonaGnmIdentity(pid, labDir);
+  if (cached && cached.sourceImageUrl) {
+    return {
+      personaId: cached.personaId,
+      subjectLabel: cached.personaName,
+      sourceImageUrl: cached.sourceImageUrl,
+      sourceImageDataUriOrUrl: cached.sourceImageUrl,
+      identity: cached.identity,
+      faceMetrics: cached.faceMetrics || DEFAULT_FACE_METRICS,
+      remoteReachable: true,
+    };
+  }
+
+  const store = (deps.loadStoreFn ?? loadStore)();
+  const persona = store.personas.find((p) => p.id === pid);
+  if (!persona) {
+    throw new Error(`未找到指定角色 (${pid})`);
+  }
+  const sourceImageUrl = findPersonaFaceLockImageUrl(persona) || persona.coverImageUrl;
+  if (!sourceImageUrl) {
+    throw new Error(`角色「${persona.name}」尚无可用形象图`);
+  }
+
+  const identityPack = getPersonaGnmIdentityPack(pid, labDir);
+  const cachedFaceMetrics = identityPack?.faceMetrics || DEFAULT_FACE_METRICS;
+  const hasLocalObj = Boolean(findPersonaLocalObjPath(labDir, pid));
+
+  if (hasExplicitFit || (!localEngineCanCover && !hasLocalObj && getLastKnownGnmRemoteOnline())) {
+    try {
+      const prof = await ensurePersonaGnmIdentity(pid, deps);
+      return {
+        personaId: prof.personaId,
+        subjectLabel: prof.personaName,
+        sourceImageUrl: prof.sourceImageUrl,
+        sourceImageDataUriOrUrl: prof.sourceImageUrl,
+        identity: prof.identity,
+        faceMetrics: prof.faceMetrics || cachedFaceMetrics,
+        remoteReachable: true,
+      };
+    } catch {
+      // Fallback smoothly to offline mirror mode
+    }
+  }
+
+  return {
+    personaId: persona.id,
+    subjectLabel: persona.name,
+    sourceImageUrl,
+    sourceImageDataUriOrUrl: sourceImageUrl,
+    identity: identityPack?.identity,
+    faceMetrics: cachedFaceMetrics,
+    remoteReachable: false,
+  };
+}
+
+/** 产品 B：3D 多角度形象魔镜（正面 0° + 左 30° + 右 45° 三视角 + 托尼沟通卡 · 100% 离线可用） */
 export async function runGnmMirrorSession(
   params: {
     personaId?: string;
@@ -5096,7 +5168,7 @@ export async function runGnmMirrorSession(
     ? `${preset.instruction}. Additional specific user request: ${customNote}`
     : preset.instruction;
 
-  const subject = await resolveSubjectForProduct(params, deps);
+  const subject = await resolveSubjectOfflineFirstForMirror(params, deps);
   const sessionId = `mir-${crypto.randomUUID().slice(0, 8)}`;
 
   const viewSpecs: Array<{
@@ -5110,45 +5182,65 @@ export async function runGnmMirrorSession(
     { angleKey: 'right45', viewLabel: '右侧颜 45° 立体侧影', yawDeg: 45, pitchDeg: -2 },
   ];
 
-  // 1. 渲染同一颗本人 3D 头骨的 3 个精准同步视角模具
+  // 1. Offline-First 4 级模具解析：本地 CPU 3D 骨架 → 静态库 → 云端 L4 → 本地角度锁 → 纯图直出
   const molds: Array<{
     spec: (typeof viewSpecs)[number];
+    source: ResolvedMoldSource;
     clayUrl: string;
-    clayDataUri: string;
-    depthDataUri: string;
+    clayDataUri?: string;
+    depthDataUri?: string;
   }> = [];
 
+  let remoteReachable = subject.remoteReachable;
   for (const spec of viewSpecs) {
-    const rendered = await callGnmRenderPrior(
+    const resolved = await resolveOfflineFirstMoldPrior(
       {
-        identity: subject.identity,
+        labDir,
+        personaId: subject.personaId,
+        expressionPreset: 'HAPPY',
+        expressionIntensity: 0.35,
         yawDeg: spec.yawDeg,
         pitchDeg: spec.pitchDeg,
         rollDeg: 0,
-        expressionPreset: 'NEUTRAL',
+        moldMode: 'auto-offline',
+        identityVector: subject.identity,
+        remoteOnline: remoteReachable,
         width: 512,
         height: 640,
-        includeObj: false,
+        renderPriorFn: deps.renderPriorFn,
       },
-      { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
+      {
+        fetchFn: deps.fetchFn,
+        tunnelFile: deps.tunnelFile,
+        onRemoteFailure: () => {
+          remoteReachable = false;
+        },
+      }
     );
-    const clayBuf = Buffer.from(rendered.clayPngBase64, 'base64');
-    const depthBuf = Buffer.from(rendered.depthPngBase64, 'base64');
-    const clayUrl = saveLabFile(labDir, 'mirror', `${sessionId}-${spec.angleKey}-clay.jpg`, clayBuf);
+    const clayUrl = resolved.clayPng
+      ? saveLabFile(
+          labDir,
+          'mirror',
+          `${sessionId}-${spec.angleKey}-clay.${resolved.source === 'remote-l4' ? 'jpg' : 'png'}`,
+          resolved.clayPng
+        )
+      : '';
     molds.push({
       spec,
+      source: resolved.source,
       clayUrl,
-      clayDataUri: bufToDataUri(clayBuf),
-      depthDataUri: bufToDataUri(depthBuf),
+      clayDataUri: resolved.clayPng ? bufToDataUri(resolved.clayPng) : undefined,
+      depthDataUri: resolved.depthPng ? bufToDataUri(resolved.depthPng) : undefined,
     });
   }
 
-  // 2. 3 视角并发生成写实试镜图
+  // 2. 3 视角并发生成写实试镜图（有 3D 模具用 3 图锁骨相；无模具走纯图直出模板）
   let modelLabelUsed: string | undefined;
   const viewOutputs = await Promise.all(
     molds.map(async (m) => {
+      const hasMold = Boolean(m.clayDataUri && m.depthDataUri);
       const prompt = renderGnmLabPromptFromDisk({
-        templateName: 'gnm-mirror-3view',
+        templateName: hasMold ? 'gnm-mirror-3view' : 'gnm-mirror-3view-direct',
         slots: {
           VIEW_LABEL: m.spec.viewLabel,
           YAW_DEG: String(m.spec.yawDeg),
@@ -5158,10 +5250,13 @@ export async function runGnmMirrorSession(
         },
         overlayDir,
       });
+      const referenceUrls = hasMold
+        ? [subject.sourceImageDataUriOrUrl, m.clayDataUri!, m.depthDataUri!]
+        : [subject.sourceImageDataUriOrUrl];
       const genRes = await genImage({
         prompt,
         aspectRatio: '3:4',
-        referenceUrls: [subject.sourceImageDataUriOrUrl, m.clayDataUri, m.depthDataUri],
+        referenceUrls,
         requireAllReferences: true,
         inputFidelity: 'high',
         preferInputFidelitySupport: true,
@@ -5177,6 +5272,7 @@ export async function runGnmMirrorSession(
           pitchDeg: m.spec.pitchDeg,
           imageUrl: genRes.imageUrl,
           clayUrl: m.clayUrl,
+          moldSource: m.source,
         } satisfies GnmMirrorViewItem,
         buf,
       };
@@ -5201,6 +5297,7 @@ export async function runGnmMirrorSession(
       ? saveLabFile(labDir, 'mirror', `${sessionId}-tony-card.png`, tonyCardBuf)
       : viewOutputs[0]?.view.imageUrl || '';
 
+  const uniqueSources = Array.from(new Set(molds.map((m) => m.source)));
   const record: GnmMirrorSessionRecord = {
     id: sessionId,
     subjectLabel: subject.subjectLabel,
@@ -5213,6 +5310,7 @@ export async function runGnmMirrorSession(
     faceMetrics: subject.faceMetrics,
     views: viewOutputs.map((o) => o.view),
     tonyCardUrl,
+    moldSourceSummary: uniqueSources.join('+'),
     modelLabel: modelLabelUsed,
     timingSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
     createdAt: new Date().toISOString(),

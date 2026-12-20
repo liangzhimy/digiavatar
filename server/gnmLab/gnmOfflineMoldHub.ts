@@ -7,7 +7,7 @@ import {
   renderOfflineGnmPrior,
   type ParsedObjMesh,
 } from './gnmOfflineRenderer.js';
-import { callGnmRenderPrior } from './gnmWorkerClient.js';
+import { callGnmRenderPrior, type GnmOpenxrSummary } from './gnmWorkerClient.js';
 
 // ============================================================================
 // GNM Offline-First Mold Hub (Plan 2 + Plan 1 + 4-Tier Graceful Fallback)
@@ -78,6 +78,7 @@ export interface ResolveOfflineFirstMoldPriorParams {
   remoteOnline?: boolean;
   width?: number;
   height?: number;
+  includeObj?: boolean;
   renderPriorFn?: typeof callGnmRenderPrior;
 }
 
@@ -91,6 +92,9 @@ export interface ResolvedMoldPriorResult {
   source: ResolvedMoldSource;
   clayPng?: Buffer;
   depthPng?: Buffer;
+  normalPng?: Buffer;
+  objText?: string;
+  openxr?: GnmOpenxrSummary;
   hasExpressionLock: boolean;
   timingMs: number;
   note: string;
@@ -633,7 +637,7 @@ export async function resolveOfflineFirstMoldPrior(
           expressionIntensity: exprIntensity,
           width,
           height,
-          includeObj: false,
+          includeObj: Boolean(params.includeObj),
         },
         { fetchFn: deps.fetchFn, tunnelFile: deps.tunnelFile }
       );
@@ -641,6 +645,11 @@ export async function resolveOfflineFirstMoldPrior(
         source: 'remote-l4',
         clayPng: Buffer.from(remoteResp.clayPngBase64, 'base64'),
         depthPng: Buffer.from(remoteResp.depthPngBase64, 'base64'),
+        normalPng: remoteResp.normalPngBase64
+          ? Buffer.from(remoteResp.normalPngBase64, 'base64')
+          : undefined,
+        objText: remoteResp.objText,
+        openxr: remoteResp.openxr,
         hasExpressionLock: true,
         timingMs: Math.round((performance.now() - t0) * 10) / 10,
         note: `云端 L4 实时 3D 渲染（${exprKey}）`,

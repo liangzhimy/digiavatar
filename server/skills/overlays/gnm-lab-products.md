@@ -182,6 +182,13 @@ TRY-ON STYLING TARGET ({{CATEGORY_LABEL}}): {{TRYON_INSTRUCTION}}. Make the styl
 LIGHTING & QUALITY: Even high-CRI salon consultation studio lighting so hair layers, fringe drape, hairline, hair color sheen, makeup shading, or eyewear fit are crystal clear; medium close-up from above the full crown down to collarbones with clean headroom, minimal solid neutral top, zero text, zero watermark, single subject only.
 <!-- template:gnm-mirror-3view:end -->
 
+<!-- template:gnm-mirror-3view-direct:start -->
+High-definition realistic salon & beauty consultation studio photograph of the exact person from <Picture 1> on a clean bright neutral warm-gray studio backdrop (#ECEAE6).
+IDENTITY & VIEW ANGLE DIRECTION (HIGHEST PRIORITY): Strictly preserve <Picture 1>'s exact real facial bone structure, nose bridge, jawline, eyes, and identity while posing the head explicitly to match {{VIEW_LABEL}} (yaw {{YAW_DEG}}° where negative turns left and positive turns right, pitch {{PITCH_DEG}}°). Render completely natural living skin and hair.
+TRY-ON STYLING TARGET ({{CATEGORY_LABEL}}): {{TRYON_INSTRUCTION}}. Make the styling change look 100% physically realistic, seamlessly adapted to <Picture 1>'s true 3D head contour and side profile from this exact {{VIEW_LABEL}} perspective.
+LIGHTING & QUALITY: Even high-CRI salon consultation studio lighting so hair layers, fringe drape, hairline, hair color sheen, makeup shading, or eyewear fit are crystal clear; medium close-up from above the full crown down to collarbones with clean headroom, minimal solid neutral top, zero text, zero watermark, single subject only.
+<!-- template:gnm-mirror-3view-direct:end -->
+
 ## D. 离线 3D 角度引导 & 纯图直出通用模板（7 档画风独立规范 + 零硬编码动态拼装）
 
 ### D-1. 七档画风独立材质与渲染规范（Style Specs）
