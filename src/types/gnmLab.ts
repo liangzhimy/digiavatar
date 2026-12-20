@@ -123,10 +123,65 @@ export interface GnmPoseAnalysisRecord {
   createdAt: string;
 }
 
+export type GnmStudioPackType = 'ab-arena' | 'xhs-4shot' | 'emoji-4pack';
+
+export interface GnmStudioShotItem {
+  id: string;
+  shotTitle: string;
+  poseSummary: string;
+  yawDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+  expressionPreset: string;
+  clayUrl: string;
+  depthUrl: string;
+  guidedImageUrl: string;
+  baselineImageUrl?: string;
+  modelLabel?: string;
+}
+
+export interface GnmStudioPackRecord {
+  id: string;
+  packType: GnmStudioPackType;
+  packTitle: string;
+  personaId: string;
+  personaName: string;
+  sourceImageUrl: string;
+  sceneNote: string;
+  aspectRatio: '16:9' | '3:4' | '4:3' | '9:16' | '1:1';
+  shots: GnmStudioShotItem[];
+  savedShootId?: string;
+  timingSec: number;
+  createdAt: string;
+}
+
+export interface GnmStudioCastingRecord {
+  id: string;
+  mode: 'blend' | 'random';
+  personaIdA?: string;
+  personaNameA?: string;
+  personaIdB?: string;
+  personaNameB?: string;
+  blendWeight?: number;
+  randomSpec?: { gender: string; ethnicity: string; seed: number };
+  clayUrl: string;
+  depthUrl: string;
+  objUrl?: string;
+  portraitImageUrl: string;
+  extraNote?: string;
+  modelLabel?: string;
+  appliedPersonaId?: string;
+  appliedPersonaName?: string;
+  timingSec: number;
+  createdAt: string;
+}
+
 export interface GnmLabOverviewResponse {
   health: GnmWorkerHealth;
   identities: Record<string, GnmIdentityProfilePublic>;
   priorRenders: GnmPriorRenderRecord[];
+  studioPacks: GnmStudioPackRecord[];
+  studioCastings: GnmStudioCastingRecord[];
   videoTransfers: GnmVideoTransferRecord[];
   poseAnalyses: GnmPoseAnalysisRecord[];
 }

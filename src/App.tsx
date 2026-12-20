@@ -1352,7 +1352,7 @@ const StudioWorkspace: React.FC = () => {
                   <span className="nav-icon-well">
                     <IconSparkles size={14} />
                   </span>
-                  <span>3D 骨相实验室</span>
+                  <span>3D 导演棚</span>
                 </span>
                 <span className="sidebar-beta-pill">Beta</span>
               </button>
@@ -1538,6 +1538,19 @@ const StudioWorkspace: React.FC = () => {
             persona={activePersona}
             personas={personas}
             onSelectPersona={handleSelectPersona}
+            onShootUpserted={upsertPhotoShoot}
+            onPersonaUpserted={(savedPersona, selectNew) => {
+              setPersonas((prev) => {
+                const exists = prev.some((p) => p.id === savedPersona.id);
+                return exists
+                  ? prev.map((p) => (p.id === savedPersona.id ? savedPersona : p))
+                  : [savedPersona, ...prev];
+              });
+              if (selectNew) {
+                setActivePersonaId(savedPersona.id);
+              }
+            }}
+            onNavigateWorkspace={handleNavigateWorkspace}
             onNotify={notify}
           />
         ) : (

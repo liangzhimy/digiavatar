@@ -3,12 +3,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
 import { GNM_LAB_DIR, OVERLAYS_DIR } from '../paths.js';
-import { getEffectiveSettings, loadStore } from '../store.js';
+import {
+  createPersonaEntity,
+  getEffectiveSettings,
+  loadStore,
+  mutateStore,
+} from '../store.js';
 import {
   generateImageWithProvider,
   loadImageUrlAsBuffer,
 } from '../providers/imageProvider.js';
-import type { AspectRatio, PersonaEntity, ProviderSettings } from '../types.js';
+import type {
+  AspectRatio,
+  CandidateImage,
+  IpPhotoShootEntity,
+  PersonaEntity,
+  ProviderSettings,
+} from '../types.js';
 import { renderGnmLabPromptFromDisk } from './gnmPromptOverlay.js';
 import {
   callGnmAnalyzePose,
@@ -118,9 +129,64 @@ export interface GnmPoseAnalysisRecord {
   createdAt: string;
 }
 
+export type GnmStudioPackType = 'ab-arena' | 'xhs-4shot' | 'emoji-4pack';
+
+export interface GnmStudioShotItem {
+  id: string;
+  shotTitle: string;
+  poseSummary: string;
+  yawDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+  expressionPreset: string;
+  clayUrl: string;
+  depthUrl: string;
+  guidedImageUrl: string;
+  baselineImageUrl?: string;
+  modelLabel?: string;
+}
+
+export interface GnmStudioPackRecord {
+  id: string;
+  packType: GnmStudioPackType;
+  packTitle: string;
+  personaId: string;
+  personaName: string;
+  sourceImageUrl: string;
+  sceneNote: string;
+  aspectRatio: AspectRatio;
+  shots: GnmStudioShotItem[];
+  savedShootId?: string;
+  timingSec: number;
+  createdAt: string;
+}
+
+export interface GnmStudioCastingRecord {
+  id: string;
+  mode: 'blend' | 'random';
+  personaIdA?: string;
+  personaNameA?: string;
+  personaIdB?: string;
+  personaNameB?: string;
+  blendWeight?: number;
+  randomSpec?: { gender: string; ethnicity: string; seed: number };
+  clayUrl: string;
+  depthUrl: string;
+  objUrl?: string;
+  portraitImageUrl: string;
+  extraNote?: string;
+  modelLabel?: string;
+  appliedPersonaId?: string;
+  appliedPersonaName?: string;
+  timingSec: number;
+  createdAt: string;
+}
+
 interface GnmLabStateFile {
   identities: Record<string, GnmIdentityProfile>;
   priorRenders: GnmPriorRenderRecord[];
+  studioPacks: GnmStudioPackRecord[];
+  studioCastings: GnmStudioCastingRecord[];
   videoTransfers: GnmVideoTransferRecord[];
   poseAnalyses: GnmPoseAnalysisRecord[];
 }
@@ -131,6 +197,7 @@ export interface GnmLabDeps {
   tunnelFile?: string;
   fetchFn?: typeof fetch;
   loadStoreFn?: typeof loadStore;
+  mutateStoreFn?: typeof mutateStore;
   getSettingsFn?: typeof getEffectiveSettings;
   loadImageBufferFn?: typeof loadImageUrlAsBuffer;
   generateImageFn?: typeof generateImageWithProvider;
@@ -163,18 +230,34 @@ function loadLabState(labDir: string): GnmLabStateFile {
   ensureDir(labDir);
   const fp = getStatePath(labDir);
   if (!fs.existsSync(fp)) {
-    return { identities: {}, priorRenders: [], videoTransfers: [], poseAnalyses: [] };
+    return {
+      identities: {},
+      priorRenders: [],
+      studioPacks: [],
+      studioCastings: [],
+      videoTransfers: [],
+      poseAnalyses: [],
+    };
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(fp, 'utf8')) as Partial<GnmLabStateFile>;
     return {
       identities: parsed.identities || {},
       priorRenders: Array.isArray(parsed.priorRenders) ? parsed.priorRenders : [],
+      studioPacks: Array.isArray(parsed.studioPacks) ? parsed.studioPacks : [],
+      studioCastings: Array.isArray(parsed.studioCastings) ? parsed.studioCastings : [],
       videoTransfers: Array.isArray(parsed.videoTransfers) ? parsed.videoTransfers : [],
       poseAnalyses: Array.isArray(parsed.poseAnalyses) ? parsed.poseAnalyses : [],
     };
   } catch {
-    return { identities: {}, priorRenders: [], videoTransfers: [], poseAnalyses: [] };
+    return {
+      identities: {},
+      priorRenders: [],
+      studioPacks: [],
+      studioCastings: [],
+      videoTransfers: [],
+      poseAnalyses: [],
+    };
   }
 }
 
@@ -239,6 +322,8 @@ export async function getGnmLabOverview(deps: GnmLabDeps = {}): Promise<{
   health: GnmWorkerHealth;
   identities: Record<string, Omit<GnmIdentityProfile, 'identity'> & { hasIdentityVector: boolean }>;
   priorRenders: GnmPriorRenderRecord[];
+  studioPacks: GnmStudioPackRecord[];
+  studioCastings: GnmStudioCastingRecord[];
   videoTransfers: GnmVideoTransferRecord[];
   poseAnalyses: GnmPoseAnalysisRecord[];
 }> {
@@ -264,6 +349,8 @@ export async function getGnmLabOverview(deps: GnmLabDeps = {}): Promise<{
     health,
     identities: publicIdentities,
     priorRenders: state.priorRenders.slice(0, 24),
+    studioPacks: state.studioPacks.slice(0, 16),
+    studioCastings: state.studioCastings.slice(0, 16),
     videoTransfers: state.videoTransfers.slice(0, 12),
     poseAnalyses: state.poseAnalyses.slice(0, 12),
   };
@@ -869,4 +956,597 @@ export async function runGnmPoseAnalysis(
   state.poseAnalyses = state.poseAnalyses.slice(0, 12);
   saveLabState(labDir, state);
   return record;
+}
+
+// ============================================================================
+// 产品化一站式引擎：静默建档 + 内容套餐一键出片 + 主库打通（场景写真 / 锁脸母版）
+// ============================================================================
+
+async function ensurePersonaGnmIdentity(
+  personaId: string,
+  deps: GnmLabDeps = {}
+): Promise<GnmIdentityProfile> {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const state = loadLabState(labDir);
+  const existing = state.identities[personaId];
+  if (existing && Array.isArray(existing.identity) && existing.identity.length > 0) {
+    return existing;
+  }
+  await fitPersonaGnmIdentity({ personaId, quality: 'fast' }, deps);
+  const refreshed = loadLabState(labDir).identities[personaId];
+  if (!refreshed) {
+    throw new Error('自动 3D 骨相建档失败，请确认角色已完成锁脸');
+  }
+  return refreshed;
+}
+
+interface StudioPoseSpec {
+  shotTitle: string;
+  poseSummary: string;
+  yawDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+  expressionPreset: string;
+  expressionIntensity: number;
+}
+
+const PACK_TEMPLATES: Record<
+  Exclude<GnmStudioPackType, 'ab-arena'>,
+  { title: string; defaultScene: string; poses: StudioPoseSpec[] }
+> = {
+  'xhs-4shot': {
+    title: '小红书电影感 4 连拍',
+    defaultScene: '午后阳光咖啡馆靠窗座位，自然暖光胶片写实人像，穿米白色针织开衫，温柔浅景深',
+    poses: [
+      {
+        shotTitle: '正面清冷氛围',
+        poseSummary: '正脸 0° · 中性微抿',
+        yawDeg: 0,
+        pitchDeg: 0,
+        rollDeg: 0,
+        expressionPreset: 'NEUTRAL',
+        expressionIntensity: 0.7,
+      },
+      {
+        shotTitle: '右侧颜 32° 浅笑',
+        poseSummary: '右转 32° · 自然微笑',
+        yawDeg: 32,
+        pitchDeg: -4,
+        rollDeg: 0,
+        expressionPreset: 'HAPPY',
+        expressionIntensity: 0.9,
+      },
+      {
+        shotTitle: '左侧 42° 街角回眸',
+        poseSummary: '左转 42° · 回眸微甜',
+        yawDeg: -42,
+        pitchDeg: 4,
+        rollDeg: 4,
+        expressionPreset: 'HAPPY',
+        expressionIntensity: 0.85,
+      },
+      {
+        shotTitle: '微仰露齿大笑',
+        poseSummary: '右转 24° · 仰角露齿大笑',
+        yawDeg: 24,
+        pitchDeg: -8,
+        rollDeg: -3,
+        expressionPreset: 'SMILE_WIDE',
+        expressionIntensity: 1.0,
+      },
+    ],
+  },
+  'emoji-4pack': {
+    title: 'IP 粉丝表情包 4 格',
+    defaultScene: '干净明亮的室内柔光近景特写，自然日常穿搭，生动俏皮的社交媒体表情包质感',
+    poses: [
+      {
+        shotTitle: '俏皮 Wink 眨眼',
+        poseSummary: '左转 26° · 眨眼 Wink',
+        yawDeg: -26,
+        pitchDeg: 8,
+        rollDeg: -6,
+        expressionPreset: 'WINK_LEFT',
+        expressionIntensity: 1.0,
+      },
+      {
+        shotTitle: '元气露齿大笑',
+        poseSummary: '右转 22° · 露齿大笑',
+        yawDeg: 22,
+        pitchDeg: -6,
+        rollDeg: 4,
+        expressionPreset: 'SMILE_WIDE',
+        expressionIntensity: 1.0,
+      },
+      {
+        shotTitle: '可爱嘟嘴卖萌',
+        poseSummary: '左转 16° · 嘟嘴卖萌',
+        yawDeg: -16,
+        pitchDeg: 5,
+        rollDeg: 6,
+        expressionPreset: 'PUCKER',
+        expressionIntensity: 1.0,
+      },
+      {
+        shotTitle: '惊喜挑眉表情',
+        poseSummary: '右转 14° · 微惊讶挑眉',
+        yawDeg: 14,
+        pitchDeg: 6,
+        rollDeg: -4,
+        expressionPreset: 'SURPRISE',
+        expressionIntensity: 0.95,
+      },
+    ],
+  },
+};
+
+export async function runGnmStudioPack(
+  params: {
+    personaId: string;
+    packType: GnmStudioPackType;
+    sceneNote?: string;
+    aspectRatio?: AspectRatio;
+    abPose?: Partial<StudioPoseSpec>;
+  },
+  deps: GnmLabDeps = {}
+): Promise<GnmStudioPackRecord> {
+  const t0 = Date.now();
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const overlayDir = deps.overlayDir || OVERLAYS_DIR;
+  const settings: ProviderSettings = (deps.getSettingsFn ?? getEffectiveSettings)();
+  const genImage = deps.generateImageFn ?? generateImageWithProvider;
+
+  // 1. 静默确保当前角色拥有 3D 骨相（首次自动建档 ~3s，后续 0 耗时复用）
+  const profile = await ensurePersonaGnmIdentity(params.personaId, deps);
+  const aspectRatio: AspectRatio = params.aspectRatio || '3:4';
+
+  const packTemplate =
+    params.packType === 'ab-arena' ? null : PACK_TEMPLATES[params.packType];
+  const isAb = packTemplate === null;
+  const packTitle = isAb
+    ? `A/B 效果擂台 · ${params.abPose?.shotTitle || '右侧颜 35° 露齿大笑'}`
+    : packTemplate.title;
+  const sceneNote =
+    (params.sceneNote || '').trim() ||
+    (isAb
+      ? '午后阳光咖啡馆靠窗座位，自然暖光胶片写实人像，穿米白色针织开衫，温柔浅景深'
+      : packTemplate.defaultScene);
+
+  const poseSpecs: StudioPoseSpec[] = isAb
+    ? [
+        {
+          shotTitle: params.abPose?.shotTitle || '右侧颜 35° 露齿大笑',
+          poseSummary:
+            params.abPose?.poseSummary ||
+            `Yaw ${params.abPose?.yawDeg ?? 35}° / Pitch ${params.abPose?.pitchDeg ?? -5}° · ${
+              params.abPose?.expressionPreset || 'SMILE_WIDE'
+            }`,
+          yawDeg: Number(params.abPose?.yawDeg ?? 35),
+          pitchDeg: Number(params.abPose?.pitchDeg ?? -5),
+          rollDeg: Number(params.abPose?.rollDeg ?? 0),
+          expressionPreset: (params.abPose?.expressionPreset || 'SMILE_WIDE').toUpperCase(),
+          expressionIntensity: Number(params.abPose?.expressionIntensity ?? 1.0),
+        },
+      ]
+    : packTemplate.poses;
+
+  // 2. 先快速把全部 3D 骨相模具一次性渲染出来（每张 ~0.35s）
+  const preparedPriors: Array<{
+    spec: StudioPoseSpec;
+    clayUrl: string;
+    depthUrl: string;
+    clayDataUri: string;
+    depthDataUri: string;
+  }> = [];
+
+  for (const spec of poseSpecs) {
+    const rendered = await renderGnmPriorView(
+      {
+        mode: 'director',
+        personaId: profile.personaId,
+        yawDeg: spec.yawDeg,
+        pitchDeg: spec.pitchDeg,
+        rollDeg: spec.rollDeg,
+        expressionPreset: spec.expressionPreset,
+        expressionIntensity: spec.expressionIntensity,
+        includeObj: false,
+      },
+      deps
+    );
+    preparedPriors.push({
+      spec,
+      clayUrl: rendered.clayUrl,
+      depthUrl: rendered.depthUrl,
+      clayDataUri: readLabMediaAsDataUri(labDir, rendered.clayUrl),
+      depthDataUri: readLabMediaAsDataUri(labDir, rendered.depthUrl),
+    });
+  }
+
+  // 3. 生成写实成片（A/B 并行双出图；4 连拍控制 2 并发加速）
+  const shots: GnmStudioShotItem[] = [];
+  if (isAb) {
+    const item = preparedPriors[0]!;
+    const exprDesc =
+      EXPRESSION_DESC_MAP[item.spec.expressionPreset] || 'natural expressive portrait mood';
+    const slots = {
+      YAW_DEG: String(item.spec.yawDeg),
+      PITCH_DEG: String(item.spec.pitchDeg),
+      ROLL_DEG: String(item.spec.rollDeg),
+      EXPRESSION_DESC: exprDesc,
+      SCENE_NOTE: sceneNote,
+    };
+    const guidedPrompt = renderGnmLabPromptFromDisk({
+      templateName: 'gnm-prior-shoot-guided',
+      slots,
+      overlayDir,
+    });
+    const baselinePrompt = renderGnmLabPromptFromDisk({
+      templateName: 'gnm-prior-shoot-baseline',
+      slots,
+      overlayDir,
+    });
+
+    const [guidedRes, baselineRes] = await Promise.all([
+      genImage({
+        prompt: guidedPrompt,
+        aspectRatio,
+        referenceUrls: [profile.sourceImageUrl, item.clayDataUri, item.depthDataUri],
+        requireAllReferences: true,
+        inputFidelity: 'high',
+        preferInputFidelitySupport: true,
+        settings,
+      }),
+      genImage({
+        prompt: baselinePrompt,
+        aspectRatio,
+        referenceUrls: [profile.sourceImageUrl],
+        inputFidelity: 'high',
+        preferInputFidelitySupport: true,
+        settings,
+      }),
+    ]);
+
+    shots.push({
+      id: `shot-${crypto.randomUUID().slice(0, 8)}`,
+      shotTitle: item.spec.shotTitle,
+      poseSummary: item.spec.poseSummary,
+      yawDeg: item.spec.yawDeg,
+      pitchDeg: item.spec.pitchDeg,
+      rollDeg: item.spec.rollDeg,
+      expressionPreset: item.spec.expressionPreset,
+      clayUrl: item.clayUrl,
+      depthUrl: item.depthUrl,
+      guidedImageUrl: guidedRes.imageUrl,
+      baselineImageUrl: baselineRes.imageUrl,
+      modelLabel: guidedRes.modelLabel,
+    });
+  } else {
+    // 2 并发批量出 4 连拍
+    for (let i = 0; i < preparedPriors.length; i += 2) {
+      const batch = preparedPriors.slice(i, i + 2);
+      const batchResults = await Promise.all(
+        batch.map(async (item) => {
+          const exprDesc =
+            EXPRESSION_DESC_MAP[item.spec.expressionPreset] || 'natural expressive portrait mood';
+          const prompt = renderGnmLabPromptFromDisk({
+            templateName: 'gnm-prior-shoot-guided',
+            slots: {
+              YAW_DEG: String(item.spec.yawDeg),
+              PITCH_DEG: String(item.spec.pitchDeg),
+              ROLL_DEG: String(item.spec.rollDeg),
+              EXPRESSION_DESC: exprDesc,
+              SCENE_NOTE: sceneNote,
+            },
+            overlayDir,
+          });
+          const res = await genImage({
+            prompt,
+            aspectRatio,
+            referenceUrls: [profile.sourceImageUrl, item.clayDataUri, item.depthDataUri],
+            requireAllReferences: true,
+            inputFidelity: 'high',
+            preferInputFidelitySupport: true,
+            settings,
+          });
+          return {
+            id: `shot-${crypto.randomUUID().slice(0, 8)}`,
+            shotTitle: item.spec.shotTitle,
+            poseSummary: item.spec.poseSummary,
+            yawDeg: item.spec.yawDeg,
+            pitchDeg: item.spec.pitchDeg,
+            rollDeg: item.spec.rollDeg,
+            expressionPreset: item.spec.expressionPreset,
+            clayUrl: item.clayUrl,
+            depthUrl: item.depthUrl,
+            guidedImageUrl: res.imageUrl,
+            modelLabel: res.modelLabel,
+          } satisfies GnmStudioShotItem;
+        })
+      );
+      shots.push(...batchResults);
+    }
+  }
+
+  const record: GnmStudioPackRecord = {
+    id: `pack-${crypto.randomUUID().slice(0, 8)}`,
+    packType: params.packType,
+    packTitle,
+    personaId: profile.personaId,
+    personaName: profile.personaName,
+    sourceImageUrl: profile.sourceImageUrl,
+    sceneNote,
+    aspectRatio,
+    shots,
+    timingSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
+    createdAt: new Date().toISOString(),
+  };
+
+  const state = loadLabState(labDir);
+  state.studioPacks.unshift(record);
+  state.studioPacks = state.studioPacks.slice(0, 16);
+  saveLabState(labDir, state);
+  return record;
+}
+
+export async function runGnmCastingShot(
+  params: {
+    mode: 'blend' | 'random';
+    personaIdA?: string;
+    personaIdB?: string;
+    blendWeight?: number;
+    gender?: string;
+    ethnicity?: string;
+    seed?: number;
+    extraNote?: string;
+  },
+  deps: GnmLabDeps = {}
+): Promise<GnmStudioCastingRecord> {
+  const t0 = Date.now();
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const seed = params.seed ?? Math.floor(Math.random() * 90_000) + 1000;
+
+  let profA: GnmIdentityProfile | undefined;
+  let profB: GnmIdentityProfile | undefined;
+  if (params.mode === 'blend') {
+    if (!params.personaIdA || !params.personaIdB) {
+      throw new Error('双角色融脸请选择两位数字人');
+    }
+    profA = await ensurePersonaGnmIdentity(params.personaIdA, deps);
+    profB = await ensurePersonaGnmIdentity(params.personaIdB, deps);
+  }
+
+  const rendered = await renderGnmPriorView(
+    params.mode === 'blend'
+      ? {
+          mode: 'blend',
+          personaId: profA!.personaId,
+          personaIdB: profB!.personaId,
+          blendWeight: params.blendWeight ?? 0.5,
+          yawDeg: 0,
+          pitchDeg: 0,
+          expressionPreset: 'NEUTRAL',
+          includeObj: true,
+        }
+      : {
+          mode: 'random',
+          gender: (params.gender || 'FEMALE').toUpperCase(),
+          ethnicity: (params.ethnicity || 'ASIAN').toUpperCase(),
+          seed,
+          yawDeg: 0,
+          pitchDeg: 0,
+          expressionPreset: 'NEUTRAL',
+          includeObj: true,
+        },
+    deps
+  );
+
+  const generated = await generateRealisticFromGnmPrior(
+    {
+      renderId: rendered.id,
+      sceneNote: params.extraNote,
+      aspectRatio: '3:4',
+      includeBaseline: false,
+    },
+    deps
+  );
+
+  const portraitUrl = generated.generatedShots?.guidedImageUrl;
+  if (!portraitUrl) {
+    throw new Error('未能生成 3:4 写实定妆照');
+  }
+
+  const record: GnmStudioCastingRecord = {
+    id: `cast-${crypto.randomUUID().slice(0, 8)}`,
+    mode: params.mode,
+    personaIdA: profA?.personaId,
+    personaNameA: profA?.personaName,
+    personaIdB: profB?.personaId,
+    personaNameB: profB?.personaName,
+    blendWeight: params.mode === 'blend' ? (rendered.blendWeight ?? 0.5) : undefined,
+    randomSpec:
+      params.mode === 'random'
+        ? {
+            gender: (params.gender || 'FEMALE').toUpperCase(),
+            ethnicity: (params.ethnicity || 'ASIAN').toUpperCase(),
+            seed,
+          }
+        : undefined,
+    clayUrl: rendered.clayUrl,
+    depthUrl: rendered.depthUrl,
+    objUrl: rendered.objUrl,
+    portraitImageUrl: portraitUrl,
+    extraNote: params.extraNote?.trim() || undefined,
+    modelLabel: generated.generatedShots?.modelLabel,
+    timingSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
+    createdAt: new Date().toISOString(),
+  };
+
+  const state = loadLabState(labDir);
+  state.studioCastings.unshift(record);
+  state.studioCastings = state.studioCastings.slice(0, 16);
+  saveLabState(labDir, state);
+  return record;
+}
+
+export function saveGnmPackToPhotoShoot(
+  params: {
+    packId: string;
+    shotIds?: string[];
+    titleOverride?: string;
+  },
+  deps: GnmLabDeps = {}
+): { shoot: IpPhotoShootEntity; pack: GnmStudioPackRecord } {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const state = loadLabState(labDir);
+  const pack = state.studioPacks.find((p) => p.id === params.packId);
+  if (!pack) {
+    throw new Error('未找到对应的 3D 导演棚拍摄记录');
+  }
+
+  const selectedShots =
+    Array.isArray(params.shotIds) && params.shotIds.length > 0
+      ? pack.shots.filter((s) => params.shotIds!.includes(s.id))
+      : pack.shots;
+  if (selectedShots.length === 0) {
+    throw new Error('没有可保存的成片');
+  }
+
+  const now = new Date().toISOString();
+  const shootId = `shoot-gnm-${crypto.randomUUID().slice(0, 8)}`;
+  const candidates: CandidateImage[] = selectedShots.map((s) => ({
+    id: `cand-${crypto.randomUUID().slice(0, 8)}`,
+    imageUrl: s.guidedImageUrl,
+    prompt: `3D 导演棚 · ${s.shotTitle}（${s.poseSummary}）· ${pack.sceneNote}`,
+    viewSpec: pack.aspectRatio,
+    aspectRatio: pack.aspectRatio,
+    skillIdUsed: 'gnm-lab-3d-guidance',
+    skillHashSignature: 'gnm-3d-studio',
+    modelLabel: s.modelLabel || 'GNM 3D 导演棚',
+    referenceUrls: [pack.sourceImageUrl],
+    shotTitle: s.shotTitle,
+    shotType: s.poseSummary,
+    sceneDetail: pack.sceneNote,
+    createdAt: now,
+  }));
+
+  const newShoot: IpPhotoShootEntity = {
+    id: shootId,
+    personaId: pack.personaId,
+    personaName: pack.personaName,
+    title: (params.titleOverride || '').trim() || `${pack.packTitle} · ${pack.personaName}`,
+    sceneId: 'gnm-3d-director',
+    sceneName: '3D 导演棚（多机位锁定）',
+    aspectRatio: pack.aspectRatio,
+    customPromptNote: pack.sceneNote,
+    directorSummary: `通过 GNM 3D 骨相锁定机位与微表情生成（共 ${candidates.length} 张）`,
+    plannedShotCount: candidates.length,
+    completedShotCount: candidates.length,
+    failedShotCount: 0,
+    candidates,
+    selectedCandidateId: candidates[0]?.id,
+    generationStatus: 'ready',
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const doMutate = deps.mutateStoreFn ?? mutateStore;
+  doMutate((store) => {
+    const personaExists = store.personas.some((p) => p.id === pack.personaId);
+    if (!personaExists) {
+      throw new Error('正式角色库中未找到该数字人');
+    }
+    if (!store.photoShoots) store.photoShoots = [];
+    store.photoShoots.unshift(newShoot);
+    return newShoot;
+  });
+
+  pack.savedShootId = shootId;
+  saveLabState(labDir, state);
+  return { shoot: newShoot, pack };
+}
+
+export function applyGnmCastingToPersona(
+  params: {
+    castingId: string;
+    action: 'replace_current' | 'create_new';
+    personaId?: string;
+    newPersonaName?: string;
+  },
+  deps: GnmLabDeps = {}
+): { persona: PersonaEntity; casting: GnmStudioCastingRecord } {
+  const labDir = deps.labDir || GNM_LAB_DIR;
+  const state = loadLabState(labDir);
+  const casting = state.studioCastings.find((c) => c.id === params.castingId);
+  if (!casting) {
+    throw new Error('未找到对应的 3D 选角记录');
+  }
+
+  const doMutate = deps.mutateStoreFn ?? mutateStore;
+  const now = new Date().toISOString();
+
+  const persona = doMutate((store) => {
+    if (params.action === 'create_new') {
+      const name =
+        (params.newPersonaName || '').trim() ||
+        (casting.mode === 'blend'
+          ? `${casting.personaNameA || '角色A'}×${casting.personaNameB || '角色B'} 新面孔`
+          : `3D 原创新面孔 #${casting.randomSpec?.seed || '01'}`);
+      const genderRaw = casting.randomSpec?.gender;
+      const gender =
+        genderRaw === 'MALE' ? 'male' : genderRaw === 'FEMALE' ? 'female' : 'unspecified';
+      const entity = createPersonaEntity({
+        name,
+        tagline:
+          casting.mode === 'blend'
+            ? `由 ${casting.personaNameA} 与 ${casting.personaNameB} 3D 骨相精准融合诞生`
+            : '由 GNM 原创 3D 骨相生成的防撞脸商业数字人',
+        roleBadge: '3D 骨相原创',
+        initialImageUrl: casting.portraitImageUrl,
+        profile: {
+          gender,
+          facialAndBodyAnchor: casting.extraNote || '基于 GNM 3D 参数化头骨构建的稳定原创骨相',
+          tags: ['3D原创骨相', '高辨识度'],
+        },
+      });
+      store.personas.unshift(entity);
+      return entity;
+    }
+
+    const targetId = params.personaId || casting.personaIdA;
+    const existing = store.personas.find((p) => p.id === targetId);
+    if (!existing) {
+      throw new Error('未找到需要更新锁脸母版的数字人');
+    }
+    const faceVar =
+      existing.variants.find((v) => v.id === existing.faceLockVariantId || v.isFaceLockMaster) ||
+      existing.variants[0];
+    if (!faceVar) {
+      throw new Error('该数字人缺少锁脸母版槽位');
+    }
+    const cand: CandidateImage = {
+      id: `cand-gnm-${crypto.randomUUID().slice(0, 8)}`,
+      imageUrl: casting.portraitImageUrl,
+      prompt: 'GNM 3D 捏骨选角室生成 3:4 锁脸母版',
+      viewSpec: faceVar.viewSpec,
+      aspectRatio: '3:4',
+      skillIdUsed: 'gnm-lab-3d-guidance',
+      skillHashSignature: 'gnm-3d-casting',
+      modelLabel: casting.modelLabel || 'GNM 3D 选角室',
+      referenceUrls: [],
+      createdAt: now,
+    };
+    faceVar.candidates.push(cand);
+    faceVar.committedImageUrl = casting.portraitImageUrl;
+    faceVar.committedCandidateId = cand.id;
+    faceVar.generationStatus = 'ready';
+    faceVar.updatedAt = now;
+    existing.coverImageUrl = casting.portraitImageUrl;
+    existing.updatedAt = now;
+    return existing;
+  });
+
+  casting.appliedPersonaId = persona.id;
+  casting.appliedPersonaName = persona.name;
+  saveLabState(labDir, state);
+  return { persona, casting };
 }

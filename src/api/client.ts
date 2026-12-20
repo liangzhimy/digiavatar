@@ -3,6 +3,9 @@ import type {
   GnmLabOverviewResponse,
   GnmPoseAnalysisRecord,
   GnmPriorRenderRecord,
+  GnmStudioCastingRecord,
+  GnmStudioPackRecord,
+  GnmStudioPackType,
   GnmVideoTransferRecord,
   GnmWorkerHealth,
 } from '../types/gnmLab.js';
@@ -1513,4 +1516,60 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  runGnmStudioPack: (payload: {
+    personaId: string;
+    packType: GnmStudioPackType;
+    sceneNote?: string;
+    aspectRatio?: AspectRatio;
+    abPose?: {
+      shotTitle?: string;
+      poseSummary?: string;
+      yawDeg?: number;
+      pitchDeg?: number;
+      rollDeg?: number;
+      expressionPreset?: string;
+      expressionIntensity?: number;
+    };
+  }) =>
+    requestJson<{ pack: GnmStudioPackRecord }>('/api/labs/gnm/studio/run-pack', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  runGnmCastingShot: (payload: {
+    mode: 'blend' | 'random';
+    personaIdA?: string;
+    personaIdB?: string;
+    blendWeight?: number;
+    gender?: string;
+    ethnicity?: string;
+    seed?: number;
+    extraNote?: string;
+  }) =>
+    requestJson<{ casting: GnmStudioCastingRecord }>('/api/labs/gnm/studio/run-casting', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  saveGnmPackToPhotoShoot: (payload: {
+    packId: string;
+    shotIds?: string[];
+    titleOverride?: string;
+  }) =>
+    requestJson<{ shoot: IpPhotoShootEntity; pack: GnmStudioPackRecord }>(
+      '/api/labs/gnm/studio/save-to-photoshoot',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  applyGnmCastingToPersona: (payload: {
+    castingId: string;
+    action: 'replace_current' | 'create_new';
+    personaId?: string;
+    newPersonaName?: string;
+  }) =>
+    requestJson<{ persona: PersonaEntity; casting: GnmStudioCastingRecord }>(
+      '/api/labs/gnm/studio/apply-casting',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
 };
