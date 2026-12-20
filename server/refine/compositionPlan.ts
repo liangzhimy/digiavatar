@@ -297,13 +297,19 @@ export function buildCompositionPlan(params: {
     });
   }
 
+  const hasFaceLockSlot = slots.some((s) => s.role === 'face_lock_master');
+  const hasSelfBaseSlot = slots.some((s) => s.role === 'self_base');
+
   // 3) 外部参考图（造型库素材 / 本地上传）
   for (const { att, role } of categorizedExternals) {
     const descMap: Record<RefineSlotRole, string> = {
       external_outfit: `- <Picture {IDX}>：目标服装穿搭参考图（${att.name}）——仅提取整套上下装剪裁、面料、配色与鞋履，严禁照搬原模特脸部与背景`,
       external_hair: `- <Picture {IDX}>：目标发型参考图（${att.name}）——仅提取发型结构、发长、刘海、发色与卷度，严禁改变人物五官骨相与服饰`,
       external_face: `- <Picture {IDX}>：目标人物五官/骨相参考图（${att.name}）——提取面部比例、骨相轮廓与气质神态`,
-      external_general: `- <Picture {IDX}>：用户附带参考图（${att.name}）——按用户指令提取所需视觉特征`,
+      external_general:
+        !isFaceVar && hasFaceLockSlot && !hasSelfBaseSlot
+          ? `- <Picture {IDX}>：用户附带造型参考图（${att.name}）——作为服装穿搭、配饰发型与整体风格参考来全新生成标准定妆照，严禁照搬该参考图原人物面部五官或生活照构图`
+          : `- <Picture {IDX}>：用户附带参考图（${att.name}）——按用户指令提取所需视觉特征`,
       face_lock_master: `- <Picture {IDX}>：锁脸母版参考图（${att.name}）`,
       self_base: `- <Picture {IDX}>：当前底图（${att.name}）`,
       blend_face_a: `- <Picture {IDX}>：融脸来源 A（${att.name}）`,
@@ -317,9 +323,6 @@ export function buildCompositionPlan(params: {
       descriptionForLlm: descMap[role],
     });
   }
-
-  const hasFaceLockSlot = slots.some((s) => s.role === 'face_lock_master');
-  const hasSelfBaseSlot = slots.some((s) => s.role === 'self_base');
 
   return {
     slots,

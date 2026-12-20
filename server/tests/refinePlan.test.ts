@@ -4,6 +4,10 @@ import sharp from 'sharp';
 import { createPersonaEntity } from '../store.js';
 import { buildCompositionPlan } from '../refine/compositionPlan.js';
 import { buildDirectFaceBlendPrompt } from '../refine/directFaceBlend.js';
+import {
+  deleteVariantCandidate,
+  isUploadedCandidate,
+} from '../refine/variantCandidates.js';
 import { prepareRefImageBuffer } from '../providers/imageProvider.js';
 
 test('多槽位编排：生成 16:9 造型时自动挂载 3:4 锁脸母版为 <Picture 1>', () => {
@@ -268,4 +272,92 @@ test('融脸预处理：studio_headshot 与 external_face 均统一裁切规范�
   assert.equal(mSmall.height, 512);
   assert.equal(mTall.width, 512);
   assert.equal(mTall.height, 512);
+});
+
+test('撤销/删除唯一上传底图：清空定稿状态、复位 idle 并保留锁脸封面', () => {
+  const persona = createPersonaEntity({
+    name: '盛晚晴',
+    initialImageUrl: '/media/sheng-face.png',
+  });
+  const lookVar = persona.variants.find((v) => !v.isFaceLockMaster)!;
+  const now = new Date().toISOString();
+  lookVar.candidates.unshift({
+    id: 'cand-up-abc123',
+    imageUrl: '/media/upload-pink-ref.jpg',
+    prompt: '',
+    viewSpec: lookVar.viewSpec,
+    aspectRatio: lookVar.aspectRatio,
+    skillIdUsed: lookVar.preferredSkillId,
+    skillHashSignature: '',
+    modelLabel: 'upload',
+    referenceUrls: [],
+    createdAt: now,
+  });
+  lookVar.committedCandidateId = 'cand-up-abc123';
+  lookVar.committedImageUrl = '/media/upload-pink-ref.jpg';
+  lookVar.generationStatus = 'ready';
+
+  assert.equal(isUploadedCandidate(lookVar.candidates[0]!), true);
+
+  const removed = deleteVariantCandidate(persona, lookVar.id, 'cand-up-abc123');
+  assert.ok(removed, '应允许删除唯一的上传候选图');
+  assert.equal(lookVar.candidates.length, 0);
+  assert.equal(lookVar.committedCandidateId, undefined);
+  assert.equal(lookVar.committedImageUrl, undefined);
+  assert.equal(lookVar.generationStatus, 'idle');
+  assert.equal(persona.coverImageUrl, '/media/sheng-face.png', '人物封面应保持锁脸母版');
+
+  // 若人物封面恰好指向被删图（如删除了未设锁脸时的唯一图），也应自动回退
+  persona.coverImageUrl = '/media/only-turnaround.png';
+  lookVar.candidates.push({
+    id: 'cand-gen-1',
+    imageUrl: '/media/only-turnaround.png',
+    prompt: 'test',
+    viewSpec: lookVar.viewSpec,
+    aspectRatio: lookVar.aspectRatio,
+    skillIdUsed: lookVar.preferredSkillId,
+    skillHashSignature: 'h1',
+    modelLabel: 'gemini',
+    referenceUrls: [],
+    createdAt: now,
+  });
+  lookVar.committedCandidateId = 'cand-gen-1';
+  lookVar.committedImageUrl = '/media/only-turnaround.png';
+  assert.equal(isUploadedCandidate(lookVar.candidates[0]!), false);
+
+  deleteVariantCandidate(persona, lookVar.id, 'cand-gen-1');
+  assert.equal(persona.coverImageUrl, '/media/sheng-face.png', '封面应回退至锁脸母版');
+});
+
+test('多槽位编排：标准定妆照空态上传造型参考图时，<Picture 1> 锁脸 + <Picture 2> 作为造型风格参考', () => {
+  const persona = createPersonaEntity({
+    name: '盛晚晴',
+    initialImageUrl: '/media/sheng-face.png',
+  });
+  const lookVar = persona.variants.find((v) => !v.isFaceLockMaster)!;
+
+  const plan = buildCompositionPlan({
+    persona,
+    variant: lookVar,
+    directorInstruction:
+      '参考所附图片的穿搭造型、配饰发型与整体风格，基于人物锁脸母版全新生成完整标准定妆照',
+    attachments: [
+      {
+        id: 'ref-from-upload-1',
+        name: '标准定妆照参考图',
+        imageUrl: '/media/upload-pink-ref.jpg',
+        source: 'upload',
+      },
+    ],
+    discardSelfBase: true,
+  });
+
+  assert.equal(plan.hasFaceLockSlot, true);
+  assert.equal(plan.hasSelfBaseSlot, false);
+  assert.deepEqual(
+    plan.slots.map((s) => s.role),
+    ['face_lock_master', 'external_general']
+  );
+  assert.deepEqual(plan.genRefUrls, ['/media/sheng-face.png', '/media/upload-pink-ref.jpg']);
+  assert.match(plan.slots[1]?.descriptionForLlm || '', /造型参考图/);
 });

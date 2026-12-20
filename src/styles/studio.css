@@ -556,7 +556,93 @@ button {
 .champagne-actions {
   display: flex;
   align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
   gap: 10px;
+}
+
+.champagne-secondary-link {
+  margin-top: 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-muted, var(--ink-secondary));
+}
+
+.champagne-secondary-link label {
+  color: var(--ink-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  opacity: 0.78;
+  transition: opacity 0.18s ease;
+}
+
+.champagne-secondary-link label:hover {
+  opacity: 1;
+}
+
+.champagne-ref-strip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.champagne-ref-card {
+  position: relative;
+  width: 72px;
+  height: 92px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-pill);
+}
+
+.champagne-ref-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.champagne-ref-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(18, 17, 15, 0.72);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.champagne-ref-add {
+  width: 72px;
+  height: 92px;
+  border-radius: 12px;
+  border: 1.5px dashed var(--border-strong);
+  background: var(--bg-glass-strong);
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 0.18s ease, color 0.18s ease;
+}
+
+.champagne-ref-add:hover {
+  border-color: var(--ink-primary);
+  color: var(--ink-primary);
 }
 
 .artwork-generating-veil {
@@ -605,6 +691,16 @@ button {
   z-index: 6;
 }
 
+.corner-actions {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  z-index: 6;
+}
+
 .micro-pill {
   display: inline-flex;
   align-items: center;
@@ -619,6 +715,36 @@ button {
   font-size: 12px;
   font-weight: 500;
   color: var(--ink-primary);
+}
+
+.micro-pill.muted {
+  color: var(--ink-secondary);
+}
+
+.micro-pill.interactive {
+  cursor: pointer;
+  transition: transform 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.micro-pill.interactive:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  transform: translateY(-0.5px);
+}
+
+.micro-pill.interactive:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.micro-pill.accent {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg, #fff);
+  border-color: transparent;
+}
+
+.micro-pill.danger:hover:not(:disabled) {
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.36);
 }
 
 .micro-pill.amber {
