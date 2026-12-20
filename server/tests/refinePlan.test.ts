@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import sharp from 'sharp';
 import { createPersonaEntity } from '../store.js';
 import { buildCompositionPlan } from '../refine/compositionPlan.js';
+import { buildDirectFaceBlendPrompt } from '../refine/directFaceBlend.js';
+import { prepareRefImageBuffer } from '../providers/imageProvider.js';
 
 test('多槽位编排：生成 16:9 造型时自动挂载 3:4 锁脸母版为 <Picture 1>', () => {
   const persona = createPersonaEntity({
@@ -148,4 +151,121 @@ test('多槽位编排：融脸同时挂载当前脸 + 第二张脸，且强制�
     ['blend_face_a', 'blend_face_b']
   );
   assert.deepEqual(plan.genRefUrls, ['/media/linzhi-face.png', '/yolioku-media/idol.png']);
+  assert.equal(plan.faceBlendRatio, 'balanced');
+  assert.equal(plan.faceCropModes.get('/media/linzhi-face.png'), 'studio_headshot');
+  assert.equal(plan.faceCropModes.get('/yolioku-media/idol.png'), 'external_face');
+});
+
+test('多槽位编排：融脸 3:7 偏参考脸时自动将外部参考脸提前至 <Picture 1>', () => {
+  const persona = createPersonaEntity({
+    name: '盛晚晴',
+    initialImageUrl: '/media/sheng-face.png',
+  });
+  const faceVar = persona.variants.find((v) => v.isFaceLockMaster)!;
+
+  const planNewMore = buildCompositionPlan({
+    persona,
+    variant: faceVar,
+    directorInstruction:
+      '融脸（双脸融合·全新高清重绘）：将当前人物脸部与贴入的参考脸进行自然融脸，以参考脸为主（约 30% 当前脸 + 70% 参考脸）',
+    attachments: [
+      {
+        id: 'att-ext',
+        name: 'external.png',
+        imageUrl: '/media/ext-face.png',
+        source: 'upload',
+        partHint: 'face',
+      },
+    ],
+  });
+
+  assert.equal(planNewMore.isFaceBlend, true);
+  assert.equal(planNewMore.faceBlendRatio, 'new_more');
+  assert.deepEqual(
+    planNewMore.slots.map((s) => s.role),
+    ['blend_face_b', 'blend_face_a']
+  );
+  assert.deepEqual(planNewMore.genRefUrls, ['/media/ext-face.png', '/media/sheng-face.png']);
+
+  const planKeepMore = buildCompositionPlan({
+    persona,
+    variant: faceVar,
+    directorInstruction:
+      '融脸（双脸融合·全新高清重绘）：将当前人物脸部与贴入的参考脸进行自然融脸，以当前人物面孔为主（约 70% 当前脸 + 30% 参考脸）',
+    attachments: [
+      {
+        id: 'att-ext',
+        name: 'external.png',
+        imageUrl: '/media/ext-face.png',
+        source: 'upload',
+        partHint: 'face',
+      },
+    ],
+  });
+
+  assert.equal(planKeepMore.faceBlendRatio, 'keep_more');
+  assert.deepEqual(
+    planKeepMore.slots.map((s) => s.role),
+    ['blend_face_a', 'blend_face_b']
+  );
+});
+
+test('0-LLM 融脸模板：从磁盘 Overlay 动态拼装且绝不泄露旧人设五官硬锁', () => {
+  const persona = createPersonaEntity({
+    name: '盛晚晴',
+    initialImageUrl: '/media/sheng-face.png',
+  });
+  persona.profile.ageAndIdentity = '视觉年龄40岁，北京时尚主播';
+  persona.profile.facialAndBodyAnchor = '偏长鹅蛋脸，左眼下有一颗细小浅褐痣，涂缎光砖红唇膏';
+  persona.profile.hairstyleSummary = ['深栗棕色中长波浪发'];
+
+  const res = buildDirectFaceBlendPrompt({
+    persona,
+    ratioMode: 'balanced',
+    directorInstruction:
+      '融脸（双脸融合·全新高清重绘）：将当前人物脸部与贴入的参考脸进行自然融脸，两张脸均衡融合（约 50% 当前脸 + 50% 参考脸）；补充要求：气质更柔和一点',
+  });
+
+  assert.ok(res, '应成功加载磁盘 character-face-blend.md 模板');
+  assert.equal(res.prompt.includes('<Picture 1>'), true);
+  assert.equal(res.prompt.includes('<Picture 2>'), true);
+  assert.equal(res.prompt.includes('50%'), true);
+  assert.equal(res.prompt.includes('深栗棕色中长波浪发'), true, '应保留发型大类延续');
+  assert.equal(res.prompt.includes('气质更柔和一点'), true, '应保留用户补充要求');
+  assert.equal(res.prompt.includes('细小浅褐痣'), false, '严禁把旧脸五官锚点塞进融脸提示词覆盖参考图');
+  assert.equal(res.prompt.includes('视觉年龄40岁'), false, '严禁把旧年龄硬锁塞进融脸提示词');
+  assert.equal(res.trace.activatedSkills[0], 'direct-face-blend');
+});
+
+test('融脸预处理：studio_headshot 与 external_face 均统一裁切规范为 512×512 等大纯面部参考', async () => {
+  const studioBuf = await sharp({
+    create: { width: 1152, height: 1536, channels: 3, background: { r: 190, g: 192, b: 196 } },
+  })
+    .png()
+    .toBuffer();
+  const smallExtBuf = await sharp({
+    create: { width: 280, height: 345, channels: 3, background: { r: 220, g: 200, b: 190 } },
+  })
+    .png()
+    .toBuffer();
+  const tallExtBuf = await sharp({
+    create: { width: 600, height: 1200, channels: 3, background: { r: 180, g: 170, b: 165 } },
+  })
+    .png()
+    .toBuffer();
+
+  const prepStudio = await prepareRefImageBuffer(studioBuf, { faceCropMode: 'studio_headshot' });
+  const prepSmall = await prepareRefImageBuffer(smallExtBuf, { faceCropMode: 'external_face' });
+  const prepTall = await prepareRefImageBuffer(tallExtBuf, { faceCropMode: 'external_face' });
+
+  const mStudio = await sharp(prepStudio.buffer).metadata();
+  const mSmall = await sharp(prepSmall.buffer).metadata();
+  const mTall = await sharp(prepTall.buffer).metadata();
+
+  assert.equal(mStudio.width, 512);
+  assert.equal(mStudio.height, 512);
+  assert.equal(mSmall.width, 512);
+  assert.equal(mSmall.height, 512);
+  assert.equal(mTall.width, 512);
+  assert.equal(mTall.height, 512);
 });

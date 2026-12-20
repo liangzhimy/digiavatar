@@ -16,12 +16,17 @@ export type RefineSlotRole =
   | 'external_face'
   | 'external_general';
 
+export type FaceBlendRatioMode = 'balanced' | 'keep_more' | 'new_more';
+
+export type RefFaceCropMode = 'studio_headshot' | 'external_face';
+
 export interface PlannedRefSlot {
   index: number;
   name: string;
   imageUrl: string;
   role: RefineSlotRole;
   cropRightFace: boolean;
+  faceCropMode?: RefFaceCropMode;
   descriptionForLlm: string;
 }
 
@@ -30,11 +35,13 @@ export interface CompositionPlanResult {
   refSlotDescriptions: string[];
   genRefUrls: string[];
   cropRightFaceUrls: Set<string>;
+  faceCropModes: Map<string, RefFaceCropMode>;
   hasFaceLockSlot: boolean;
   hasSelfBaseSlot: boolean;
   isFullOutfitSwap: boolean;
   isHairSwap: boolean;
   isFaceBlend: boolean;
+  faceBlendRatio?: FaceBlendRatioMode;
   inputFidelity: 'high' | 'low';
 }
 
@@ -52,6 +59,19 @@ const HAIR_SWAP_RE =
 
 const FACE_BLEND_RE =
   /融脸|双脸融合|两张脸融合|面部融合|脸部融合|融合这两张脸|融合参考图|\b(?:face\s*blend|blend\s+faces?|merge\s+faces?|dual[\s-]face)\b/i;
+
+const FACE_BLEND_NEW_MORE_RE =
+  /以参考脸为主|30%\s*当前|70%\s*参考|偏参考|(?<!\d)3\s*[:：]\s*7(?!\d)/i;
+
+const FACE_BLEND_KEEP_MORE_RE =
+  /以当前人物面孔为主|70%\s*当前|30%\s*参考|偏当前|(?<!\d)7\s*[:：]\s*3(?!\d)/i;
+
+export function detectFaceBlendRatioMode(instruction: string): FaceBlendRatioMode {
+  const clean = (instruction || '').trim();
+  if (FACE_BLEND_NEW_MORE_RE.test(clean)) return 'new_more';
+  if (FACE_BLEND_KEEP_MORE_RE.test(clean)) return 'keep_more';
+  return 'balanced';
+}
 
 const FACE_SWAP_RE =
   /(?:换脸|换头|替换脸|替换头|换张脸|换个头|换掉脸|脸型|五官|骨相|头部)[^。；;\n]{0,16}(?:替换|更换|参考|改为|换成|造型)|^(?:换脸|换头)[：:\s]/i;
@@ -144,6 +164,7 @@ export function buildCompositionPlan(params: {
   const slots: PlannedRefSlot[] = [];
   const seenUrls = new Set<string>();
   const cropRightFaceUrls = new Set<string>();
+  const faceCropModes = new Map<string, RefFaceCropMode>();
 
   const pushSlot = (
     item: Omit<PlannedRefSlot, 'index'>
@@ -155,6 +176,9 @@ export function buildCompositionPlan(params: {
     if (item.cropRightFace) {
       cropRightFaceUrls.add(cleanUrl);
     }
+    if (item.faceCropMode) {
+      faceCropModes.set(cleanUrl, item.faceCropMode);
+    }
     slots.push({
       ...item,
       index,
@@ -162,8 +186,9 @@ export function buildCompositionPlan(params: {
     });
   };
 
-  // ==================== 专用融脸模式（双脸特征融合 + 全新高清重绘防发糊） ====================
+  // ==================== 专用融脸模式（0-LLM 等尺紧裁双脸直通 + 全新高清重绘破底图锁） ====================
   if (isFaceBlend) {
+    const ratioMode = detectFaceBlendRatioMode(text);
     const faceLock = resolveFaceLockImageForPersona(params.persona);
     const currentFaceUrl =
       (isFaceVar
@@ -182,25 +207,39 @@ export function buildCompositionPlan(params: {
         (!faceLock || !faceLock.isPortraitMaster)
     );
 
-    if (currentFaceUrl) {
+    const pushCurrentFace = () => {
+      if (!currentFaceUrl) return;
       pushSlot({
         name: `${params.persona.name} · 当前人物脸部`,
         imageUrl: currentFaceUrl,
         role: 'blend_face_a',
         cropRightFace: currentFaceNeedsCrop,
+        faceCropMode: 'studio_headshot',
         descriptionForLlm:
           '- <Picture {IDX}>：融脸来源 A（当前人物面部基准）——仅提取五官骨相与气质特征，严禁直接在原图像素上叠绘修改，必须从零全新高清重绘',
       });
-    }
+    };
 
-    for (const { att } of categorizedExternals) {
-      pushSlot({
-        name: att.name,
-        imageUrl: att.imageUrl,
-        role: 'blend_face_b',
-        cropRightFace: false,
-        descriptionForLlm: `- <Picture {IDX}>：融脸来源 B（融合参考脸：${att.name}）——与来源 A 融合骨相五官生成全新面孔，仅提取面部特征，必须全新高清渲染出图`,
-      });
+    const pushExternalFaces = () => {
+      for (const { att } of categorizedExternals) {
+        pushSlot({
+          name: att.name,
+          imageUrl: att.imageUrl,
+          role: 'blend_face_b',
+          cropRightFace: false,
+          faceCropMode: 'external_face',
+          descriptionForLlm: `- <Picture {IDX}>：融脸来源 B（融合参考脸：${att.name}）——与来源 A 融合骨相五官生成全新面孔，仅提取面部特征，必须全新高清渲染出图`,
+        });
+      }
+    };
+
+    // 3:7 偏参考脸时将外部参考脸提前到 <Picture 1>，顺应生图模型对首图更强的主体权重
+    if (ratioMode === 'new_more' && categorizedExternals.length > 0) {
+      pushExternalFaces();
+      pushCurrentFace();
+    } else {
+      pushCurrentFace();
+      pushExternalFaces();
     }
 
     return {
@@ -208,12 +247,14 @@ export function buildCompositionPlan(params: {
       refSlotDescriptions: slots.map((s) => s.descriptionForLlm),
       genRefUrls: slots.map((s) => s.imageUrl),
       cropRightFaceUrls,
+      faceCropModes,
       hasFaceLockSlot: false,
       hasSelfBaseSlot: false,
       isFullOutfitSwap: false,
       isHairSwap: false,
       isFaceBlend: true,
-      // 融脸严格使用 low 保真度 + 全新渲染指令，防止生图模型锁死旧底图像素导致涂抹发糊
+      faceBlendRatio: ratioMode,
+      // 融脸严格使用 low 保真度 + 紧裁双脸全新渲染，防止生图模型锁死旧底图像素
       inputFidelity: 'low',
     };
   }
@@ -285,6 +326,7 @@ export function buildCompositionPlan(params: {
     refSlotDescriptions: slots.map((s) => s.descriptionForLlm),
     genRefUrls: slots.map((s) => s.imageUrl),
     cropRightFaceUrls,
+    faceCropModes,
     hasFaceLockSlot,
     hasSelfBaseSlot,
     isFullOutfitSwap,
