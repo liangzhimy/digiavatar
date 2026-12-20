@@ -119,6 +119,9 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
   const [webcamRunning, setWebcamRunning] = useState(false);
   const [webcamLoading, setWebcamLoading] = useState(false);
   const [webcamFrozen, setWebcamFrozen] = useState(false);
+  const [webcamTrackState, setWebcamTrackState] = useState<'starting' | 'no-face' | 'tracking'>(
+    'starting'
+  );
   const [webcamError, setWebcamError] = useState<string | null>(null);
   const [webcamSensitivity, setWebcamSensitivity] = useState(1.1);
   const [webcamSmoothing, setWebcamSmoothing] = useState(0.38);
@@ -220,6 +223,7 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
     }
     setWebcamRunning(false);
     setWebcamFrozen(false);
+    setWebcamTrackState('starting');
     setWebcamPose(null);
     setWebcamWeights({});
   }, []);
@@ -335,7 +339,7 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
         const vision = await import('@mediapipe/tasks-vision');
         const fileset = await vision.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_BASE_URL);
         const modelPath = customTaskUrl.trim() || DEFAULT_FACE_LANDMARKER_TASK_URL;
-        const createLandmarker = (delegate: 'GPU' | 'CPU') =>
+        const createLandmarker = (delegate: 'CPU' | 'GPU') =>
           vision.FaceLandmarker.createFromOptions(fileset, {
             baseOptions: {
               modelAssetPath: modelPath,
@@ -346,62 +350,19 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
             outputFaceBlendshapes: true,
             outputFacialTransformationMatrixes: true,
           });
+        // Prefer WASM SIMD CPU delegate to avoid WebGL2 context conflicts with the Three.js canvas
         try {
-          landmarkerRef.current = await createLandmarker('GPU');
-        } catch {
           landmarkerRef.current = await createLandmarker('CPU');
+        } catch {
+          landmarkerRef.current = await createLandmarker('GPU');
         }
       }
 
+      webcamWeightsRef.current = {};
+      webcamPoseRef.current = { yawDeg: 0, pitchDeg: 0, rollDeg: 0 };
+      setWebcamTrackState('starting');
       setWebcamRunning(true);
       setWebcamLoading(false);
-
-      // Attach stream once <video> mounts
-      window.requestAnimationFrame(() => {
-        const video = videoRef.current;
-        if (!video || !webcamStreamRef.current) return;
-        video.srcObject = webcamStreamRef.current;
-        void video.play().catch(() => {});
-
-        let lastVideoTime = -1;
-        const loop = () => {
-          webcamRafRef.current = window.requestAnimationFrame(loop);
-          const v = videoRef.current;
-          const lm = landmarkerRef.current;
-          if (!v || !lm || v.readyState < 2 || webcamFrozenRef.current) return;
-          if (v.currentTime === lastVideoTime) return;
-          lastVideoTime = v.currentTime;
-
-          try {
-            const res = lm.detectForVideo(v, performance.now());
-            const cats = res.faceBlendshapes?.[0]?.categories;
-            if (cats && cats.length > 0) {
-              const mapped = mapArkit52ToGnmWeights(cats, webcamSensitivityRef.current);
-              const smoothed = smoothWeights(
-                webcamWeightsRef.current,
-                mapped,
-                webcamSmoothingRef.current
-              );
-              webcamWeightsRef.current = smoothed;
-              setWebcamWeights(smoothed);
-            }
-            const mat = res.facialTransformationMatrixes?.[0]?.data;
-            if (mat && mat.length >= 16) {
-              const rawPose = extractHeadPoseFromMatrix4(mat, webcamMirrorRef.current);
-              const smPose = smoothPose(
-                webcamPoseRef.current,
-                rawPose,
-                webcamSmoothingRef.current
-              );
-              webcamPoseRef.current = smPose;
-              setWebcamPose(smPose);
-            }
-          } catch {
-            // Skip isolated frame inference glitch
-          }
-        };
-        loop();
-      });
     } catch (err) {
       stopWebcam();
       setWebcamLoading(false);
@@ -413,6 +374,100 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
       onNotify(friendly);
     }
   };
+
+  // Bind webcam stream & run MediaPipe FaceLandmarker loop reliably AFTER <video> commits to DOM
+  useEffect(() => {
+    if (!webcamRunning || activeTab !== 'webcam') return;
+    const video = videoRef.current;
+    const stream = webcamStreamRef.current;
+    if (!video || !stream) return;
+
+    let cancelled = false;
+    let lastTimestampMs = 0;
+    let lastInferMs = 0;
+    let consecutiveErrors = 0;
+    let lastTrackState: 'starting' | 'no-face' | 'tracking' = 'starting';
+
+    video.srcObject = stream;
+    void video.play().catch((err) => {
+      if (!cancelled) {
+        const msg = err instanceof Error ? err.message : '无法播放摄像头画面';
+        setWebcamError(msg);
+      }
+    });
+
+    const loop = () => {
+      if (cancelled) return;
+      webcamRafRef.current = window.requestAnimationFrame(loop);
+
+      const v = videoRef.current;
+      const lm = landmarkerRef.current;
+      if (!v || !lm || webcamFrozenRef.current) return;
+      if (v.readyState < 2 || v.videoWidth === 0 || v.videoHeight === 0 || v.paused) return;
+
+      const nowMs = Math.floor(performance.now());
+      // Run MediaPipe inference at ~33fps (immune to MediaStream currentTime quirks & 120Hz overload)
+      if (nowMs - lastInferMs < 30) return;
+      lastInferMs = nowMs;
+
+      const ts = nowMs > lastTimestampMs ? nowMs : lastTimestampMs + 1;
+      lastTimestampMs = ts;
+
+      try {
+        const res = lm.detectForVideo(v, ts);
+        consecutiveErrors = 0;
+
+        const cats = res.faceBlendshapes?.[0]?.categories;
+        const mat = res.facialTransformationMatrixes?.[0]?.data;
+        const hasFace = Boolean((cats && cats.length > 0) || (mat && mat.length >= 16));
+
+        const nextState: 'no-face' | 'tracking' = hasFace ? 'tracking' : 'no-face';
+        if (nextState !== lastTrackState) {
+          lastTrackState = nextState;
+          setWebcamTrackState(nextState);
+        }
+
+        if (cats && cats.length > 0) {
+          const mapped = mapArkit52ToGnmWeights(cats, webcamSensitivityRef.current);
+          webcamWeightsRef.current = smoothWeights(
+            webcamWeightsRef.current,
+            mapped,
+            webcamSmoothingRef.current
+          );
+        }
+
+        if (mat && mat.length >= 16) {
+          const rawPose = extractHeadPoseFromMatrix4(mat, webcamMirrorRef.current);
+          webcamPoseRef.current = smoothPose(
+            webcamPoseRef.current,
+            rawPose,
+            webcamSmoothingRef.current
+          );
+        }
+
+        if (hasFace) {
+          setWebcamWeights({ ...webcamWeightsRef.current });
+          setWebcamPose({ ...webcamPoseRef.current });
+        }
+      } catch (err) {
+        consecutiveErrors += 1;
+        if (consecutiveErrors === 10) {
+          const msg = err instanceof Error ? err.message : '人脸追踪推理失败';
+          setWebcamError(`追踪异常：${msg}`);
+        }
+      }
+    };
+
+    webcamRafRef.current = window.requestAnimationFrame(loop);
+
+    return () => {
+      cancelled = true;
+      if (webcamRafRef.current) {
+        window.cancelAnimationFrame(webcamRafRef.current);
+        webcamRafRef.current = 0;
+      }
+    };
+  }, [webcamRunning, activeTab]);
 
   // Start Text-to-Speech Lip-Sync Talking Avatar
   const handleStartTtsTalk = () => {
@@ -794,12 +849,19 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
                   <div className="open-lab-webcam-pip">
                     <video
                       ref={videoRef}
+                      autoPlay
                       playsInline
                       muted
                       className={webcamMirror ? 'is-mirrored' : ''}
                     />
                     <span className="open-lab-pip-tag">
-                      {webcamFrozen ? '已定格' : '实时追踪中'}
+                      {webcamFrozen
+                        ? '已定格'
+                        : webcamTrackState === 'tracking'
+                          ? '已锁定人脸'
+                          : webcamTrackState === 'no-face'
+                            ? '未检测到人脸'
+                            : '等待画面…'}
                     </span>
                   </div>
                 )}
