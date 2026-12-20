@@ -10,6 +10,7 @@ import type {
   PersonaEntity,
   PhotoCampaignIdea,
   PhotoCampaignShotDraft,
+  PhotoExpressionTweakPresetId,
   PhotoRealismRefinerStrength,
   PhotoRealismSkillPublic,
   PhotoReferenceFusionMode,
@@ -39,6 +40,7 @@ import {
 } from './Icons.js';
 import { LanguageSwitcher } from './LanguageSwitcher.js';
 import { LookbookPanel, type ActiveReferenceMeta } from './LookbookPanel.js';
+import { PersonaGnmPackBadge } from './PersonaGnmPackBadge.js';
 import { PersonaSwitcher } from './PersonaSwitcher.js';
 import { PhotoAlbumDrawer } from './PhotoAlbumDrawer.js';
 import { PhotoBestPicksModal } from './PhotoBestPicksModal.js';
@@ -96,6 +98,17 @@ const IDEA_STARTERS: ReadonlyArray<{ label: string; prompt: string }> = [
     label: '下班居家·做晚餐听黑胶吹晚风',
     prompt: '下班后的松弛居家生活：做晚餐、窗边听黑胶、阳台晚风',
   },
+];
+
+const EXPRESSION_TWEAK_OPTIONS: Array<{
+  id: PhotoExpressionTweakPresetId;
+  label: string;
+}> = [
+  { id: 'more_smile', label: '再笑自然点' },
+  { id: 'look_away', label: '改看别处' },
+  { id: 'gentle_tilt', label: '微微歪头侧颜' },
+  { id: 'cool_calm', label: '更清冷高级' },
+  { id: 'soft_nod', label: '微微低头' },
 ];
 
 type StudioRailTab = 'lookbook' | 'idea' | 'campaigns';
@@ -168,6 +181,9 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   const [colabRefinerStrength, setColabRefinerStrength] =
     useState<PhotoRealismRefinerStrength>('off');
   const colabStrengthTouchedRef = useRef(false);
+  const [useGnm3dGuidance, setUseGnm3dGuidance] = useState<boolean>(true);
+  const [candidStoryMode, setCandidStoryMode] = useState<boolean>(false);
+  const [tweakBarOpen, setTweakBarOpen] = useState<boolean>(false);
   const [productImageUrl, setProductImageUrl] = useState<string | undefined>(undefined);
   const [productName, setProductName] = useState<string>('');
   const productPasteZoneRef = useRef<HTMLDivElement | null>(null);
@@ -286,6 +302,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     setBestPicksOpen(false);
     setTouchUpOpen(false);
     setRecentCompareHint(null);
+    setTweakBarOpen(false);
 
     let cancelled = false;
     setLoadingCampaigns(true);
@@ -606,6 +623,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         realismSkillId: selectedRealismSkillId || undefined,
         styleReferenceImageUrl: activeRef.imageUrl,
         styleReferenceMode,
+        useGnm3dGuidance,
       });
       setLookbookPreviewSeriesTitle(res.preview.seriesTitle);
       setLookbookPreviewSummary(res.preview.directorSummary);
@@ -642,6 +660,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         styleReferenceMode,
         realismSkillId: selectedRealismSkillId || undefined,
         colabRefinerStrength: colabRefinerStrength !== 'off' ? colabRefinerStrength : undefined,
+        useGnm3dGuidance,
         batchCount: effectiveCount,
         async: true,
       });
@@ -752,6 +771,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         styleReferenceMode: styleReferenceImageUrl ? styleReferenceMode : undefined,
         realismSkillId: selectedRealismSkillId || undefined,
         colabRefinerStrength: colabRefinerStrength !== 'off' ? colabRefinerStrength : undefined,
+        useGnm3dGuidance,
         batchCount: count,
         async: true,
       });
@@ -796,6 +816,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         styleReferenceMode: styleReferenceImageUrl ? styleReferenceMode : undefined,
         realismSkillId: selectedRealismSkillId || undefined,
         colabRefinerStrength: colabRefinerStrength !== 'off' ? colabRefinerStrength : undefined,
+        useGnm3dGuidance,
         items: picked.map((c) => {
           const shots = getCampaignShots(c).slice(0, batchShotsPerCampaign);
           return {
@@ -880,10 +901,12 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         platformId: selectedPlatformId || undefined,
         aspectRatio,
         outfitNote: outfitNote.trim() || undefined,
-        shotCount: ideaShotCount,
+        shotCount: candidStoryMode ? 4 : ideaShotCount,
         realismSkillId: selectedRealismSkillId || undefined,
         styleReferenceImageUrl,
         styleReferenceMode: styleReferenceImageUrl ? styleReferenceMode : undefined,
+        useGnm3dGuidance,
+        candidStoryMode,
       });
       setPreviewSeriesTitle(res.preview.seriesTitle);
       setPreviewSummary(res.preview.directorSummary);
@@ -902,8 +925,16 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     );
     if (!hasIdea || busyLabel) return;
     const effectiveCount =
-      previewShots.length > 0 ? Math.max(1, Math.min(6, previewShots.length)) : ideaShotCount;
-    setBusyLabel(`正在启动 ${effectiveCount} 张差异化场景拍摄…`);
+      previewShots.length > 0
+        ? Math.max(1, Math.min(6, previewShots.length))
+        : candidStoryMode
+          ? 4
+          : ideaShotCount;
+    setBusyLabel(
+      candidStoryMode
+        ? '正在启动 4 镜情绪递进连续抓拍…'
+        : `正在启动 ${effectiveCount} 张差异化场景拍摄…`
+    );
     setQaPopoverOpen(false);
     try {
       const res = await api.createPhotoShoot({
@@ -922,6 +953,8 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         styleReferenceMode: styleReferenceImageUrl ? styleReferenceMode : undefined,
         realismSkillId: selectedRealismSkillId || undefined,
         colabRefinerStrength: colabRefinerStrength !== 'off' ? colabRefinerStrength : undefined,
+        useGnm3dGuidance,
+        candidStoryMode,
         batchCount: effectiveCount,
         async: true,
       });
@@ -962,9 +995,16 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
     }
   };
 
-  const handleSpinMoreFromShoot = async (shoot: IpPhotoShootEntity) => {
+  const handleSpinMoreFromShoot = async (
+    shoot: IpPhotoShootEntity,
+    opts?: { forceCandidStory?: boolean }
+  ) => {
     if (busyLabel) return;
-    setBusyLabel('正在以同主题裂变 4 张全新视角…');
+    setBusyLabel(
+      opts?.forceCandidStory
+        ? '正在换侧颜与回眸角度重新续拍 4 张…'
+        : '正在以同主题裂变 4 张全新视角…'
+    );
     try {
       const res = await api.createPhotoShoot({
         personaId: persona.id,
@@ -972,12 +1012,14 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
           shoot.sceneId && shoot.sceneId !== 'custom' && shoot.sceneId !== 'campaign'
             ? shoot.sceneId
             : undefined,
-        campaignTitle: `${shoot.sceneName} · 续拍新视角`,
+        campaignTitle: opts?.forceCandidStory
+          ? `${shoot.sceneName} · 换角度续拍`
+          : `${shoot.sceneName} · 续拍新视角`,
         platformId: shoot.platformId || selectedPlatformId || undefined,
         aspectRatio: shoot.aspectRatio,
         outfitVariantId: shoot.outfitVariantId || undefined,
         outfitNote: shoot.outfitNote || undefined,
-        customPromptNote: `${shoot.customPromptNote || shoot.title}（请切换全新子场景机位、景别与自然姿态，不要与已有画面雷同）`,
+        customPromptNote: `${shoot.customPromptNote || shoot.title}（请切换全新侧颜、回眸与微俯机位，避免重复正脸直视）`,
         productImageUrl: shoot.productImageUrl,
         productName: shoot.productName,
         styleReferenceImageUrl: shoot.styleReferenceImageUrl,
@@ -989,6 +1031,8 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
             : shoot.colabRefinerStrength && shoot.colabRefinerStrength !== 'off'
               ? shoot.colabRefinerStrength
               : undefined,
+        useGnm3dGuidance,
+        candidStoryMode: opts?.forceCandidStory || shoot.candidStoryMode || undefined,
         batchCount: 4,
         async: true,
       });
@@ -1060,6 +1104,33 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
       onNotify(err instanceof Error ? err.message : 'ZIP 打包下载失败');
     } finally {
       setZipPacking(false);
+    }
+  };
+
+  const handleAdjustExpression = async (preset: PhotoExpressionTweakPresetId) => {
+    if (!activeShoot || !activeCandidate || busyLabel) return;
+    const label =
+      EXPRESSION_TWEAK_OPTIONS.find((x) => x.id === preset)?.label || '微调神态';
+    setTweakBarOpen(false);
+    setQaPopoverOpen(false);
+    setBusyLabel(`正在保留构图微调神态（${label}）…`);
+    try {
+      const res = await api.adjustPhotoShootCandidateExpression(
+        activeShoot.id,
+        activeCandidate.id,
+        preset
+      );
+      onShootUpserted(res.shoot);
+      setActiveCandidateId(res.adjustedCandidate.id);
+      if (res.user) onAccountUpdated(res.user);
+      onNotify(`神态微调完成（${label}），原图已保留在下方缩略条可随时对比`);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'QUOTA_EXCEEDED') {
+        onOpenMemberCenter();
+      }
+      onNotify(err instanceof Error ? err.message : '微调神态失败');
+    } finally {
+      setBusyLabel(null);
     }
   };
 
@@ -1611,6 +1682,31 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                   </div>
                 </div>
               </div>
+
+              <div className="ps-drawer-section">
+                <div className={`ps-card ps-gnm-setting-card ${useGnm3dGuidance ? 'active' : ''}`}>
+                  <div className="ps-card-head">
+                    <span className="ps-card-title">3D 骨相稳定增强</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <PersonaGnmPackBadge persona={persona} compact onNotify={onNotify} />
+                      <button
+                        type="button"
+                        className={`ps-mini-pill ${useGnm3dGuidance ? 'active' : ''}`}
+                        data-testid="photo-gnm-3d-toggle"
+                        disabled={Boolean(busyLabel)}
+                        onClick={() => setUseGnm3dGuidance((v) => !v)}
+                      >
+                        {useGnm3dGuidance ? '自动开启' : '已关闭'}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="ip-muted-note" style={{ fontSize: 11.5, lineHeight: 1.45 }}>
+                    {useGnm3dGuidance
+                      ? '有本地离线 3D 多角度底图包时自动按侧颜/回眸/俯仰角度挂载锁骨相（0 额外等待，离线可用）；未建包时无感回退原链路。'
+                      : '已关闭 3D 骨相多角度底图与眼神调度增强，仅使用正面锁脸母版。'}
+                  </div>
+                </div>
+              </div>
             </div>
           )}
 
@@ -1708,6 +1804,22 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                 <div className="ps-card">
                   <div className="ps-card-head">
                     <span className="ps-card-title">输入任何拍摄想法，AI 裂变多张大片</span>
+                    <button
+                      type="button"
+                      className={`ps-mini-pill ${candidStoryMode ? 'active' : ''}`}
+                      data-testid="photo-candid-story-toggle"
+                      title="4 镜情绪递进：低头专注 → 抬头察觉 → 自然笑场 → 侧颜收尾，强活人感抓拍"
+                      onClick={() => {
+                        setCandidStoryMode((v) => {
+                          const next = !v;
+                          if (next) setIdeaShotCount(4);
+                          return next;
+                        });
+                        if (previewShots.length > 0) setPreviewShots([]);
+                      }}
+                    >
+                      {candidStoryMode ? '✓ 连续抓拍 4 镜微剧情' : '连续抓拍 · 4 镜微剧情'}
+                    </button>
                   </div>
                   <textarea
                     className="studio-textarea"
@@ -2872,6 +2984,11 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                             .join('；')}
                         </div>
                       )}
+                      {qa.summary && activeCandidate.gnm3dPoseSummary?.summary && (
+                        <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 4 }}>
+                          3D 头姿体检：{activeCandidate.gnm3dPoseSummary.summary}
+                        </div>
+                      )}
                       <button
                         type="button"
                         className="btn-flat"
@@ -2931,6 +3048,31 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
               )}
             </div>
 
+            {/* 拍后 3D 导演防雷体检黄牌（仅在检出全正脸/同角度套娃时展示，不阻塞原图使用） */}
+            {activeShoot?.poseDiversityQa?.status === 'warning' &&
+              activeShoot.poseDiversityQa.isFrontalCloneRisk && (
+                <div
+                  className="ps-pose-diversity-banner"
+                  data-testid="photo-pose-diversity-warning"
+                >
+                  <div className="ps-pose-diversity-text">
+                    <IconAlert size={13} />
+                    <span>{activeShoot.poseDiversityQa.summary}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-flat"
+                    style={{ height: 28, fontSize: 11.5, flexShrink: 0 }}
+                    disabled={Boolean(busyLabel)}
+                    onClick={() =>
+                      void handleSpinMoreFromShoot(activeShoot, { forceCandidStory: true })
+                    }
+                  >
+                    <IconSparkles size={11} /> 换角度续拍
+                  </button>
+                </div>
+              )}
+
             {/* 成片动作条（双行整洁排版：主交付行 + 精修工具行）+ 当前镜位信息 */}
             {activeShoot && activeCandidate && (
               <div className="ps-action-bar ps-action-bar-darkroom">
@@ -2940,6 +3082,11 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                       <strong>{activeCandidate.shotTitle}</strong>
                       {activeCandidate.shotType && (
                         <span className="ps-ratio-mini">{activeCandidate.shotType}</span>
+                      )}
+                      {activeCandidate.gnm3dPoseSummary?.detected && (
+                        <span className="ps-ratio-mini" title="3D 导演头姿与神态体检">
+                          {activeCandidate.gnm3dPoseSummary.summary}
+                        </span>
                       )}
                     </div>
                   )}
@@ -2952,6 +3099,30 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                     </div>
                   )}
                 </div>
+                {tweakBarOpen && (
+                  <div className="ps-tweak-pill-bar" data-testid="photo-expression-tweak-bar">
+                    <span className="ps-tweak-bar-label">保构图微调神态：</span>
+                    {EXPRESSION_TWEAK_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className="ps-tweak-pill"
+                        disabled={Boolean(busyLabel)}
+                        onClick={() => void handleAdjustExpression(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="lb-icon-close"
+                      title="收起微调胶囊"
+                      onClick={() => setTweakBarOpen(false)}
+                    >
+                      <IconClose size={11} />
+                    </button>
+                  </div>
+                )}
 
                 {/* 第 1 行：主交付行 */}
                 <div className="ps-action-row ps-action-row-primary">
@@ -3004,11 +3175,28 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
                     title="对当前任意成片输入一句话进行定向微调（保留原图）"
                     onClick={() => {
                       setQaPopoverOpen(false);
+                      setTweakBarOpen(false);
                       setTouchUpOpen((v) => !v);
                     }}
                   >
                     <IconSparkles size={12} />
                     <span>微调</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`ps-tool-btn ${tweakBarOpen ? 'active' : ''}`}
+                    data-testid="photo-expression-tweak-btn"
+                    disabled={Boolean(busyLabel)}
+                    title="保原构图与穿搭，一键微调表情或轻微转头"
+                    onClick={() => {
+                      setQaPopoverOpen(false);
+                      setTouchUpOpen(false);
+                      setTweakBarOpen((v) => !v);
+                    }}
+                  >
+                    <IconSparkles size={12} />
+                    <span>微调神态</span>
                   </button>
 
                   <button

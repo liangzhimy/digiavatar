@@ -1825,6 +1825,9 @@ export function computePhotoShootContentSignature(opts: {
   hasStyleReference?: boolean;
   styleReferenceMode?: 'original' | 'close_vibe';
   colabRefinerStrength?: PhotoRealismRefinerStrength;
+  useGnm3dGuidance?: boolean;
+  candidStoryMode?: boolean;
+  includeExpressionTweak?: boolean;
   sceneDir?: string;
   platformDir?: string;
   overlayDir?: string;
@@ -1874,6 +1877,14 @@ export function computePhotoShootContentSignature(opts: {
     h.update(`colabRefiner:${opts.colabRefinerStrength}\n`);
     scopes.push('colab-refiner');
   }
+  if (opts.useGnm3dGuidance !== false || opts.candidStoryMode) {
+    h.update(`gnm3dGuidance:${opts.useGnm3dGuidance !== false ? 'on' : 'off'}:candid:${opts.candidStoryMode ? 'on' : 'off'}\n`);
+    scopes.push('gnm-guidance');
+  }
+  if (opts.includeExpressionTweak) {
+    h.update('expressionTweak:on\n');
+    scopes.push('expression-tweak');
+  }
 
   for (const ov of scanDiskOverlays({
     stage: 'photo-shoot',
@@ -1884,6 +1895,37 @@ export function computePhotoShootContentSignature(opts: {
   }
 
   return h.digest('hex').slice(0, 16);
+}
+
+/**
+ * 动态从 photo-shoot 阶段磁盘 Overlays 中读取指定模板并填充槽位（零文件名白名单，完全 Skill-First）。
+ */
+export function renderPhotoShootOverlayTemplateFromDisk(params: {
+  scope: string;
+  templateName: string;
+  slots: Record<string, string>;
+  overlayDir?: string;
+}): { prompt: string; overlaySignature: string } {
+  const overlays = scanDiskOverlays({
+    stage: 'photo-shoot',
+    scopes: [params.scope],
+    overlayDir: params.overlayDir,
+  });
+  const startTag = `<!-- template:${params.templateName}:start -->`;
+  const endTag = `<!-- template:${params.templateName}:end -->`;
+  for (const ov of overlays) {
+    const startIdx = ov.content.indexOf(startTag);
+    if (startIdx < 0) continue;
+    const bodyStart = startIdx + startTag.length;
+    const endIdx = ov.content.indexOf(endTag, bodyStart);
+    if (endIdx < 0) continue;
+    let rendered = ov.content.slice(bodyStart, endIdx).trim();
+    for (const [k, v] of Object.entries(params.slots)) {
+      rendered = rendered.split(`{{${k}}}`).join(v);
+    }
+    return { prompt: rendered.trim(), overlaySignature: ov.contentHash };
+  }
+  throw new Error(`photo-shoot 磁盘规范（scope=${params.scope}）中缺少模板：${params.templateName}`);
 }
 
 /**

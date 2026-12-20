@@ -171,9 +171,152 @@ export type PhotoShootDirectorStrategy = 'legacy' | 'structured_plan';
 
 export type PhotoEditScope = 'whole_image_constrained' | 'masked_inpaint';
 
+export type PhotoShootAngleIntent =
+  | 'front'
+  | 'left_profile'
+  | 'right_profile'
+  | 'high_angle'
+  | 'low_angle'
+  | 'closeup_expression';
+
+export type GnmMultiviewAngleKey =
+  | 'left_profile'
+  | 'right_profile'
+  | 'high_angle'
+  | 'low_angle';
+
+export type GnmExpressionPriorKey =
+  | 'natural_smile'
+  | 'bright_laugh'
+  | 'playful_wink'
+  | 'shy_look_down'
+  | 'cool_glance';
+
+export type PhotoExpressionTweakPresetId =
+  | 'more_smile'
+  | 'look_away'
+  | 'gentle_tilt'
+  | 'cool_calm'
+  | 'soft_nod';
+
+export interface GnmPhotogenicAngleProfile {
+  bestProfileSide: 'left' | 'right' | 'balanced';
+  bestYawDeg: number;
+  recommendedPitch: 'slight_high' | 'eye_level' | 'slight_low';
+  recommendedPitchDeg: number;
+  avoidAngles: string[];
+  gazeTips: string[];
+  faceShape?: string;
+  profileLabel?: string;
+  summary: string;
+}
+
+export interface GnmIdentityPackMultiviewItem {
+  angleKey: GnmMultiviewAngleKey;
+  label: string;
+  yawDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+  realisticImageUrl: string;
+  clayUrl: string;
+  depthUrl: string;
+  modelLabel?: string;
+}
+
+export interface GnmIdentityPackPriorItem {
+  presetKey: GnmExpressionPriorKey;
+  label: string;
+  expressionPreset: string;
+  expressionIntensity: number;
+  yawDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+  eyeYawDeg: number;
+  eyePitchDeg: number;
+  clayUrl: string;
+  depthUrl: string;
+  normalUrl?: string;
+}
+
+export interface GnmIdentityPackEntity {
+  personaId: string;
+  personaName: string;
+  sourceImageUrl: string;
+  status: 'ready' | 'building' | 'error';
+  identity: number[];
+  faceMetrics?: {
+    faceShape: string;
+    profileLabel: string;
+    faceAspectRatio: number;
+    jawTaperRatio: number;
+    profileDepthRatio: number;
+    recommendedHairstyles: string[];
+    avoidHairstyles: string[];
+    summary: string;
+  };
+  anglePreference: GnmPhotogenicAngleProfile;
+  multiview: GnmIdentityPackMultiviewItem[];
+  priors: GnmIdentityPackPriorItem[];
+  overlaySignature: string;
+  builtAt: string;
+  updatedAt: string;
+  error?: string;
+}
+
+export interface GnmIdentityPackPublic {
+  personaId: string;
+  personaName: string;
+  sourceImageUrl: string;
+  status: 'none' | 'building' | 'ready' | 'error';
+  anglePreference?: GnmPhotogenicAngleProfile;
+  multiview: Array<{
+    angleKey: GnmMultiviewAngleKey;
+    label: string;
+    yawDeg: number;
+    pitchDeg: number;
+    realisticImageUrl: string;
+  }>;
+  priorCount: number;
+  priorLabels: string[];
+  builtAt?: string;
+  updatedAt?: string;
+  error?: string;
+}
+
+export interface CandidateGnm3dPoseSummary {
+  detected: boolean;
+  yawDeg?: number;
+  pitchDeg?: number;
+  rollDeg?: number;
+  tags?: string[];
+  topExpression?: string;
+  summary: string;
+  checkedAt: string;
+}
+
+export interface PhotoShootPoseDiversityQa {
+  status: 'pass' | 'warning';
+  detectedCount: number;
+  totalCount: number;
+  yawSpreadDeg: number;
+  pitchSpreadDeg: number;
+  frontalClusterCount: number;
+  similarAnglePairs: number;
+  isFrontalCloneRisk: boolean;
+  summary: string;
+  suggestion?: string;
+  checkedAt: string;
+}
+
 export interface PhotoShootShotPlanReference {
   tag: string;
-  kind: 'face_lock' | 'style_ref' | 'outfit_look' | 'product';
+  kind:
+    | 'face_lock'
+    | 'face_angle_ref'
+    | 'gnm_pose_prior'
+    | 'style_ref'
+    | 'outfit_look'
+    | 'product';
   role?: string;
 }
 
@@ -327,6 +470,8 @@ export interface PhotoCampaignShotDraft {
   shotType: string;
   sceneDetail: string;
   poseAndMood: string;
+  angleIntent?: PhotoShootAngleIntent;
+  expressionPreset?: GnmExpressionPriorKey;
 }
 
 /** Agent 视觉运营总监产出的单套差异化拍摄企划卡 */
@@ -430,6 +575,16 @@ export interface IpPhotoShootEntity {
   effectiveFinishMode?: 'original' | 'degrade' | 'colab_refiner';
   /** 可选：启用 Colab FLUX.1 Dev + Amateur LoRA 二次实拍精修档位 */
   colabRefinerStrength?: PhotoRealismRefinerStrength;
+  /** 是否启用 3D 骨相多角度底图与眼神引导（默认自动开启，有本地离线包即生效） */
+  useGnm3dGuidance?: boolean;
+  /** 是否为「连续抓拍 · 4 镜情绪递进微剧情」模式 */
+  candidStoryMode?: boolean;
+  /** 本组是否实际挂载了本地 3D 多角度底图或先验 */
+  gnmGuidanceApplied?: boolean;
+  /** 本组是否触发了实拍参考图 0 串脸 3D 偷神态 */
+  gnmPoseStealApplied?: boolean;
+  /** 拍后 3D 导演组图多样性体检报告（检测全正脸/同角度套娃） */
+  poseDiversityQa?: PhotoShootPoseDiversityQa;
   /** 仅服务端保存的摄影导演提示词，严禁透传前端 */
   directorPrompt?: string;
   /** 场景 + 平台 + 画风 + Overlay 内容哈希签名 */
@@ -621,6 +776,12 @@ export interface CandidateImage {
   editScope?: PhotoEditScope;
   /** 若由质检重修生成，记录原图候选 ID 以便对照与复审 */
   parentCandidateId?: string;
+  /** 本镜使用的轻量朝向意图 */
+  angleIntent?: PhotoShootAngleIntent;
+  /** 若由成片神态微调衍生，记录所选预设 */
+  expressionTweakPreset?: PhotoExpressionTweakPresetId;
+  /** 拍后 3D 导演单镜姿态与神态体检摘要 */
+  gnm3dPoseSummary?: CandidateGnm3dPoseSummary;
   qaReview?: VisionQaReview;
   realismRefiner?: PhotoRealismRefinerMeta;
   /** 单张跨组精选墙收藏标记（持久化） */

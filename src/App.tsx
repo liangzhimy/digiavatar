@@ -38,6 +38,7 @@ import { GnmLabView } from './components/GnmLabView.js';
 import { GnmStickerFactoryView } from './components/GnmStickerFactoryView.js';
 import { GnmMirrorView } from './components/GnmMirrorView.js';
 import { PersonaSwitcher } from './components/PersonaSwitcher.js';
+import { PersonaGnmPackBadge } from './components/PersonaGnmPackBadge.js';
 import {
   countWorkspaceItemsForPersona,
   doesVideoClipMatchPersona,
@@ -1654,6 +1655,13 @@ const StudioWorkspace: React.FC = () => {
                   value={activePersona.profile.visualStyle}
                   disabled={Boolean(busyLabel)}
                   onSelect={(preset) => void handleSwitchPersonaVisualStyle(preset)}
+                />
+              )}
+              {activePersona && (
+                <PersonaGnmPackBadge
+                  persona={activePersona}
+                  compact
+                  onNotify={notify}
                 />
               )}
               {activePersona && !isPortraitMode && (() => {
