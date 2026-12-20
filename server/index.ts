@@ -1077,7 +1077,13 @@ app.post('/api/photo-shoots', async (req, res) => {
 
 app.post('/api/photo-shoots/:id/candidates/:candId/qa-fix', async (req, res) => {
   const user = getRequestUser(req);
-  const charge = billingService.consumeCredit(user.id, 1, '场景写真质检一键重修');
+  const extraInstruction =
+    typeof req.body?.extraInstruction === 'string' ? req.body.extraInstruction.trim() : undefined;
+  const charge = billingService.consumeCredit(
+    user.id,
+    1,
+    extraInstruction ? '场景写真暗房定向微调' : '场景写真质检一键重修'
+  );
   if (!charge.ok) {
     res.status(402).json({
       error: '当前生图次数已用完，请使用兑换码充值或开通首月 1 折包月会员',
@@ -1089,8 +1095,7 @@ app.post('/api/photo-shoots/:id/candidates/:candId/qa-fix', async (req, res) => 
     const result = await applyPhotoShootQaFix({
       shootId: req.params.id,
       candidateId: req.params.candId,
-      extraInstruction:
-        typeof req.body?.extraInstruction === 'string' ? req.body.extraInstruction : undefined,
+      extraInstruction: extraInstruction || undefined,
     });
     void result.qaPromise;
     res.json({
@@ -1110,7 +1115,11 @@ app.post('/api/photo-shoots/:id/candidates/:candId/qa-fix', async (req, res) => 
       user: sanitizeUserForClient(billingService.getOrDefaultUser(user.id)),
     });
   } catch (err) {
-    billingService.refundCredit(user.id, 1, '场景写真质检重修失败自动退回');
+    billingService.refundCredit(
+      user.id,
+      1,
+      extraInstruction ? '场景写真暗房微调失败自动退回' : '场景写真质检重修失败自动退回'
+    );
     res.status(500).json({
       error: err instanceof Error ? err.message : '质检重修失败',
       user: sanitizeUserForClient(billingService.getOrDefaultUser(user.id)),
@@ -1165,6 +1174,7 @@ app.post('/api/photo-shoots/:id/candidates/:candId/refine-realism', async (req, 
         shotTitle: result.refinedCandidate.shotTitle,
         shotType: result.refinedCandidate.shotType,
         sceneDetail: result.refinedCandidate.sceneDetail,
+        parentCandidateId: result.refinedCandidate.parentCandidateId,
         realismRefiner: result.refinedCandidate.realismRefiner,
         createdAt: result.refinedCandidate.createdAt,
         qaReview: sanitizeVisionQaForClient(result.refinedCandidate.qaReview),
@@ -1267,10 +1277,22 @@ app.post('/api/ip-posts/plan', async (req, res) => {
 app.post('/api/ip-posts/from-shoot', async (req, res) => {
   const body = req.body || {};
   try {
+    const orderedCandidateIds = Array.isArray(body.orderedCandidateIds)
+      ? body.orderedCandidateIds
+          .map((id: unknown) => (typeof id === 'string' ? id.trim() : ''))
+          .filter(Boolean)
+      : undefined;
+    const layoutMode =
+      body.layoutMode === 'life_album' || body.layoutMode === 'knowledge_card'
+        ? body.layoutMode
+        : undefined;
     const post = await createIpPostFromPhotoShoot({
       shootId: String(body.shootId || '').trim(),
       platformId: typeof body.platformId === 'string' ? body.platformId : undefined,
       customTopic: typeof body.customTopic === 'string' ? body.customTopic : undefined,
+      orderedCandidateIds:
+        orderedCandidateIds && orderedCandidateIds.length > 0 ? orderedCandidateIds : undefined,
+      layoutMode,
     });
     res.status(201).json({ post: sanitizeIpPostForClient(post) });
   } catch (err) {

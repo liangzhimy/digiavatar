@@ -337,7 +337,29 @@ export const api = {
   applyPhotoShootQaFix: (
     shootId: string,
     candidateId: string,
-    extraInstruction?: string
+    extraInstructionOrOptions?: string | { extraInstruction?: string }
+  ) => {
+    const extraInstruction =
+      typeof extraInstructionOrOptions === 'string'
+        ? extraInstructionOrOptions
+        : extraInstructionOrOptions?.extraInstruction;
+    return requestJson<{
+      shoot: IpPhotoShootEntity;
+      fixedCandidate: CandidateImage;
+      user?: AccountProfile;
+    }>(
+      `/api/photo-shoots/${encodeURIComponent(shootId)}/candidates/${encodeURIComponent(candidateId)}/qa-fix`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ extraInstruction }),
+      }
+    );
+  },
+
+  fixPhotoShootCandidate: (
+    shootId: string,
+    candidateId: string,
+    options?: { extraInstruction?: string }
   ) =>
     requestJson<{
       shoot: IpPhotoShootEntity;
@@ -347,7 +369,7 @@ export const api = {
       `/api/photo-shoots/${encodeURIComponent(shootId)}/candidates/${encodeURIComponent(candidateId)}/qa-fix`,
       {
         method: 'POST',
-        body: JSON.stringify({ extraInstruction }),
+        body: JSON.stringify({ extraInstruction: options?.extraInstruction }),
       }
     ),
 
@@ -437,6 +459,8 @@ export const api = {
     shootId: string;
     platformId?: string;
     customTopic?: string;
+    orderedCandidateIds?: string[];
+    layoutMode?: 'life_album' | 'knowledge_card';
   }) =>
     requestJson<{ post: IpPostEntity }>('/api/ip-posts/from-shoot', {
       method: 'POST',

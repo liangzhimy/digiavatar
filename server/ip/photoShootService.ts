@@ -24,6 +24,7 @@ import {
   PHOTO_REALISM_NONE_ID,
   resolvePhotoRealismSkill,
   resolvePhotoShootEffectiveFinish,
+  scanDiskOverlays,
 } from '../skills/skillRegistry.js';
 import {
   buildPhotoShootReferenceSlots,
@@ -2238,8 +2239,16 @@ export async function applyPhotoShootQaFix(
       shoot.productImageUrl ? 'product' : null,
     ].filter(Boolean) as PhotoShootQaReferenceKind[]);
 
-  const fixNote = manualInstruction
-    ? manualInstruction
+  const isManualTouchUp = Boolean(manualInstruction);
+  const touchUpGuidance = isManualTouchUp
+    ? scanDiskOverlays({ stage: 'photo-shoot', scopes: ['touchup'] })
+        .map((ov) => ov.content.trim())
+        .filter(Boolean)
+        .join('\n')
+    : '';
+
+  const fixNote = isManualTouchUp
+    ? [manualInstruction, touchUpGuidance].filter(Boolean).join('\n\n')
     : rebindQaFixPromptReferences(rawQaFixNote, qaReferenceKinds, fixReferenceKinds).prompt;
 
   const fixRealism = resolvePhotoRealismSkill(shoot.realismSkillId);
@@ -2261,17 +2270,22 @@ export async function applyPhotoShootQaFix(
   });
 
   const now = new Date().toISOString();
+  const baseTitle = (targetCand.shotTitle || '').replace(/（(?:重修|微调)）$/, '').trim();
   const fixedCandidate: CandidateImage = {
     id: `pcand-${crypto.randomUUID().slice(0, 8)}`,
     imageUrl: result.imageUrl,
     prompt: fixNote,
-    viewSpec: `${shoot.sceneName} · 质检重修 (${shoot.aspectRatio})`,
+    viewSpec: `${shoot.sceneName} · ${isManualTouchUp ? '暗房微调' : '质检重修'} (${shoot.aspectRatio})`,
     aspectRatio: shoot.aspectRatio,
     skillIdUsed: targetCand.skillIdUsed,
     skillHashSignature: shoot.contentSignature || targetCand.skillHashSignature,
     modelLabel: result.modelLabel,
     referenceUrls,
-    shotTitle: targetCand.shotTitle ? `${targetCand.shotTitle}（重修）` : undefined,
+    shotTitle: baseTitle
+      ? `${baseTitle}（${isManualTouchUp ? '微调' : '重修'}）`
+      : isManualTouchUp
+        ? `${shoot.sceneName}（微调）`
+        : undefined,
     shotType: targetCand.shotType,
     sceneDetail: targetCand.sceneDetail,
     shotPlan: targetCand.shotPlan,
@@ -2281,7 +2295,7 @@ export async function applyPhotoShootQaFix(
     qaReview: settings.enableVisionQa
       ? {
           status: 'pending',
-          summary: '正在后台复核重修效果…',
+          summary: isManualTouchUp ? '正在后台复核暗房微调效果…' : '正在后台复核重修效果…',
           issues: [],
           runVersion: 1,
           checkedAt: now,
@@ -2333,6 +2347,8 @@ export async function applyPhotoShootQaFix(
 
   return { shoot: updatedShoot, fixedCandidate, qaPromise };
 }
+
+export const fixPhotoShootCandidateWithQa = applyPhotoShootQaFix;
 
 /**
  * 一键将指定写真候选图送入 Colab FLUX.1 Dev + Amateur LoRA 做二次潜空间实拍精修：
@@ -2403,6 +2419,7 @@ export async function refinePhotoShootCandidateRealism(
     shotTitle: `${baseShotTitle}（Colab真拍·${strengthLabel}）`,
     shotType: targetCand.shotType,
     sceneDetail: targetCand.sceneDetail,
+    parentCandidateId: targetCand.id,
     realismRefiner: result.meta,
     qaReview: settings.enableVisionQa
       ? {

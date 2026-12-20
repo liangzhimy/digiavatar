@@ -409,17 +409,19 @@ const StudioWorkspace: React.FC = () => {
   );
 
   const handleSendPhotoShootToPost = useCallback(
-    async (shoot: IpPhotoShootEntity) => {
+    async (shoot: IpPhotoShootEntity, orderedCandidateIds?: string[]) => {
       setDrawerMode(null);
       try {
+        const hasPicked = Array.isArray(orderedCandidateIds) && orderedCandidateIds.length > 0;
         const res = await api.createIpPostFromShoot({
           shootId: shoot.id,
           platformId: shoot.platformId,
+          orderedCandidateIds: hasPicked ? orderedCandidateIds : undefined,
         });
         upsertIpPost(res.post);
         setWorkspaceMode('post-studio');
         notify(
-          `已将「${shoot.title}」的 ${res.post.slides.length} 张写真零消耗带入图文工坊并配好爆款文案`
+          `已将「${shoot.title}」的${hasPicked ? '精选 ' : ''}${res.post.slides.length} 张写真零消耗带入图文工坊并配好爆款文案`
         );
       } catch (err) {
         notify(err instanceof Error ? err.message : '带去图文工坊配文案失败');
