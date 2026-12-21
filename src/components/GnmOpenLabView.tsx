@@ -3,6 +3,7 @@ import { api } from '../api/client.js';
 import type { AspectRatio, PersonaEntity } from '../types.js';
 import type {
   LivePortraitHealth,
+  OpenLabAiPoseResult,
   OpenLabControlNetPackResult,
   OpenLabRigMeta,
   OpenLabShaderMode,
@@ -88,6 +89,10 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
   const [shaderMode, setShaderMode] = useState<OpenLabShaderMode>('pbr-skin');
   const [quickExprId, setQuickExprId] = useState<string>('neutral');
   const [manualWeights, setManualWeights] = useState<Record<string, number>>({});
+  const [aiPoseDeg, setAiPoseDeg] = useState<HeadPoseDeg | null>(null);
+  const [aiInstruction, setAiInstruction] = useState('');
+  const [aiDirecting, setAiDirecting] = useState(false);
+  const [aiLastResult, setAiLastResult] = useState<OpenLabAiPoseResult | null>(null);
   const [cameraPose, setCameraPose] = useState<HeadPoseDeg>({ yawDeg: 0, pitchDeg: 0, rollDeg: 0 });
   const [loadedTargetNames, setLoadedTargetNames] = useState<string[]>([]);
 
@@ -386,14 +391,52 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
     if (activeTab === 'talking' && talkPlaying) {
       return talkPose;
     }
+    if (activeTab === 'interactive' && aiPoseDeg) {
+      return aiPoseDeg;
+    }
     return null;
-  }, [activeTab, webcamRunning, webcamFrozen, webcamPose, talkPlaying, talkPose]);
+  }, [activeTab, webcamRunning, webcamFrozen, webcamPose, talkPlaying, talkPose, aiPoseDeg]);
 
   // Apply quick expression preset
   const handleQuickExpression = (presetId: string) => {
     const found = QUICK_EXPRESSIONS.find((p) => p.id === presetId);
     setQuickExprId(presetId);
     setManualWeights(found ? { ...found.weights } : {});
+    setAiPoseDeg(null);
+    setAiLastResult(null);
+  };
+
+  // One-sentence AI Facial Director: natural language -> 3D pose + multi-expression blend
+  const handleAiDirectPose = async (overrideText?: string) => {
+    const text = (overrideText ?? aiInstruction).trim();
+    if (!text) {
+      onNotify('请输入一句神态或动作描述，例如“微微歪头向左看，带一点不屑的冷笑”');
+      return;
+    }
+    if (overrideText) setAiInstruction(overrideText);
+    setAiDirecting(true);
+    try {
+      const { directed } = await api.directGnmOpenLabPoseWithAi({
+        instruction: text,
+        personaId: persona?.id,
+      });
+      setQuickExprId('ai');
+      setManualWeights(directed.expressionWeights);
+      setAiPoseDeg({
+        yawDeg: directed.yawDeg,
+        pitchDeg: directed.pitchDeg,
+        rollDeg: directed.rollDeg,
+      });
+      setAiLastResult(directed);
+      if (directed.sceneSuggestion && !sceneNote.trim()) {
+        setSceneNote(directed.sceneSuggestion);
+      }
+      onNotify(`AI 已摆好表情：${directed.summaryZh}`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'AI 解析表情失败');
+    } finally {
+      setAiDirecting(false);
+    }
   };
 
   // Start MediaPipe FaceLandmarker Webcam Puppet
@@ -1240,7 +1283,10 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
                       <button
                         type="button"
                         className="open-lab-hud-reset"
-                        onClick={() => viewportRef.current?.resetCamera()}
+                        onClick={() => {
+                          viewportRef.current?.resetCamera();
+                          setAiPoseDeg(null);
+                        }}
                         title="重置视角到正面"
                       >
                         回正面
@@ -1303,9 +1349,53 @@ export const GnmOpenLabView: React.FC<GnmOpenLabViewProps> = ({
               {activeTab === 'interactive' && (
                 <div className="open-lab-panel">
                   <div className="open-lab-panel-head">
-                    <h3>拖好角度，一键出同角度写实照</h3>
-                    <p>直接在左侧转动 3D 人头并点选表情，满意后一键生成该角度的高保真写真。</p>
+                    <h3>一句话 AI 控全脸，或手动拖角度一键出图</h3>
+                    <p>
+                      直接用自然语言描述神态和朝向，AI 自动组合多维表情与转头角度，满意后一键出同神态写实照。
+                    </p>
                   </div>
+
+                  {/* 一句话 AI 控表情输入框 */}
+                  <div className="open-lab-ai-bar">
+                    <input
+                      type="text"
+                      className="open-lab-input"
+                      value={aiInstruction}
+                      onChange={(e) => setAiInstruction(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !aiDirecting) {
+                          void handleAiDirectPose();
+                        }
+                      }}
+                      placeholder="试试输入：微微向右歪头，左眼微眯带一点冷笑…"
+                      data-testid="open-lab-ai-pose-input"
+                    />
+                    <button
+                      type="button"
+                      className="open-lab-secondary-btn open-lab-ai-go-btn"
+                      disabled={aiDirecting}
+                      onClick={() => void handleAiDirectPose()}
+                      data-testid="open-lab-ai-pose-btn"
+                    >
+                      {aiDirecting ? '解析中…' : 'AI 摆表情'}
+                    </button>
+                  </div>
+
+                  {aiLastResult && (
+                    <div className="open-lab-ai-pill" data-testid="open-lab-ai-pose-summary">
+                      <span>
+                        AI 导演：<strong>{aiLastResult.summaryZh}</strong>（左右 {aiLastResult.yawDeg}° · 俯仰{' '}
+                        {aiLastResult.pitchDeg}° · 歪头 {aiLastResult.rollDeg}°）
+                      </span>
+                      <button
+                        type="button"
+                        className="open-lab-link-btn"
+                        onClick={() => handleQuickExpression('neutral')}
+                      >
+                        复位
+                      </button>
+                    </div>
+                  )}
 
                   {/* 快捷表情胶囊 */}
                   <div className="open-lab-chip-row" aria-label="快捷表情">

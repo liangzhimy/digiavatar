@@ -75,9 +75,11 @@ import {
 } from './gnmIdentityPackService.js';
 import {
   buildOpenLabGlb,
+  directOpenLabPoseWithAi,
   exportOpenLabControlNetPack,
   getOpenLabRigMeta,
   shootFromOpenLabPose,
+  type OpenLabAiPoseDeps,
 } from './gnmOpenLabService.js';
 import {
   preparePersonaLivePortraitSource,
@@ -87,7 +89,10 @@ import {
 } from './livePortraitClient.js';
 import { PROJECT_ROOT } from '../paths.js';
 
-export function registerGnmLabRoutes(app: Express, deps: LivePortraitDeps = {}): void {
+export function registerGnmLabRoutes(
+  app: Express,
+  deps: LivePortraitDeps & OpenLabAiPoseDeps = {}
+): void {
   const labDir = deps.labDir || GNM_LAB_DIR;
   fs.mkdirSync(labDir, { recursive: true });
 
@@ -1245,6 +1250,29 @@ export function registerGnmLabRoutes(app: Express, deps: LivePortraitDeps = {}):
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : '生成 ControlNet 控制图四件套失败',
+      });
+    }
+  });
+
+  app.post('/api/labs/gnm/open-lab/ai-pose', async (req, res) => {
+    try {
+      const instruction =
+        typeof req.body?.instruction === 'string' ? req.body.instruction.trim() : '';
+      if (!instruction) {
+        res.status(400).json({ error: '请输入一句神态或动作描述' });
+        return;
+      }
+      const directed = await directOpenLabPoseWithAi(
+        {
+          instruction,
+          personaId: typeof req.body?.personaId === 'string' ? req.body.personaId.trim() : undefined,
+        },
+        deps
+      );
+      res.json({ directed });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'AI 解析表情与姿态指令失败',
       });
     }
   });

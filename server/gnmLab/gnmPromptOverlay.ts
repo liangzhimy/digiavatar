@@ -40,7 +40,8 @@ export type GnmLabTemplateName =
   | 'gnm-sticker-direct-solo'
   | 'gnm-sticker-direct-duo'
   | 'gnm-mirror-3view'
-  | 'gnm-mirror-3view-direct';
+  | 'gnm-mirror-3view-direct'
+  | 'gnm-open-lab-ai-pose';
 
 function extractMarkedTemplate(markdown: string, name: string): string {
   const startTag = `<!-- template:${name}:start -->`;

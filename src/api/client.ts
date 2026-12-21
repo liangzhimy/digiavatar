@@ -10,6 +10,7 @@ import type {
   GnmPoseAnalysisRecord,
   LivePortraitHealth,
   LivePortraitPrepareResult,
+  OpenLabAiPoseResult,
   OpenLabControlNetPackResult,
   OpenLabRigMeta,
   OpenLabShootResult,
@@ -2250,6 +2251,12 @@ export const api = {
     aspectRatio?: AspectRatio;
   }) =>
     requestJson<{ result: OpenLabShootResult }>('/api/labs/gnm/open-lab/shoot', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  directGnmOpenLabPoseWithAi: (body: { instruction: string; personaId?: string }) =>
+    requestJson<{ directed: OpenLabAiPoseResult }>('/api/labs/gnm/open-lab/ai-pose', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
