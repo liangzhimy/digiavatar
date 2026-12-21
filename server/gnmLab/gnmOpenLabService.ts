@@ -4,7 +4,13 @@ import path from 'node:path';
 import { GNM_LAB_DIR, OVERLAYS_DIR } from '../paths.js';
 import { getEffectiveSettings, loadStore } from '../store.js';
 import { generateImageWithProvider } from '../providers/imageProvider.js';
+import {
+  createOpenAiSdkClient,
+  resolveActiveLlmChannel,
+  tryParseJsonFromLlm,
+} from '../providers/llmProvider.js';
 import type { AspectRatio, ProviderSettings } from '../types.js';
+import { z } from 'zod';
 import {
   buildGnmGlbBinary,
   isRenderableGnmMesh,
@@ -479,5 +485,211 @@ export async function shootFromOpenLabPose(
     rollDeg: pack.rollDeg,
     expressionSummary: zhSummary,
     timingMs,
+  };
+}
+
+// ============================================================================
+// 一句话 AI 控全脸表情与姿态（Skill-First .md 规范驱动 + 离线关键词兜底）
+// ============================================================================
+
+export interface OpenLabAiPoseResult {
+  instruction: string;
+  yawDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+  expressionWeights: Record<string, number>;
+  summaryZh: string;
+  sceneSuggestion?: string;
+  source: 'llm' | 'offline-fallback';
+  modelLabel?: string;
+  timingMs: number;
+}
+
+export interface OpenLabAiPoseDeps extends GnmLabDeps {
+  chatCompletionFn?: (params: {
+    prompt: string;
+    settings: ProviderSettings;
+  }) => Promise<{ content: string; modelLabel?: string }>;
+}
+
+const AiPoseResponseSchema = z.object({
+  yawDeg: z.number().finite().optional().default(0),
+  pitchDeg: z.number().finite().optional().default(0),
+  rollDeg: z.number().finite().optional().default(0),
+  expressionWeights: z.record(z.string(), z.number().finite()).optional().default({}),
+  summaryZh: z.string().trim().min(1).max(40).optional(),
+  sceneSuggestion: z.string().trim().max(180).optional(),
+});
+
+function parseInstructionOfflineFallback(
+  instruction: string,
+  allowedKeys: Set<string>
+): Omit<OpenLabAiPoseResult, 'instruction' | 'source' | 'timingMs'> {
+  const txt = instruction.toLowerCase();
+  let yawDeg = 0;
+  let pitchDeg = 0;
+  let rollDeg = 0;
+  const weights: Record<string, number> = {};
+
+  const setW = (key: string, val: number) => {
+    if (allowedKeys.size === 0 || allowedKeys.has(key)) {
+      weights[key] = Math.max(weights[key] ?? 0, val);
+    }
+  };
+
+  // Pose cues
+  if (/向左看|往左转|左侧|左转|look left|turn left/.test(txt)) yawDeg = -22;
+  else if (/向右看|往右转|右侧|右转|look right|turn right/.test(txt)) yawDeg = 22;
+
+  if (/微仰|抬头|仰头|傲娇|look up|chin up/.test(txt)) pitchDeg = -10;
+  else if (/低头|害羞|垂眸|俯视|look down|chin down/.test(txt)) pitchDeg = 10;
+
+  if (/右歪头|向右歪/.test(txt)) rollDeg = -12;
+  else if (/左歪头|向左歪|歪头|tilt/.test(txt)) rollDeg = 12;
+
+  // Expression cues
+  if (/露齿|大笑|灿笑|哈哈|laugh|big smile/.test(txt)) {
+    setW('SMILE_WIDE', 0.95);
+    setW('HAPPY', 0.75);
+  } else if (/微笑|甜笑|笑|开心|温柔|smile|happy/.test(txt)) {
+    setW('HAPPY', 0.85);
+    setW('SMILE_WIDE', 0.28);
+  }
+  if (/左眼眨|眨左眼|wink left|单眼/.test(txt)) setW('WINK_LEFT', 0.95);
+  else if (/右眼眨|眨右眼|wink right/.test(txt)) setW('WINK_RIGHT', 0.95);
+  else if (/眨眼|电眼|wink/.test(txt)) {
+    setW('WINK_LEFT', 0.92);
+    setW('HAPPY', 0.45);
+  }
+  if (/眯眼|微眯|审视|squint/.test(txt)) setW('SQUINT', 0.65);
+  if (/嘟嘴|亲亲|卖萌|pucker|kiss/.test(txt)) setW('PUCKER', 0.92);
+  if (/吐舌|调皮|搞怪|tongue/.test(txt)) setW('TONGUE_CENTER', 0.88);
+  if (/惊喜|惊讶|张嘴|哇|surprise|shock/.test(txt)) {
+    setW('SURPRISE', 0.88);
+    setW('STRETCH_FACE', 0.35);
+  }
+  if (/冷笑|不屑|挑唇|酷拽|嚣张|傲慢|smirk|snarl/.test(txt)) {
+    setW('SNARL', 0.72);
+    setW('SQUINT', 0.45);
+  }
+  if (/嫌弃|皱眉|无语|disgust/.test(txt)) setW('DISGUST', 0.78);
+  if (/委屈|瘪嘴|难过|难受|pout|sad/.test(txt)) setW('CORNERS_DOWN', 0.82);
+  if (/抿唇|憋笑|克制|抿嘴/.test(txt)) setW('LIPS_ROLL_IN', 0.78);
+  if (/鼓腮|生气|嘟气|吹气|blow/.test(txt)) setW('BLOW', 0.85);
+  if (/歪嘴向左/.test(txt)) setW('MOUTH_LEFT', 0.75);
+  else if (/歪嘴向右|歪嘴/.test(txt)) setW('MOUTH_RIGHT', 0.75);
+
+  const { zhSummary } = describeExpressionWeights(weights);
+  return {
+    yawDeg,
+    pitchDeg,
+    rollDeg,
+    expressionWeights: weights,
+    summaryZh: zhSummary,
+  };
+}
+
+export async function directOpenLabPoseWithAi(
+  params: {
+    instruction: string;
+    personaId?: string;
+  },
+  deps: OpenLabAiPoseDeps = {}
+): Promise<OpenLabAiPoseResult> {
+  const instruction = (params.instruction || '').trim();
+  if (!instruction) {
+    throw new Error('请先输入一句想要的角色神态或动作描述');
+  }
+
+  const t0 = performance.now();
+  const overlayDir = deps.overlayDir || OVERLAYS_DIR;
+
+  const meta = getOpenLabRigMeta(params.personaId, deps);
+  const catalogList =
+    meta.expressions.length > 0
+      ? meta.expressions
+      : Object.entries(OPEN_LAB_EXPRESSION_CATALOG).map(([key, v]) => ({
+          key,
+          label: v.label,
+          desc: v.desc,
+        }));
+
+  const allowedKeys = new Set(catalogList.map((e) => e.key));
+  const availableExprLines = catalogList
+    .map((e) => `- ${e.key}: ${e.label} — ${e.desc}`)
+    .join('\n');
+
+  const prompt = renderGnmLabPromptFromDisk({
+    templateName: 'gnm-open-lab-ai-pose',
+    slots: {
+      AVAILABLE_EXPRESSIONS: availableExprLines,
+      USER_INSTRUCTION: instruction,
+    },
+    overlayDir,
+  });
+
+  const settings = (deps.getSettingsFn ?? getEffectiveSettings)();
+  const hasLlm = Boolean(deps.chatCompletionFn || resolveActiveLlmChannel(settings));
+
+  if (hasLlm) {
+    try {
+      let rawText = '';
+      let modelLabel: string | undefined;
+
+      if (deps.chatCompletionFn) {
+        const res = await deps.chatCompletionFn({ prompt, settings });
+        rawText = res.content;
+        modelLabel = res.modelLabel;
+      } else {
+        const { client, channel } = createOpenAiSdkClient(settings);
+        modelLabel = channel.modelName;
+        const completion = await client.chat.completions.create({
+          model: channel.modelName,
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.35,
+          max_tokens: 450,
+          response_format: { type: 'json_object' },
+        });
+        rawText = completion.choices[0]?.message?.content || '';
+      }
+
+      const parsedJson = tryParseJsonFromLlm<unknown>(rawText);
+      const validated = AiPoseResponseSchema.safeParse(parsedJson);
+      if (validated.success) {
+        const d = validated.data;
+        const filteredWeights: Record<string, number> = {};
+        for (const [rawK, rawV] of Object.entries(d.expressionWeights)) {
+          const k = rawK.trim().toUpperCase();
+          if (!allowedKeys.has(k)) continue;
+          const clamped = Math.round(Math.max(0, Math.min(1.2, rawV)) * 1000) / 1000;
+          if (clamped >= 0.03) {
+            filteredWeights[k] = clamped;
+          }
+        }
+        const { zhSummary } = describeExpressionWeights(filteredWeights);
+        return {
+          instruction,
+          yawDeg: clampDeg(d.yawDeg, 0, -55, 55),
+          pitchDeg: clampDeg(d.pitchDeg, 0, -30, 30),
+          rollDeg: clampDeg(d.rollDeg, 0, -25, 25),
+          expressionWeights: filteredWeights,
+          summaryZh: d.summaryZh || zhSummary,
+          sceneSuggestion: d.sceneSuggestion || undefined,
+          source: 'llm',
+          modelLabel,
+          timingMs: Math.round((performance.now() - t0) * 10) / 10,
+        };
+      }
+    } catch {
+      // Gracefully fall back to deterministic offline keyword parser
+    }
+  }
+
+  const fb = parseInstructionOfflineFallback(instruction, allowedKeys);
+  return {
+    instruction,
+    ...fb,
+    source: 'offline-fallback',
+    timingMs: Math.round((performance.now() - t0) * 10) / 10,
   };
 }

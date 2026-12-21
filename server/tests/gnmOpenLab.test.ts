@@ -11,6 +11,7 @@ import {
 } from '../gnmLab/gnmOfflineRenderer.js';
 import {
   buildOpenLabGlb,
+  directOpenLabPoseWithAi,
   exportOpenLabControlNetPack,
   getOpenLabRigMeta,
   shootFromOpenLabPose,
@@ -445,5 +446,116 @@ test('Open 3D Lab 5：LivePortrait 实时真人分身 Worker 健康探测、地�
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Open 3D Lab 6：一句话 AI 控全脸表情（Skill-First .md 规范驱动 + LLM JSON 校验限幅 + 离线关键词兜底 + HTTP 路由）', async () => {
+  const tmpLabDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avator-ai-pose-'));
+  try {
+    const mesh = buildSyntheticHeadMesh();
+    saveOfflineExpressionRig({
+      labDir: tmpLabDir,
+      neutralVertices: mesh.vertices,
+      faces: mesh.faces,
+      deltas: {
+        HAPPY: new Float32Array(mesh.vertices.length).fill(0.002),
+        SNARL: new Float32Array(mesh.vertices.length).fill(0.001),
+        SQUINT: new Float32Array(mesh.vertices.length).fill(-0.001),
+        WINK_LEFT: new Float32Array(mesh.vertices.length).fill(0.0015),
+        TONGUE_CENTER: new Float32Array(mesh.vertices.length).fill(0.003),
+      },
+    });
+
+    let capturedPrompt = '';
+    const llmRes = await directOpenLabPoseWithAi(
+      { instruction: '微微向右歪头，左眼微眯带一点冷笑' },
+      {
+        labDir: tmpLabDir,
+        loadStoreFn: () => createMockStore(),
+        chatCompletionFn: async ({ prompt }) => {
+          capturedPrompt = prompt;
+          return {
+            modelLabel: 'mock-director-llm',
+            content: JSON.stringify({
+              yawDeg: 18,
+              pitchDeg: -6,
+              rollDeg: -10,
+              expressionWeights: {
+                SNARL: 0.72,
+                SQUINT: 0.45,
+                NON_EXISTENT_CHANNEL: 0.9,
+              },
+              summaryZh: '右转微眯冷笑',
+              sceneSuggestion: 'moody rim studio lighting',
+            }),
+          };
+        },
+      }
+    );
+
+    assert.equal(llmRes.source, 'llm');
+    assert.equal(llmRes.yawDeg, 18);
+    assert.equal(llmRes.pitchDeg, -6);
+    assert.equal(llmRes.rollDeg, -10);
+    assert.equal(llmRes.expressionWeights.SNARL, 0.72);
+    assert.equal(llmRes.expressionWeights.SQUINT, 0.45);
+    assert.equal(llmRes.expressionWeights.NON_EXISTENT_CHANNEL, undefined, '未注册通道应被过滤');
+    assert.ok(capturedPrompt.includes('SNARL'), '应从磁盘 .md 模板动态注入可用通道列表');
+
+    // Offline keyword fallback when LLM fails
+    const fbRes = await directOpenLabPoseWithAi(
+      { instruction: '向左看，俏皮眨左眼吐舌头' },
+      {
+        labDir: tmpLabDir,
+        loadStoreFn: () => createMockStore(),
+        chatCompletionFn: async () => {
+          throw new Error('offline');
+        },
+      }
+    );
+    assert.equal(fbRes.source, 'offline-fallback');
+    assert.ok(fbRes.yawDeg < 0, '向左看应为负 yawDeg');
+    assert.ok((fbRes.expressionWeights.WINK_LEFT ?? 0) > 0.5);
+    assert.ok((fbRes.expressionWeights.TONGUE_CENTER ?? 0) > 0.5);
+
+    // HTTP route check
+    const app = express();
+    app.use(express.json());
+    registerGnmLabRoutes(app, {
+      labDir: tmpLabDir,
+      loadStoreFn: () => createMockStore(),
+      chatCompletionFn: async () => ({
+        content: JSON.stringify({
+          yawDeg: -15,
+          pitchDeg: 5,
+          rollDeg: 8,
+          expressionWeights: { HAPPY: 0.85 },
+          summaryZh: '温柔歪头微笑',
+        }),
+      }),
+    });
+    const server = await new Promise<import('node:http').Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      const resp = await fetch(`http://127.0.0.1:${port}/api/labs/gnm/open-lab/ai-pose`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ instruction: '温柔歪头微笑' }),
+      });
+      assert.equal(resp.status, 200);
+      const json = (await resp.json()) as {
+        directed: { yawDeg: number; summaryZh: string; expressionWeights: Record<string, number> };
+      };
+      assert.equal(json.directed.yawDeg, -15);
+      assert.equal(json.directed.summaryZh, '温柔歪头微笑');
+      assert.equal(json.directed.expressionWeights.HAPPY, 0.85);
+    } finally {
+      server.close();
+    }
+  } finally {
+    fs.rmSync(tmpLabDir, { recursive: true, force: true });
   }
 });

@@ -642,3 +642,16 @@ export interface LivePortraitPrepareResult {
   baseUrl: string;
   wsUrl: string;
 }
+
+export interface OpenLabAiPoseResult {
+  instruction: string;
+  yawDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+  expressionWeights: Record<string, number>;
+  summaryZh: string;
+  sceneSuggestion?: string;
+  source: 'llm' | 'offline-fallback';
+  modelLabel?: string;
+  timingMs: number;
+}
