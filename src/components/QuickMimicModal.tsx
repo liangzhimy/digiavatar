@@ -679,42 +679,42 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
                     </div>
                   </div>
 
-                  {/* 0 消耗摄影基因查看 */}
-                  <div className="ps-v3-more-section">
-                    <div className="ps-v3-more-section-head">
-                      <span>光影与镜头基因</span>
-                    {!isPoseRef && (
-                      <button
-                        type="button"
-                        className="wizard-link-btn"
-                        disabled={analyzingDna}
-                        onClick={() => void handleAnalyzeDna()}
-                      >
-                        {analyzingDna ? '解析中…' : dna ? '重新解析' : '查看光影基因 (0耗)'}
-                      </button>
-                    )}
-                    </div>
-                    {dna && (
-                      <div className="ps-v3-dna-box">
-                        <div>
-                          <strong>光影色调：</strong>
-                          {dna.lightingAndColor}
-                        </div>
-                        <div>
-                          <strong>镜头质感：</strong>
-                          {dna.cameraAndLens}
-                        </div>
-                        <div>
-                          <strong>环境材质：</strong>
-                          {dna.environmentTexture}
-                        </div>
-                        <div>
-                          <strong>姿态情绪：</strong>
-                          {dna.poseAndMood}
-                        </div>
+                  {/* 0 消耗摄影基因查看（白底无脸姿势参考无需解析实拍光影基因） */}
+                  {!isPoseRef && (
+                    <div className="ps-v3-more-section">
+                      <div className="ps-v3-more-section-head">
+                        <span>光影与镜头基因</span>
+                        <button
+                          type="button"
+                          className="wizard-link-btn"
+                          disabled={analyzingDna}
+                          onClick={() => void handleAnalyzeDna()}
+                        >
+                          {analyzingDna ? '解析中…' : dna ? '重新解析' : '查看光影基因 (0耗)'}
+                        </button>
                       </div>
-                    )}
-                  </div>
+                      {dna && (
+                        <div className="ps-v3-dna-box">
+                          <div>
+                            <strong>光影色调：</strong>
+                            {dna.lightingAndColor}
+                          </div>
+                          <div>
+                            <strong>镜头质感：</strong>
+                            {dna.cameraAndLens}
+                          </div>
+                          <div>
+                            <strong>环境材质：</strong>
+                            {dna.environmentTexture}
+                          </div>
+                          <div>
+                            <strong>姿态情绪：</strong>
+                            {dna.poseAndMood}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* 0 消耗拆解分镜 */}
                   <div className="ps-v3-more-section">
