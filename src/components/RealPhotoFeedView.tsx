@@ -216,6 +216,7 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
   const [poseCatalog, setPoseCatalog] = useState<PoseLibraryCatalogResponse | null>(null);
   const [poseLoading, setPoseLoading] = useState(false);
   const [poseCatFilter, setPoseCatFilter] = useState<'all' | PoseLibraryCategory>('all');
+  const poseFetchedRef = useRef(false);
 
   // 传图 / ⌘V / 贴网址轻气泡
   const [uploadPopoverOpen, setUploadPopoverOpen] = useState(false);
@@ -469,7 +470,8 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
     activeChannelId === POSE_CHANNEL_ID && !submittedQuery && !similarState;
 
   useEffect(() => {
-    if (!isPoseTab || poseCatalog || poseLoading) return;
+    if (!isPoseTab || poseFetchedRef.current) return;
+    poseFetchedRef.current = true;
     let cancelled = false;
     setPoseLoading(true);
     void api
@@ -478,6 +480,7 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
         if (!cancelled) setPoseCatalog(res);
       })
       .catch(() => {
+        poseFetchedRef.current = false;
         if (!cancelled) setPoseCatalog({ items: [], categories: [], total: 0 });
       })
       .finally(() => {
@@ -486,7 +489,7 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isPoseTab, poseCatalog, poseLoading]);
+  }, [isPoseTab]);
 
   const filteredPoseItems = useMemo(() => {
     const list = poseCatalog?.items || [];

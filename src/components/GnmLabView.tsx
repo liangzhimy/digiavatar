@@ -1155,13 +1155,13 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
                 <button
                   type="button"
                   className="gnm-btn"
-                  style={{ flex: 1, minHeight: 44 }}
+                  style={{ flex: 1, minHeight: 44, whiteSpace: 'nowrap' }}
                   data-testid="gnm-steal-pose-picker-btn"
                   onClick={() => setStealPosePickerOpen(true)}
                 >
-                  {stealSelectedPose ? `🤸 已选：${stealSelectedPose.title}` : '🤸 从姿势库直选'}
+                  {stealSelectedPose ? '🤸 更换内置姿势' : '🤸 从姿势库直选'}
                 </button>
-                <label className="gnm-btn" style={{ flex: 1, minHeight: 44 }}>
+                <label className="gnm-btn" style={{ flex: 1, minHeight: 44, whiteSpace: 'nowrap' }}>
                   {stealRefDataUrl && !stealSelectedPose ? '更换爆款参考图' : '📤 上传爆款图'}
                   <input
                     type="file"
@@ -1179,10 +1179,25 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
               </div>
 
               {(stealSelectedPose || stealRefDataUrl) && (
-                <div
-                  className="gnm-media-card"
-                  style={{ background: stealSelectedPose ? '#ffffff' : undefined }}
-                >
+                <div className={`gnm-media-card ${stealSelectedPose ? 'is-pose-preview' : ''}`}>
+                  <div className="gnm-media-caption">
+                    <span>
+                      {stealSelectedPose
+                        ? `已选姿势：${stealSelectedPose.title}`
+                        : '已上传爆款参考图'}
+                    </span>
+                    <button
+                      type="button"
+                      className="gnm-text-link"
+                      data-testid="gnm-steal-clear-ref-btn"
+                      onClick={() => {
+                        setStealSelectedPose(null);
+                        setStealRefDataUrl('');
+                      }}
+                    >
+                      清除
+                    </button>
+                  </div>
                   <img
                     src={stealSelectedPose ? stealSelectedPose.imageUrl : stealRefDataUrl}
                     alt={stealSelectedPose ? stealSelectedPose.title : '爆款参考图预览'}
@@ -1358,7 +1373,9 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
                 </div>
               ) : (
                 <div className="gnm-empty-box">
-                  上传任意小红书/抖音爆款人像图，一键把它的机位与微表情搬到「{persona?.name || '当前角色'}」脸上，绝不串脸。
+                  {stealSelectedPose
+                    ? `已选内置姿势「${stealSelectedPose.title}」，直接点击左侧按钮即可免连远程 L4 为「${persona?.name || '当前角色'}」按此姿势出片。`
+                    : `点击左侧「从姿势库直选」（免 L4 算力），或上传任意小红书/抖音爆款人像图，一键复刻动作与微表情到「${persona?.name || '当前角色'}」脸上。`}
                 </div>
               )}
             </div>
