@@ -1,6 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api/client.js';
-import type { AspectRatio, IpPhotoShootEntity, PersonaEntity } from '../types.js';
+import type {
+  AspectRatio,
+  IpPhotoShootEntity,
+  PersonaEntity,
+  PoseLibraryItemPublic,
+} from '../types.js';
 import type {
   GnmLabOverviewResponse,
   GnmOfflineEngineStatus,
@@ -12,6 +17,7 @@ import type {
 } from '../types/gnmLab.js';
 import type { IpWorkspaceMode } from './IpHomeView.js';
 import { PersonaSwitcher } from './PersonaSwitcher.js';
+import { PosePickerModal } from './PosePickerModal.js';
 import { StickerOfflineAssetsModal } from './StickerOfflineAssetsModal.js';
 import '../styles/gnmLab.css';
 
@@ -164,6 +170,8 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
 
   // Tab 2: 爆款图偷机位 & 偷表情
   const [stealRefDataUrl, setStealRefDataUrl] = useState('');
+  const [stealSelectedPose, setStealSelectedPose] = useState<PoseLibraryItemPublic | null>(null);
+  const [stealPosePickerOpen, setStealPosePickerOpen] = useState(false);
   const [stealSceneNote, setStealSceneNote] = useState(SCENE_PRESETS[0]!.text);
   const [stealRatio, setStealRatio] = useState<AspectRatio>('3:4');
   const [stealExprScale, setStealExprScale] = useState(1.0);
@@ -402,8 +410,8 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
       setErrorMsg('请先在左上角选择一个数字人');
       return;
     }
-    if (!stealRefDataUrl) {
-      setErrorMsg('请先上传一张爆款人像参考图');
+    if (!stealRefDataUrl && !stealSelectedPose) {
+      setErrorMsg('请先上传一张爆款人像参考图，或直接从姿势库挑一个姿势');
       return;
     }
     setRunningSteal(true);
@@ -411,14 +419,19 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
     try {
       const { steal } = await api.runGnmPoseSteal({
         personaId: persona.id,
-        referenceImageDataUrl: stealRefDataUrl,
+        referenceImageDataUrl: stealSelectedPose ? undefined : stealRefDataUrl,
+        referenceImageUrl: stealSelectedPose ? stealSelectedPose.imageUrl : undefined,
         sceneNote: stealSceneNote,
         aspectRatio: stealRatio,
         expressionScale: stealExprScale,
       });
       setActiveSteal(steal);
       setPoseSteals((prev) => [steal, ...prev].slice(0, 16));
-      onNotify(`已将爆款神态复刻到「${steal.personaName}」（${steal.timingSec}s）`);
+      onNotify(
+        stealSelectedPose
+          ? `已按姿势「${stealSelectedPose.title}」为「${steal.personaName}」出片（${steal.timingSec}s）`
+          : `已将爆款神态复刻到「${steal.personaName}」（${steal.timingSec}s）`
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '爆款图神态复刻失败');
     } finally {
@@ -1135,48 +1148,72 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
           <div className="gnm-split-grid">
             <div className="gnm-card gnm-control-stack">
               <div className="gnm-card-sub">
-                上传任意爆款人像图，只提取角度与微表情，100% 保留「{persona?.name || '当前角色'}」本人长相。
+                从内置姿势库直选动作（0 GPU 直出），或上传任意爆款人像图提取角度与微表情，100% 保留「{persona?.name || '当前角色'}」本人长相。
               </div>
 
-              <label className="gnm-btn" style={{ minHeight: 44 }}>
-                {stealRefDataUrl ? '更换爆款参考图' : '📤 上传爆款参考图'}
-                <input
-                  type="file"
-                  accept="image/*"
-                  style={{ display: 'none' }}
-                  onChange={async (e) => {
-                    const f = e.target.files?.[0];
-                    if (!f) return;
-                    setStealRefDataUrl(await fileToDataUrl(f));
-                    setErrorMsg(null);
-                  }}
-                />
-              </label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className="gnm-btn"
+                  style={{ flex: 1, minHeight: 44 }}
+                  data-testid="gnm-steal-pose-picker-btn"
+                  onClick={() => setStealPosePickerOpen(true)}
+                >
+                  {stealSelectedPose ? `🤸 已选：${stealSelectedPose.title}` : '🤸 从姿势库直选'}
+                </button>
+                <label className="gnm-btn" style={{ flex: 1, minHeight: 44 }}>
+                  {stealRefDataUrl && !stealSelectedPose ? '更换爆款参考图' : '📤 上传爆款图'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    style={{ display: 'none' }}
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      setStealSelectedPose(null);
+                      setStealRefDataUrl(await fileToDataUrl(f));
+                      setErrorMsg(null);
+                    }}
+                  />
+                </label>
+              </div>
 
-              {stealRefDataUrl && (
-                <div className="gnm-media-card">
+              {(stealSelectedPose || stealRefDataUrl) && (
+                <div
+                  className="gnm-media-card"
+                  style={{ background: stealSelectedPose ? '#ffffff' : undefined }}
+                >
                   <img
-                    src={stealRefDataUrl}
-                    alt="爆款参考图预览"
+                    src={stealSelectedPose ? stealSelectedPose.imageUrl : stealRefDataUrl}
+                    alt={stealSelectedPose ? stealSelectedPose.title : '爆款参考图预览'}
                     style={{ maxHeight: 220, objectFit: 'contain' }}
                   />
                 </div>
               )}
 
-              {/* 唯一醒目主按钮 */}
+              {/* 唯一醒目主按钮（选姿势库 0 GPU 直出；上传爆款人像图需在线 L4 算力） */}
               <button
                 type="button"
                 className="gnm-btn primary gnm-cta-hero"
-                disabled={!persona || !stealRefDataUrl || !isOnline || runningSteal}
+                disabled={
+                  !persona ||
+                  (!stealSelectedPose && !stealRefDataUrl) ||
+                  (!stealSelectedPose && !isOnline) ||
+                  runningSteal
+                }
                 onClick={handleRunPoseSteal}
               >
                 {runningSteal
-                  ? '正在复刻爆款神态 (~25s)…'
-                  : `🔥 一键复刻给「${persona?.name || '角色'}」`}
+                  ? stealSelectedPose
+                    ? '正在按姿势库出片 (~25s)…'
+                    : '正在复刻爆款神态 (~25s)…'
+                  : stealSelectedPose
+                    ? `✨ 按「${stealSelectedPose.title}」为「${persona?.name || '角色'}」出片`
+                    : `🔥 一键复刻给「${persona?.name || '角色'}」`}
               </button>
-              {!isOnline && (
+              {!isOnline && !stealSelectedPose && (
                 <div className="gnm-remote-only-tip">
-                  爆款图 3D 反推需临时连接远程 L4 算力，
+                  爆款真人图 3D 反推需连接远程 L4 算力（点击上方「从姿势库直选」可免 L4 直接出片），
                   <button
                     type="button"
                     className="gnm-text-link"
@@ -1566,6 +1603,21 @@ export const GnmLabView: React.FC<GnmLabViewProps> = ({
           </div>
         )}
       </div>
+      <PosePickerModal
+        open={stealPosePickerOpen}
+        scope="gnm-lab"
+        title="为 3D 导演棚选择姿势"
+        subtitle="选中白底无脸 3D 灰模姿势后，免连接远程 L4 即可保留角色锁脸五官一键出片"
+        selectedPoseId={stealSelectedPose?.id}
+        onSelect={(pose) => {
+          setStealSelectedPose(pose);
+          setStealRefDataUrl('');
+          setErrorMsg(null);
+        }}
+        onClear={() => setStealSelectedPose(null)}
+        onClose={() => setStealPosePickerOpen(false)}
+      />
+
       <StickerOfflineAssetsModal
         open={offlineAssetsModalOpen}
         personaId={persona?.id}

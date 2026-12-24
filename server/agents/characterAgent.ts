@@ -46,6 +46,7 @@ export async function runCharacterRefineAgent(params: {
   hasFaceLockSlot: boolean;
   isFaceBlend?: boolean;
   isBodyAdjust?: boolean;
+  isPoseSwap?: boolean;
   isFullOutfitSwap?: boolean;
   skillIdOverride?: string;
   recentHistoryText?: string;
@@ -78,6 +79,15 @@ export async function runCharacterRefineAgent(params: {
       })
     : [];
 
+  const poseOverlays =
+    !params.isFaceBlend && Boolean(params.isPoseSwap)
+      ? scanDiskOverlays({
+          stage: 'character',
+          skillId: activeSkillId,
+          scopes: ['pose'],
+        })
+      : [];
+
   const shelf = createSkillShelfTools({
     stages: ['character', 'costume'],
     scopes: ['generation'],
@@ -85,7 +95,7 @@ export async function runCharacterRefineAgent(params: {
   if (activeStyleOverlay) {
     shelf.trace.loadedOverlays.push(`style:${activeStyleOverlay.id}`);
   }
-  for (const ov of bodyOverlays) {
+  for (const ov of [...bodyOverlays, ...poseOverlays]) {
     if (!shelf.trace.loadedOverlays.includes(ov.id)) {
       shelf.trace.loadedOverlays.push(ov.id);
     }
@@ -131,6 +141,13 @@ export async function runCharacterRefineAgent(params: {
           .join('\n\n')}\n`
       : '';
 
+  const poseOverrideSection =
+    poseOverlays.length > 0
+      ? `\n【换姿势外带规范（动态自磁盘加载，仅在启用姿势参考换姿时生效）】\n${poseOverlays
+          .map((ov) => `### ${ov.name} (${ov.id})\n${ov.content}`)
+          .join('\n\n')}\n`
+      : '';
+
   const instructions = `你是【人设工坊 · 专属人物定妆 Agent】。
 你的职责是严格依据已激活的 Skill 规范与外带 Overlay 规范，为目标人设撰写可直接送入扩散生图模型的高精度中文正向提示词，或在用户明确只讨论不出图时给出专业定妆建议。
 
@@ -142,7 +159,7 @@ ${shelf.catalogSummary}
 2. 若当前 Skill 有子参考页，按需调用 \`read_skill_reference\` 翻阅 \`references/prompt-patterns.md\`（若是 3:4 锁脸母版也可参考 \`references/character-look-card.md\`）；
 3. 若角色服装/鞋履/发型信息过空，按需调用 \`consult_costume_designer\` 补齐真实可穿脱的细节，绝不把“未说明/待定/UNKNOWN”写进生图提示词；
 4. 严格遵循所激活 Skill 与 Overlay 规范里的所有几何布局、画幅、头身比、颈根切口、眼神光影与参考图作用域规则；若下方存在「选定画风覆盖层」或「高级身材比例与体态外带规范」，对应视觉介质与身材比例以它们为准。
-${styleOverrideSection}${bodyOverrideSection}
+${styleOverrideSection}${bodyOverrideSection}${poseOverrideSection}
 ${refGuard}
 
 输出协议（严格返回纯 JSON，不要附加多余解释）：

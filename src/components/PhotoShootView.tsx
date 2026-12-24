@@ -16,6 +16,7 @@ import type {
   PhotoReferenceFusionMode,
   PhotoReferenceItem,
   PhotoSceneTemplatePublic,
+  PoseLibraryItemPublic,
   RealPhotoFeedItem,
 } from '../types.js';
 import {
@@ -159,6 +160,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   const [ideaBrief, setIdeaBrief] = useState<string>('');
   const [ideaShotCount, setIdeaShotCount] = useState<2 | 4 | 6>(4);
   const [selectedSceneId, setSelectedSceneId] = useState<string>('');
+  const [selectedIdeaPose, setSelectedIdeaPose] = useState<PoseLibraryItemPublic | null>(null);
   const [previewSeriesTitle, setPreviewSeriesTitle] = useState('');
   const [previewSummary, setPreviewSummary] = useState('');
   const [previewShots, setPreviewShots] = useState<PhotoCampaignShotDraft[]>([]);
@@ -842,7 +844,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
 
   // ==================== 弹层 2：自由写想法 + AI 企划操作 ====================
   const handlePreviewIdeaShots = async () => {
-    if ((!ideaBrief.trim() && !selectedSceneId) || splittingIdea) return;
+    if ((!ideaBrief.trim() && !selectedSceneId && !selectedIdeaPose) || splittingIdea) return;
     setSplittingIdea(true);
     try {
       const res = await api.previewPhotoIdeaShots({
@@ -854,6 +856,8 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         outfitNote: outfitNote.trim() || undefined,
         shotCount: candidStoryMode ? 4 : ideaShotCount,
         realismSkillId: selectedRealismSkillId || undefined,
+        poseRefId: selectedIdeaPose?.id,
+        poseRefImageUrl: selectedIdeaPose?.imageUrl,
         useGnm3dGuidance,
         candidStoryMode,
       });
@@ -869,7 +873,9 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
   };
 
   const handleGenerateFromIdea = async () => {
-    const hasIdea = Boolean(ideaBrief.trim() || selectedSceneId || previewShots.length > 0);
+    const hasIdea = Boolean(
+      ideaBrief.trim() || selectedSceneId || selectedIdeaPose || previewShots.length > 0
+    );
     if (!hasIdea || busyLabel) return;
     const effectiveCount =
       previewShots.length > 0
@@ -896,6 +902,8 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         plannedShots: previewShots.length > 0 ? previewShots : undefined,
         productImageUrl,
         productName: productName.trim() || undefined,
+        poseRefId: selectedIdeaPose?.id,
+        poseRefImageUrl: selectedIdeaPose?.imageUrl,
         realismSkillId: selectedRealismSkillId || undefined,
         colabRefinerStrength: colabRefinerStrength !== 'off' ? colabRefinerStrength : undefined,
         useGnm3dGuidance,
@@ -2671,6 +2679,7 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         ideaBrief={ideaBrief}
         ideaShotCount={ideaShotCount}
         selectedSceneId={selectedSceneId}
+        selectedPose={selectedIdeaPose}
         candidStoryMode={candidStoryMode}
         previewSummary={previewSummary}
         previewShots={previewShots}
@@ -2700,6 +2709,12 @@ export const PhotoShootView: React.FC<PhotoShootViewProps> = ({
         }}
         onSelectedSceneIdChange={(id) => {
           setSelectedSceneId(id);
+          setPreviewShots([]);
+          setPreviewSummary('');
+          setPreviewSeriesTitle('');
+        }}
+        onSelectedPoseChange={(pose) => {
+          setSelectedIdeaPose(pose);
           setPreviewShots([]);
           setPreviewSummary('');
           setPreviewSeriesTitle('');

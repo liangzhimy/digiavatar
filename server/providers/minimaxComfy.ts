@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import { MEDIA_DIR, PROJECT_ROOT, YOLIOKU_MEDIA_DIR } from '../paths.js';
-import { resolveLookbookImagePath } from './imageProvider.js';
+import { resolveLookbookImagePath, resolvePoseImagePath } from './imageProvider.js';
 import type { VideoAspectRatio, VideoResolution } from '../types.js';
 
 const UA = 'Musea-MiniMax-H3/1.0';
@@ -145,14 +145,17 @@ async function resolveLocalImageBuffer(rawUrl: string): Promise<{
   if (
     clean.startsWith('/media/') ||
     clean.startsWith('/yolioku-media/') ||
-    clean.startsWith('/lookbook/')
+    clean.startsWith('/lookbook/') ||
+    clean.startsWith('/poses/')
   ) {
     const fp = clean.startsWith('/lookbook/')
       ? resolveLookbookImagePath(clean)
-      : path.join(
-          clean.startsWith('/yolioku-media/') ? YOLIOKU_MEDIA_DIR : MEDIA_DIR,
-          path.basename(clean.split('?')[0]!)
-        );
+      : clean.startsWith('/poses/')
+        ? resolvePoseImagePath(clean)
+        : path.join(
+            clean.startsWith('/yolioku-media/') ? YOLIOKU_MEDIA_DIR : MEDIA_DIR,
+            path.basename(clean.split('?')[0]!)
+          );
     if (!fp || !fs.existsSync(fp)) return null;
     const bytes = await fsp.readFile(fp);
     const lower = fp.toLowerCase();

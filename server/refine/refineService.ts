@@ -176,6 +176,7 @@ export async function chatAndPlanRefine(params: {
         hasFaceLockSlot: plan.hasFaceLockSlot,
         isFaceBlend: plan.isFaceBlend,
         isBodyAdjust: plan.isBodyAdjust,
+        isPoseSwap: plan.isPoseSwap,
         isFullOutfitSwap: plan.isFullOutfitSwap,
         skillIdOverride: effectiveSkillId,
         recentHistoryText: recentHistory,
@@ -225,6 +226,7 @@ export async function chatAndPlanRefine(params: {
     stylePresetId: persona.profile.visualStyle?.presetId,
     includeBodyOverlay: Boolean(bodyProfileSig),
     bodyProfileSignature: bodyProfileSig || undefined,
+    includePoseOverlay: plan.isPoseSwap,
   });
 
   const updatedPersona = mutateStore((s) => {

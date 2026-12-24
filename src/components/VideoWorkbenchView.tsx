@@ -3,6 +3,7 @@ import { api, ApiError } from '../api/client.js';
 import type {
   AccountProfile,
   PersonaEntity,
+  PoseLibraryItemPublic,
   VideoAspectRatio,
   VideoCandidate,
   VideoClipEntity,
@@ -14,6 +15,7 @@ import type {
 import { VisualStyleTopbarSwitcher } from './VisualStylePicker.js';
 import { LanguageSwitcher } from './LanguageSwitcher.js';
 import { PersonaSwitcher } from './PersonaSwitcher.js';
+import { PosePickerModal } from './PosePickerModal.js';
 import { doesVideoClipMatchPersona } from '../utils/personaWorkspace.js';
 import {
   IconAlert,
@@ -151,6 +153,7 @@ export const VideoWorkbenchView: React.FC<VideoWorkbenchViewProps> = ({
   const [planning, setPlanning] = useState(false);
   const [continuing, setContinuing] = useState(false);
   const [personaPickerOpen, setPersonaPickerOpen] = useState(false);
+  const [posePickerOpen, setPosePickerOpen] = useState(false);
   const [confirmDeleteSlotIdx, setConfirmDeleteSlotIdx] = useState<number | null>(null);
   const [dragFromIdx, setDragFromIdx] = useState<number | null>(null);
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
@@ -315,6 +318,32 @@ export const VideoWorkbenchView: React.FC<VideoWorkbenchViewProps> = ({
       }
     },
     [activeClip, handlePatchClip]
+  );
+
+  const handleAttachPoseSlot = useCallback(
+    async (pose: PoseLibraryItemPublic) => {
+      if (!activeClip) return;
+      if (activeClip.referenceSlots.length >= 9) {
+        onNotify('参考图已达 9 张上限，请先移除一张再添加姿势参考');
+        return;
+      }
+      const nextSlot: VideoReferenceSlot = {
+        id: `pose-${pose.id}-${Date.now().toString(36)}`,
+        name: `姿势参考：${pose.title}`,
+        imageUrl: pose.imageUrl,
+        source: 'upload',
+      };
+      try {
+        const res = await api.updateVideoClip(activeClip.id, {
+          referenceSlots: [...activeClip.referenceSlots, nextSlot],
+        });
+        onClipUpserted(res.clip, false);
+        onNotify(`已将姿势「${pose.title}」加入视频参考槽位`);
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : '添加姿势参考失败');
+      }
+    },
+    [activeClip, onClipUpserted, onNotify]
   );
 
   const handleUploadNewRef = useCallback(
@@ -973,16 +1002,28 @@ export const VideoWorkbenchView: React.FC<VideoWorkbenchViewProps> = ({
                     ))}
 
                     {activeClip.referenceSlots.length < 9 && (
-                      <label className="vwb-slot-add-tile" title="上传场景或道具参考图">
-                        <IconPlus size={18} />
-                        <span>添加参考图</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          style={{ display: 'none' }}
-                          onChange={handleUploadNewRef}
-                        />
-                      </label>
+                      <>
+                        <label className="vwb-slot-add-tile" title="上传场景或道具参考图">
+                          <IconPlus size={18} />
+                          <span>添加参考图</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            style={{ display: 'none' }}
+                            onChange={handleUploadNewRef}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="vwb-slot-add-tile"
+                          title="从版权自有姿势库选择首帧/关键帧姿态参考"
+                          data-testid="vwb-add-pose-slot-btn"
+                          onClick={() => setPosePickerOpen(true)}
+                        >
+                          <IconSparkles size={16} />
+                          <span>从姿势库选</span>
+                        </button>
+                      </>
                     )}
                   </div>
                 )}
@@ -1360,6 +1401,14 @@ export const VideoWorkbenchView: React.FC<VideoWorkbenchViewProps> = ({
           </div>
         </div>
       )}
+      <PosePickerModal
+        open={posePickerOpen}
+        scope="video"
+        title="为视频分镜选择姿态参考"
+        subtitle="将白底无脸姿势图作为参考槽位送入导演分镜，用于锁定首帧或关键帧动作起势"
+        onSelect={(pose) => void handleAttachPoseSlot(pose)}
+        onClose={() => setPosePickerOpen(false)}
+      />
     </main>
   );
 };

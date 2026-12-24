@@ -27,7 +27,9 @@ import {
   computePhotoShootContentSignature,
   getIpPlatformCardById,
   getPhotoSceneTemplateById,
+  getPoseLibraryItemById,
   getVisualStyleOverlayById,
+  loadPoseLibraryItems,
   PHOTO_REALISM_NONE_ID,
   renderPhotoShootOverlayTemplateFromDisk,
   resolvePhotoRealismSkill,
@@ -557,6 +559,48 @@ async function normalizeAndPersistExtraStyleRefs(
   return out;
 }
 
+function resolvePoseRefFromInput(input: {
+  poseRefId?: string;
+  poseRefImageUrl?: string;
+  styleReferenceImageUrl?: string;
+}): {
+  poseRefId?: string;
+  poseRefImageUrl?: string;
+  poseRefTitle?: string;
+  poseRefDescription?: string;
+  effectiveStyleReferenceImageUrl?: string;
+} {
+  let poseRefId = (input.poseRefId || '').trim() || undefined;
+  let poseRefImageUrl = (input.poseRefImageUrl || '').trim() || undefined;
+  let effectiveStyleReferenceImageUrl = (input.styleReferenceImageUrl || '').trim() || undefined;
+
+  // 若瀑布流「姿势库」频道把 /poses/*.webp 传进 styleReferenceImageUrl，自动归类为 poseRef，防止错当成实拍光影图
+  if (!poseRefImageUrl && effectiveStyleReferenceImageUrl?.startsWith('/poses/')) {
+    poseRefImageUrl = effectiveStyleReferenceImageUrl;
+    effectiveStyleReferenceImageUrl = undefined;
+  }
+
+  let matched = poseRefId ? getPoseLibraryItemById(poseRefId) : null;
+  if (!matched && poseRefImageUrl?.startsWith('/poses/')) {
+    const cleanUrl = poseRefImageUrl.split('?')[0] || poseRefImageUrl;
+    matched =
+      loadPoseLibraryItems().find((item) => item.imageUrl === cleanUrl) || null;
+  }
+
+  if (matched) {
+    poseRefId = matched.id;
+    poseRefImageUrl = poseRefImageUrl || matched.imageUrl;
+  }
+
+  return {
+    poseRefId,
+    poseRefImageUrl,
+    poseRefTitle: matched?.title,
+    poseRefDescription: matched?.description || matched?.promptSpec,
+    effectiveStyleReferenceImageUrl,
+  };
+}
+
 export async function previewPhotoIdeaShots(
   input: {
     personaId: string;
@@ -567,6 +611,8 @@ export async function previewPhotoIdeaShots(
     outfitNote?: string;
     shotCount?: number;
     realismSkillId?: string;
+    poseRefId?: string;
+    poseRefImageUrl?: string;
     styleReferenceImageUrl?: string;
     styleReferenceFallbackUrl?: string;
     styleReferenceFallbackUrls?: string[];
@@ -589,8 +635,9 @@ export async function previewPhotoIdeaShots(
 
   const ideaBrief = (input.ideaBrief || '').trim();
   const scene = input.sceneId ? getPhotoSceneTemplateById(input.sceneId) : null;
+  const resolvedPose = resolvePoseRefFromInput(input);
   const styleReferenceImageUrl = await normalizeAndPersistSingleRefUrl(
-    input.styleReferenceImageUrl,
+    resolvedPose.effectiveStyleReferenceImageUrl,
     {
       prefix: 'shoot-style-ref',
       fallbackUrl: input.styleReferenceFallbackUrl,
@@ -607,8 +654,8 @@ export async function previewPhotoIdeaShots(
   const styleReferenceMode = hasAnyStyleRef
     ? normalizePhotoReferenceFusionMode(input.styleReferenceMode)
     : undefined;
-  if (!ideaBrief && !scene && !hasAnyStyleRef) {
-    throw new PhotoShootInputError('请输入一句拍摄想法、上传实拍参考图，或选择一个经典场景种子');
+  if (!ideaBrief && !scene && !hasAnyStyleRef && !resolvedPose.poseRefImageUrl) {
+    throw new PhotoShootInputError('请输入一句拍摄想法、选择姿势参考图、上传实拍参考图，或选择一个经典场景种子');
   }
 
   const platform = input.platformId ? getIpPlatformCardById(input.platformId) : null;
@@ -622,6 +669,9 @@ export async function previewPhotoIdeaShots(
   const shotCount = candidStoryMode ? 4 : normalizePhotoBatchCount(input.shotCount, 4);
   const slots = buildPhotoShootReferenceSlots({
     persona,
+    poseRefImageUrl: resolvedPose.poseRefImageUrl,
+    poseRefTitle: resolvedPose.poseRefTitle,
+    poseRefDescription: resolvedPose.poseRefDescription,
     styleReferenceImageUrl,
     extraStyleReferenceUrls,
     styleReferenceMode,
@@ -1201,6 +1251,8 @@ export interface CreatePhotoShootInput {
   plannedShots?: PhotoCampaignShotDraft[];
   productImageUrl?: string;
   productName?: string;
+  poseRefId?: string;
+  poseRefImageUrl?: string;
   styleReferenceImageUrl?: string;
   styleReferenceFallbackUrl?: string;
   styleReferenceFallbackUrls?: string[];
@@ -1237,6 +1289,10 @@ interface PreparedShootContext {
   outfitNote?: string;
   productImageUrl?: string;
   productName?: string;
+  poseRefId?: string;
+  poseRefImageUrl?: string;
+  poseRefTitle?: string;
+  poseRefDescription?: string;
   styleReferenceImageUrl?: string;
   styleReferenceFallbackUrl?: string;
   styleReferenceFallbackUrls?: string[];
@@ -1297,8 +1353,9 @@ async function prepareShootContext(
       : existingCampaign?.shots
   );
 
+  const resolvedPose = resolvePoseRefFromInput(input);
   const styleReferenceImageUrl = await normalizeAndPersistSingleRefUrl(
-    input.styleReferenceImageUrl,
+    resolvedPose.effectiveStyleReferenceImageUrl,
     {
       prefix: 'shoot-style-ref',
       fallbackUrl: input.styleReferenceFallbackUrl,
@@ -1312,6 +1369,7 @@ async function prepareShootContext(
     importFn
   );
   const hasAnyStyleRef = Boolean(styleReferenceImageUrl || extraStyleReferenceUrls.length > 0);
+  const hasPoseRef = Boolean(resolvedPose.poseRefImageUrl);
   const styleReferenceMode = hasAnyStyleRef
     ? normalizePhotoReferenceFusionMode(input.styleReferenceMode)
     : undefined;
@@ -1323,9 +1381,10 @@ async function prepareShootContext(
     !campaignTitle &&
     !sceneSetting &&
     plannedShots.length === 0 &&
-    !hasAnyStyleRef
+    !hasAnyStyleRef &&
+    !hasPoseRef
   ) {
-    throw new Error('请输入拍摄想法、上传实拍参考图、选择一个 Agent 企划，或选择场景模板');
+    throw new Error('请输入拍摄想法、选择姿势参考图、上传实拍参考图、选择一个 Agent 企划，或选择场景模板');
   }
 
   const platform = input.platformId
@@ -1370,6 +1429,9 @@ async function prepareShootContext(
 
   const slots = buildPhotoShootReferenceSlots({
     persona,
+    poseRefImageUrl: resolvedPose.poseRefImageUrl,
+    poseRefTitle: resolvedPose.poseRefTitle,
+    poseRefDescription: resolvedPose.poseRefDescription,
     styleReferenceImageUrl,
     extraStyleReferenceUrls,
     styleReferenceMode,
@@ -1411,17 +1473,19 @@ async function prepareShootContext(
     scene?.name ||
     (customNote
       ? customNote.slice(0, 20)
-      : extraStyleReferenceUrls.length > 0
-        ? '多图情绪板融合写真'
-        : styleReferenceImageUrl
-          ? storylineMode
-            ? '一日生活故事线写真'
-            : '实拍参考图重构'
-          : candidStoryMode
-            ? '连续抓拍微剧情'
-            : storylineMode
-              ? '一日生活故事线'
-              : '创意多场景写真');
+      : resolvedPose.poseRefTitle
+        ? `姿势大片 · ${resolvedPose.poseRefTitle}`
+        : extraStyleReferenceUrls.length > 0
+          ? '多图情绪板融合写真'
+          : styleReferenceImageUrl
+            ? storylineMode
+              ? '一日生活故事线写真'
+              : '实拍参考图重构'
+            : candidStoryMode
+              ? '连续抓拍微剧情'
+              : storylineMode
+                ? '一日生活故事线'
+                : '创意多场景写真');
   const title = `${sceneName}${platform ? ` · ${platform.shortLabel}` : ''}`;
   const contentSignature = computePhotoShootContentSignature({
     sceneId: scene?.id || (input.campaignId ? 'campaign' : 'custom'),
@@ -1431,6 +1495,8 @@ async function prepareShootContext(
     directorStrategy,
     hasStyleReference: Boolean(styleReferenceImageUrl),
     hasMoodboardRefs: extraStyleReferenceUrls.length > 0,
+    hasPoseReference: hasPoseRef,
+    poseRefId: resolvedPose.poseRefId,
     storylineMode,
     styleReferenceMode,
     colabRefinerStrength,
@@ -1452,6 +1518,10 @@ async function prepareShootContext(
     outfitNote,
     productImageUrl,
     productName,
+    poseRefId: resolvedPose.poseRefId,
+    poseRefImageUrl: resolvedPose.poseRefImageUrl,
+    poseRefTitle: resolvedPose.poseRefTitle,
+    poseRefDescription: resolvedPose.poseRefDescription,
     styleReferenceImageUrl,
     extraStyleReferenceUrls: extraStyleReferenceUrls.length > 0 ? extraStyleReferenceUrls : undefined,
     styleReferenceMode,
@@ -2042,6 +2112,9 @@ export async function createAndGeneratePhotoShoot(
     customPromptNote: prep.customNote || prep.sceneSetting || undefined,
     productImageUrl: prep.productImageUrl,
     productName: prep.productName,
+    poseRefId: prep.poseRefId,
+    poseRefImageUrl: prep.poseRefImageUrl,
+    poseRefTitle: prep.poseRefTitle,
     styleReferenceImageUrl: prep.styleReferenceImageUrl,
     extraStyleReferenceUrls: prep.extraStyleReferenceUrls,
     styleReferenceMode: prep.styleReferenceMode,
@@ -2238,6 +2311,9 @@ export async function startPhotoShootBackgroundJob(
     customPromptNote: prep.customNote || prep.sceneSetting || undefined,
     productImageUrl: prep.productImageUrl,
     productName: prep.productName,
+    poseRefId: prep.poseRefId,
+    poseRefImageUrl: prep.poseRefImageUrl,
+    poseRefTitle: prep.poseRefTitle,
     styleReferenceImageUrl: prep.styleReferenceImageUrl,
     extraStyleReferenceUrls: prep.extraStyleReferenceUrls,
     styleReferenceMode: prep.styleReferenceMode,

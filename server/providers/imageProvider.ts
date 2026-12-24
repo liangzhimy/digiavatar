@@ -2,7 +2,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
-import { GNM_LAB_DIR, LOOKBOOK_PUBLIC_DIR, MEDIA_DIR, YOLIOKU_MEDIA_DIR } from '../paths.js';
+import {
+  GNM_LAB_DIR,
+  LOOKBOOK_PUBLIC_DIR,
+  MEDIA_DIR,
+  POSES_PUBLIC_DIR,
+  YOLIOKU_MEDIA_DIR,
+} from '../paths.js';
 import type {
   AspectRatio,
   ImageChannelConfig,
@@ -453,6 +459,31 @@ export function resolveLookbookImagePath(rawUrl?: string): string | null {
 }
 
 /**
+ * 安全解析本地 `/poses/<filename>` 静态姿势图路径（严格拦截路径穿越与非单段路径）。
+ */
+export function resolvePoseImagePath(rawUrl?: string): string | null {
+  const clean = (rawUrl || '').trim().split('?')[0] || '';
+  if (!clean.startsWith('/poses/')) return null;
+  const encodedRel = clean.slice('/poses/'.length);
+  if (!encodedRel) return null;
+  let rel: string;
+  try {
+    rel = decodeURIComponent(encodedRel);
+  } catch {
+    return null;
+  }
+  if (!rel || rel.includes('..') || rel.includes('/') || rel.includes('\\') || rel.includes('\0')) {
+    return null;
+  }
+  const base = path.basename(rel);
+  if (!base || base !== rel || base.startsWith('.')) return null;
+  const resolved = path.resolve(POSES_PUBLIC_DIR, base);
+  const rootPrefix = path.resolve(POSES_PUBLIC_DIR) + path.sep;
+  if (!resolved.startsWith(rootPrefix)) return null;
+  return resolved;
+}
+
+/**
  * 安全解析本地 `/gnm-lab-media/<subpath>` 静态图路径（支持多级子目录，严格拦截路径穿越与隐藏段）。
  */
 export function resolveGnmLabMediaPath(
@@ -505,6 +536,16 @@ export async function loadImageUrlAsBuffer(imageUrl: string): Promise<Buffer | n
 
   if (clean.startsWith('/lookbook/')) {
     const absPath = resolveLookbookImagePath(clean);
+    if (!absPath) return null;
+    try {
+      return await fs.readFile(absPath);
+    } catch {
+      return null;
+    }
+  }
+
+  if (clean.startsWith('/poses/')) {
+    const absPath = resolvePoseImagePath(clean);
     if (!absPath) return null;
     try {
       return await fs.readFile(absPath);

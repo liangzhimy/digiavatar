@@ -3,7 +3,7 @@ export type CharacterStandardId =
   | 'model-gray-9head'
   | 'tt-face-master'
   | 'classic-white-8head';
-export type CharacterRefinePart = 'face' | 'hair' | 'eyes' | 'outfit' | 'body';
+export type CharacterRefinePart = 'face' | 'hair' | 'eyes' | 'outfit' | 'body' | 'pose';
 
 export type BodyHeightRatio =
   | 'petite'
@@ -624,7 +624,53 @@ export interface PhotoLookbookItemPublic {
   atmosphereNotes?: string;
 }
 
-export type PhotoReferenceSourceType = 'upload' | 'url' | 'web' | 'lookbook';
+export type PhotoReferenceSourceType = 'upload' | 'url' | 'web' | 'lookbook' | 'pose';
+
+export type PoseLibraryCategory =
+  | 'everyday'
+  | 'fashion'
+  | 'standing'
+  | 'sitting-chair'
+  | 'sitting-floor'
+  | 'upper-body'
+  | 'action-sport'
+  | 'cinematic-dance';
+
+export type PoseFraming = 'full-body' | 'half-body' | 'close-up';
+
+export type PoseScope = 'photo-shoot' | 'persona' | 'gnm-lab' | 'video';
+
+export type PoseStyleVariant = 'mannequin' | 'line';
+
+export type PoseAngleKey = 'front' | 'threeQuarter' | 'side';
+
+export type PoseVariantImages = Partial<
+  Record<PoseStyleVariant, Partial<Record<PoseAngleKey, string>>>
+>;
+
+export interface PoseLibraryItemPublic {
+  id: string;
+  title: string;
+  category: PoseLibraryCategory;
+  categoryLabel: string;
+  framing: PoseFraming;
+  defaultStyle: PoseStyleVariant;
+  defaultAngle: PoseAngleKey;
+  imageUrl: string;
+  variants: PoseVariantImages;
+  recommendedRatio: AspectRatio;
+  tags: string[];
+  applicableScopes: PoseScope[];
+  description: string;
+  promptSpec?: string;
+  order: number;
+}
+
+export interface PoseLibraryCatalogResponse {
+  items: PoseLibraryItemPublic[];
+  categories: Array<{ id: PoseLibraryCategory; label: string; count: number }>;
+  total: number;
+}
 
 export interface PhotoReferenceItem {
   id: string;
@@ -757,6 +803,9 @@ export interface IpPhotoShootEntity {
   productImageUrl?: string;
   productName?: string;
   styleReferenceImageUrl?: string;
+  poseRefId?: string;
+  poseRefImageUrl?: string;
+  poseRefTitle?: string;
   extraStyleReferenceUrls?: string[];
   styleReferenceMode?: PhotoReferenceFusionMode;
   styleReferenceSummary?: string;

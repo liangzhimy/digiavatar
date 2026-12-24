@@ -11,6 +11,7 @@ import {
   PHOTO_LOOKBOOK_DIR,
   PHOTO_REALISM_DIR,
   PHOTO_SCENES_DIR,
+  POSE_LIBRARY_DIR,
   SKILLS_ROOT_DIR,
   STAGE_TEMPLATES_DIR,
   STYLE_OVERLAYS_DIR,
@@ -38,6 +39,15 @@ import type {
   PhotoSceneTemplateMetadata,
   PhotoSceneTemplatePublic,
   PhotoShootDirectorStrategy,
+  PoseAngleKey,
+  PoseFraming,
+  PoseLibraryCatalogResponse,
+  PoseLibraryCategory,
+  PoseLibraryItemMetadata,
+  PoseLibraryItemPublic,
+  PoseScope,
+  PoseStyleVariant,
+  PoseVariantImages,
   SkillMetadata,
   SkillStage,
   StageActionTemplateCategory,
@@ -70,6 +80,7 @@ const IGNORED_DROPIN_DIRS = new Set([
   'ip-platforms',
   'photo-scenes',
   'photo-lookbook',
+  'pose-library',
   'photo-channels',
   'photo-realism',
   'operations',
@@ -710,6 +721,9 @@ export function computeSkillAndOverlayContentSignature(
     scopes?: string[];
     includeBodyOverlay?: boolean;
     bodyProfileSignature?: string;
+    includePoseOverlay?: boolean;
+    poseRefId?: string;
+    poseLibraryDir?: string;
   }
 ): string {
   const resolved = resolveSkillIdAlias(skillId);
@@ -720,10 +734,14 @@ export function computeSkillAndOverlayContentSignature(
       ? getSkillById(TT_COSTUME_DESIGNER_SKILL_ID, opts?.extraDirs)
       : null;
   const baseScopes = opts?.scopes && opts.scopes.length > 0 ? opts.scopes : ['generation'];
-  const effectiveScopes =
-    opts?.includeBodyOverlay || opts?.bodyProfileSignature
-      ? Array.from(new Set([...baseScopes, 'body_profile']))
-      : baseScopes;
+  const scopeSet = new Set(baseScopes);
+  if (opts?.includeBodyOverlay || opts?.bodyProfileSignature) {
+    scopeSet.add('body_profile');
+  }
+  if (opts?.includePoseOverlay || opts?.poseRefId) {
+    scopeSet.add('pose');
+  }
+  const effectiveScopes = Array.from(scopeSet);
   const overlays = scanDiskOverlays({
     stage: effectiveStage,
     skillId: resolved,
@@ -748,6 +766,10 @@ export function computeSkillAndOverlayContentSignature(
   }
   if (opts?.bodyProfileSignature) {
     h.update(`body:${opts.bodyProfileSignature}\n`);
+  }
+  if (opts?.poseRefId) {
+    const poseItem = getPoseLibraryItemById(opts.poseRefId, opts.poseLibraryDir);
+    h.update(`pose:${poseItem?.id || opts.poseRefId}:${poseItem?.contentHash || 'none'}\n`);
   }
   return h.digest('hex').slice(0, 16);
 }
@@ -1143,6 +1165,248 @@ export function getPhotoLookbookCatalogForClient(opts?: {
     order: item.order,
     atmosphereNotes: item.atmosphereNotes,
   }));
+}
+
+// ==================== 版权自有姿势库（server/skills/pose-library/*.md 零白名单热插拔） ====================
+
+export const POSE_CATEGORY_ORDER: ReadonlyArray<{
+  id: PoseLibraryCategory;
+  label: string;
+}> = [
+  { id: 'everyday', label: '日常松弛' },
+  { id: 'fashion', label: '街头时尚' },
+  { id: 'standing', label: '标准站姿' },
+  { id: 'sitting-chair', label: '咖啡/座椅' },
+  { id: 'sitting-floor', label: '地面/居家' },
+  { id: 'upper-body', label: '半身特写' },
+  { id: 'action-sport', label: '动感运动' },
+  { id: 'cinematic-dance', label: '电影/舞蹈' },
+];
+
+const POSE_CATEGORY_LABEL_MAP = new Map<PoseLibraryCategory, string>(
+  POSE_CATEGORY_ORDER.map((c) => [c.id, c.label])
+);
+const VALID_POSE_CATEGORIES = new Set<PoseLibraryCategory>(
+  POSE_CATEGORY_ORDER.map((c) => c.id)
+);
+const VALID_POSE_FRAMINGS = new Set<PoseFraming>(['full-body', 'half-body', 'close-up']);
+const VALID_POSE_SCOPES = new Set<PoseScope>(['photo-shoot', 'persona', 'gnm-lab', 'video']);
+const VALID_POSE_STYLES = new Set<PoseStyleVariant>(['mannequin', 'line']);
+const VALID_POSE_ANGLES = new Set<PoseAngleKey>(['front', 'threeQuarter', 'side']);
+
+/**
+ * 动态扫描姿势库目录（零文件名白名单热插拔）：
+ * 拖入任意新 .md 姿势卡即可自动加载生效，支持 3D 灰模 / 线稿 × 多视角变体扩展。
+ */
+export function loadPoseLibraryItems(customDir?: string): PoseLibraryItemMetadata[] {
+  const dir = customDir || POSE_LIBRARY_DIR;
+  if (!fs.existsSync(dir)) return [];
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const out: PoseLibraryItemMetadata[] = [];
+  for (const ent of entries) {
+    if (!ent.isFile() || ent.name.startsWith('.') || !ent.name.endsWith('.md')) continue;
+    const fp = path.join(dir, ent.name);
+    let raw = '';
+    try {
+      raw = fs.readFileSync(fp, 'utf8');
+    } catch {
+      continue;
+    }
+    const { fields, body } = parseMarkdownFrontmatter(raw);
+    if (fields.enabled === false) continue;
+
+    const id =
+      typeof fields.id === 'string' && fields.id.trim()
+        ? fields.id.trim()
+        : ent.name.replace(/\.md$/i, '');
+    const title =
+      typeof fields.title === 'string' && fields.title.trim() ? fields.title.trim() : id;
+    const rawCat = String(fields.category || 'everyday').trim().toLowerCase() as PoseLibraryCategory;
+    const category: PoseLibraryCategory = VALID_POSE_CATEGORIES.has(rawCat)
+      ? rawCat
+      : 'everyday';
+    const categoryLabel = POSE_CATEGORY_LABEL_MAP.get(category) || category;
+
+    const rawFraming = String(fields.framing || 'full-body').trim().toLowerCase() as PoseFraming;
+    const framing: PoseFraming = VALID_POSE_FRAMINGS.has(rawFraming) ? rawFraming : 'full-body';
+
+    const rawStyle = String(fields.defaultStyle || 'mannequin').trim().toLowerCase() as PoseStyleVariant;
+    const defaultStyle: PoseStyleVariant = VALID_POSE_STYLES.has(rawStyle)
+      ? rawStyle
+      : 'mannequin';
+
+    const rawAngle = String(fields.defaultAngle || 'front').trim() as PoseAngleKey;
+    const defaultAngle: PoseAngleKey = VALID_POSE_ANGLES.has(rawAngle) ? rawAngle : 'front';
+
+    const variants: PoseVariantImages = {};
+    const assignVariant = (style: PoseStyleVariant, angle: PoseAngleKey, rawVal: unknown) => {
+      if (typeof rawVal !== 'string' || !rawVal.trim()) return;
+      if (!variants[style]) variants[style] = {};
+      variants[style]![angle] = rawVal.trim();
+    };
+    assignVariant('mannequin', 'front', fields.mannequinFront);
+    assignVariant('mannequin', 'threeQuarter', fields.mannequinThreeQuarter);
+    assignVariant('mannequin', 'side', fields.mannequinSide);
+    assignVariant('line', 'front', fields.lineFront);
+    assignVariant('line', 'threeQuarter', fields.lineThreeQuarter);
+    assignVariant('line', 'side', fields.lineSide);
+
+    const explicitImageUrl =
+      typeof fields.imageUrl === 'string' && fields.imageUrl.trim()
+        ? fields.imageUrl.trim()
+        : '';
+    const imageUrl =
+      explicitImageUrl ||
+      variants[defaultStyle]?.[defaultAngle] ||
+      variants.mannequin?.front ||
+      variants.mannequin?.threeQuarter ||
+      variants.mannequin?.side ||
+      variants.line?.front ||
+      `/poses/${id}-mannequin-front.webp`;
+
+    if (!variants[defaultStyle]?.[defaultAngle] && imageUrl) {
+      if (!variants[defaultStyle]) variants[defaultStyle] = {};
+      variants[defaultStyle]![defaultAngle] = imageUrl;
+    }
+
+    const rawRatio =
+      typeof fields.recommendedRatio === 'string' ? fields.recommendedRatio.trim() : '';
+    const recommendedRatio: AspectRatio = VALID_ASPECT_RATIOS.has(rawRatio as AspectRatio)
+      ? (rawRatio as AspectRatio)
+      : '3:4';
+
+    const tags = toStringList(fields.tags);
+    const parsedScopes = toStringList(fields.applicableScopes)
+      .map((s) => s.trim().toLowerCase() as PoseScope)
+      .filter((s) => VALID_POSE_SCOPES.has(s));
+    const applicableScopes: PoseScope[] =
+      parsedScopes.length > 0 ? parsedScopes : ['photo-shoot', 'persona', 'gnm-lab', 'video'];
+
+    const promptSpec =
+      typeof fields.promptSpec === 'string' && fields.promptSpec.trim()
+        ? fields.promptSpec.trim()
+        : undefined;
+    const parsedOrder = Number(fields.order);
+    const order = Number.isFinite(parsedOrder) ? parsedOrder : 100;
+
+    out.push({
+      id,
+      title,
+      category,
+      categoryLabel,
+      framing,
+      defaultStyle,
+      defaultAngle,
+      imageUrl,
+      variants,
+      recommendedRatio,
+      tags,
+      applicableScopes,
+      description: body || title,
+      promptSpec,
+      order,
+      filePath: fp,
+      contentHash: hashFileList([fp]),
+    });
+  }
+
+  return out.sort((a, b) => {
+    if (a.order !== b.order) return a.order - b.order;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+export function getPoseLibraryItemById(
+  id: string,
+  customDir?: string
+): PoseLibraryItemMetadata | null {
+  const clean = (id || '').trim();
+  if (!clean) return null;
+  const all = loadPoseLibraryItems(customDir);
+  return (
+    all.find((item) => item.id === clean) ||
+    all.find((item) => item.id.toLowerCase() === clean.toLowerCase()) ||
+    null
+  );
+}
+
+/** 面向前端的脱敏姿势库目录：严格剥离 filePath 与 contentHash */
+export function getPoseLibraryCatalogForClient(opts?: {
+  category?: string;
+  framing?: string;
+  scope?: string;
+  q?: string;
+  customDir?: string;
+}): PoseLibraryCatalogResponse {
+  const all = loadPoseLibraryItems(opts?.customDir);
+  const cleanScope = (opts?.scope || '').trim().toLowerCase() as PoseScope | '';
+  const scopedItems =
+    cleanScope && cleanScope !== ('all' as unknown)
+      ? all.filter((item) => item.applicableScopes.includes(cleanScope as PoseScope))
+      : all;
+
+  const countByCat = new Map<PoseLibraryCategory, number>();
+  for (const item of scopedItems) {
+    countByCat.set(item.category, (countByCat.get(item.category) || 0) + 1);
+  }
+  const categories = POSE_CATEGORY_ORDER.map((c) => ({
+    id: c.id,
+    label: c.label,
+    count: countByCat.get(c.id) || 0,
+  })).filter((c) => c.count > 0);
+
+  const cleanCat = (opts?.category || '').trim().toLowerCase();
+  const cleanFraming = (opts?.framing || '').trim().toLowerCase();
+  const cleanQ = (opts?.q || '').trim().toLowerCase();
+
+  const filtered = scopedItems.filter((item) => {
+    if (cleanCat && cleanCat !== 'all' && item.category !== cleanCat) return false;
+    if (cleanFraming && cleanFraming !== 'all' && item.framing !== cleanFraming) return false;
+    if (cleanQ) {
+      const hay = [
+        item.id,
+        item.title,
+        item.categoryLabel,
+        item.description,
+        item.promptSpec || '',
+        ...item.tags,
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(cleanQ)) return false;
+    }
+    return true;
+  });
+
+  const items: PoseLibraryItemPublic[] = filtered.map((item) => ({
+    id: item.id,
+    title: item.title,
+    category: item.category,
+    categoryLabel: item.categoryLabel,
+    framing: item.framing,
+    defaultStyle: item.defaultStyle,
+    defaultAngle: item.defaultAngle,
+    imageUrl: item.imageUrl,
+    variants: item.variants,
+    recommendedRatio: item.recommendedRatio,
+    tags: item.tags,
+    applicableScopes: item.applicableScopes,
+    description: item.description,
+    promptSpec: item.promptSpec,
+    order: item.order,
+  }));
+
+  return {
+    items,
+    categories,
+    total: scopedItems.length,
+  };
 }
 
 // ==================== 动态流行场景频道库（server/skills/photo-channels/*.md 零白名单热插拔） ====================
@@ -1977,6 +2241,9 @@ export function computePhotoShootContentSignature(opts: {
   useGnm3dGuidance?: boolean;
   candidStoryMode?: boolean;
   includeExpressionTweak?: boolean;
+  hasPoseReference?: boolean;
+  poseRefId?: string;
+  poseLibraryDir?: string;
   sceneDir?: string;
   platformDir?: string;
   overlayDir?: string;
@@ -2041,6 +2308,13 @@ export function computePhotoShootContentSignature(opts: {
   if (opts.includeExpressionTweak) {
     h.update('expressionTweak:on\n');
     scopes.push('expression-tweak');
+  }
+  if (opts.hasPoseReference || opts.poseRefId) {
+    const poseItem = opts.poseRefId
+      ? getPoseLibraryItemById(opts.poseRefId, opts.poseLibraryDir)
+      : null;
+    h.update(`poseRef:${poseItem?.id || opts.poseRefId || 'custom'}:${poseItem?.contentHash || 'none'}\n`);
+    scopes.push('pose-guidance');
   }
 
   for (const ov of scanDiskOverlays({

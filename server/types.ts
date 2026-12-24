@@ -5,7 +5,7 @@ export type CharacterStandardId =
   | 'tt-face-master'
   | 'classic-white-8head';
 
-export type CharacterRefinePart = 'face' | 'hair' | 'eyes' | 'outfit' | 'body';
+export type CharacterRefinePart = 'face' | 'hair' | 'eyes' | 'outfit' | 'body' | 'pose';
 
 export type BodyHeightRatio =
   | 'petite'
@@ -314,6 +314,7 @@ export interface PhotoShootShotPlanReference {
     | 'face_lock'
     | 'face_angle_ref'
     | 'gnm_pose_prior'
+    | 'pose_ref'
     | 'style_ref'
     | 'moodboard_ref'
     | 'outfit_look'
@@ -424,7 +425,62 @@ export interface PhotoLookbookItemMetadata extends PhotoLookbookItemPublic {
   contentHash: string;
 }
 
-export type PhotoReferenceSourceType = 'upload' | 'url' | 'web' | 'lookbook';
+export type PhotoReferenceSourceType = 'upload' | 'url' | 'web' | 'lookbook' | 'pose';
+
+export type PoseLibraryCategory =
+  | 'everyday'
+  | 'fashion'
+  | 'standing'
+  | 'sitting-chair'
+  | 'sitting-floor'
+  | 'upper-body'
+  | 'action-sport'
+  | 'cinematic-dance';
+
+export type PoseFraming = 'full-body' | 'half-body' | 'close-up';
+
+export type PoseScope = 'photo-shoot' | 'persona' | 'gnm-lab' | 'video';
+
+export type PoseStyleVariant = 'mannequin' | 'line';
+
+export type PoseAngleKey = 'front' | 'threeQuarter' | 'side';
+
+export type PoseVariantImages = Partial<
+  Record<PoseStyleVariant, Partial<Record<PoseAngleKey, string>>>
+>;
+
+/** 版权自有姿势库卡片（Skill-First .md 驱动，脱敏返回客户端，剥离 filePath 与 contentHash） */
+export interface PoseLibraryItemPublic {
+  id: string;
+  title: string;
+  category: PoseLibraryCategory;
+  categoryLabel: string;
+  framing: PoseFraming;
+  defaultStyle: PoseStyleVariant;
+  defaultAngle: PoseAngleKey;
+  /** 默认主预览图路径（/poses/*.webp） */
+  imageUrl: string;
+  /** 兼容多样式（3D 灰模 / 线稿）× 多视角（正面 / 3/4 / 侧面）扩展映射 */
+  variants: PoseVariantImages;
+  recommendedRatio: AspectRatio;
+  tags: string[];
+  applicableScopes: PoseScope[];
+  description: string;
+  /** 用于离线生成或提示词对齐的英文姿态规格 */
+  promptSpec?: string;
+  order: number;
+}
+
+export interface PoseLibraryItemMetadata extends PoseLibraryItemPublic {
+  filePath: string;
+  contentHash: string;
+}
+
+export interface PoseLibraryCatalogResponse {
+  items: PoseLibraryItemPublic[];
+  categories: Array<{ id: PoseLibraryCategory; label: string; count: number }>;
+  total: number;
+}
 
 /** 用户个人参考图灵感夹条目 */
 export interface PhotoReferenceItem {
@@ -653,6 +709,9 @@ export interface IpPhotoShootEntity {
   productName?: string;
   /** 可选：用于去 AI 感双图重构融合的平台实拍氛围参考图 */
   styleReferenceImageUrl?: string;
+  poseRefId?: string;
+  poseRefImageUrl?: string;
+  poseRefTitle?: string;
   /** 可选：多图情绪板补充参考图（最多 2 张，与主参考图共最多 3 张） */
   extraStyleReferenceUrls?: string[];
   styleReferenceMode?: PhotoReferenceFusionMode;

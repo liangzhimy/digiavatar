@@ -22,6 +22,14 @@ SCENE & ATMOSPHERE: {{SCENE_NOTE}}.
 TECHNICAL QUALITY: Shot on 85mm full-frame prime lens, natural shallow depth of field, authentic filmic color grading, clean composition, single subject only, zero text, zero watermarks.
 <!-- template:gnm-pose-steal-shoot:end -->
 
+<!-- template:gnm-pose-library-shoot:start -->
+Photorealistic editorial portrait photography of the EXACT person from <Picture 1> (100% preserve <Picture 1>'s facial identity, skin tone, natural eye shape, hairstyle, and personal charm — NEVER blend or borrow another face).
+POSE LIBRARY SKELETON & FRAMING LOCK (HIGHEST PRIORITY): Strictly replicate the full-body or half-body human posture, torso twist, shoulder slope, arm and hand placement, head turn angle, and camera perspective from the faceless white-backdrop 3D mannequin pose guide in <Picture 2> ({{POSE_TITLE}} — {{POSE_DESC}}).
+ANTI-MANNEQUIN RENDERING RULES: Translate the posture of <Picture 2> into a completely natural, living, clothed human photograph of <Picture 1> with authentic skin texture, realistic hair strands, real tailored wardrobe fitting the scene, natural environmental depth, and ZERO gray clay surface, ZERO faceless dummy texture, ZERO white studio cyclorama backdrop.
+SCENE & ATMOSPHERE: {{SCENE_NOTE}}.
+TECHNICAL QUALITY: Shot on natural full-frame photography lens matching the framing of <Picture 2>, realistic directional light and shadows on face and clothing, authentic filmic color, single subject only, zero text, zero watermarks.
+<!-- template:gnm-pose-library-shoot:end -->
+
 ## A. 爆款真人 / IP 表情包工厂（七档画风 × 双人 CP/搭子合体 × 八大戏精镜头视角 × 手势道具）
 
 <!-- template:gnm-sticker-realistic:start -->

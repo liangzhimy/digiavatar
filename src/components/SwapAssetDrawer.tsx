@@ -1,7 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api/client.js';
 import { useI18n } from '../i18n/index.js';
-import type { CharacterRefinePart, VaultCatalogItem, VaultCatalogResponse } from '../types.js';
+import type {
+  CharacterRefinePart,
+  PoseLibraryCatalogResponse,
+  VaultCatalogItem,
+  VaultCatalogResponse,
+} from '../types.js';
 import {
   IconAlert,
   IconClose,
@@ -12,7 +17,7 @@ import {
   IconUpload,
 } from './Icons.js';
 
-export type SwapToolMode = 'face' | 'blend' | 'head' | 'hair' | 'outfit';
+export type SwapToolMode = 'face' | 'blend' | 'head' | 'hair' | 'outfit' | 'pose';
 export type FaceBlendRatio = 'balanced' | 'keep_more' | 'new_more';
 
 interface SwapAssetDrawerProps {
@@ -31,6 +36,7 @@ const MODE_TITLE_KEYS: Record<SwapToolMode, string> = {
   head: 'dock.head',
   hair: 'dock.hair',
   outfit: 'dock.outfit',
+  pose: 'dock.pose',
 };
 
 const MODE_ACTION_KEYS: Record<SwapToolMode, string> = {
@@ -39,6 +45,7 @@ const MODE_ACTION_KEYS: Record<SwapToolMode, string> = {
   head: 'drawer.actionHead',
   hair: 'drawer.actionHair',
   outfit: 'drawer.actionOutfit',
+  pose: 'drawer.actionPose',
 };
 
 const OUTFIT_SUBS = ['', '女装', '男装', '礼服', '新中式', '职场西装', '街头潮流'];
@@ -66,6 +73,7 @@ export const SwapAssetDrawer: React.FC<SwapAssetDrawerProps> = ({
   const [subCategory, setSubCategory] = useState('');
   const [limit, setLimit] = useState(60);
   const [data, setData] = useState<VaultCatalogResponse | null>(null);
+  const [poseCatalog, setPoseCatalog] = useState<PoseLibraryCatalogResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
@@ -99,6 +107,42 @@ export const SwapAssetDrawer: React.FC<SwapAssetDrawerProps> = ({
     if (!mode) return;
     setLoading(true);
     try {
+      if (mode === 'pose') {
+        const poseRes = await api.listPoses({
+          scope: 'persona',
+          category: subCategory || undefined,
+          q: query.trim() || undefined,
+        });
+        setPoseCatalog(poseRes);
+        const mappedItems: VaultCatalogItem[] = poseRes.items.map((p) => ({
+          id: p.id,
+          part: 'pose',
+          title: p.title,
+          categoryLabel: p.categoryLabel,
+          tags: p.tags,
+          thumbUrl: p.imageUrl,
+          fullImageUrl: p.imageUrl,
+          source: 'yolioku',
+          originBadge: '用户分享',
+          uploaderName: 'Musea 姿势库',
+          visibility: 'public',
+          isOwner: false,
+        }));
+        setData({
+          items: mappedItems,
+          totalMatched: poseRes.items.length,
+          totalLibraryCount: poseRes.total,
+          counts: {
+            all: poseRes.total,
+            face: 0,
+            hair: 0,
+            eyes: 0,
+            outfit: 0,
+          },
+          subCategories: poseRes.categories.map((c) => ({ label: c.id, count: c.count })),
+        });
+        return;
+      }
       const res = await api.getVaultCatalog({
         part: apiPart,
         scope,
@@ -236,26 +280,28 @@ export const SwapAssetDrawer: React.FC<SwapAssetDrawerProps> = ({
           <div className="drawer-title-row">
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <h3 className="drawer-title">{modeTitle}</h3>
-              <div className="drawer-scope-switch" role="tablist">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={scope === 'community'}
-                  className={`drawer-scope-btn ${scope === 'community' ? 'active' : ''}`}
-                  onClick={() => setScope('community')}
-                >
-                  {t('drawer.scopeCommunity')}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={scope === 'mine'}
-                  className={`drawer-scope-btn ${scope === 'mine' ? 'active' : ''}`}
-                  onClick={() => setScope('mine')}
-                >
-                  {t('drawer.scopeMine')}
-                </button>
-              </div>
+              {mode !== 'pose' && (
+                <div className="drawer-scope-switch" role="tablist">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={scope === 'community'}
+                    className={`drawer-scope-btn ${scope === 'community' ? 'active' : ''}`}
+                    onClick={() => setScope('community')}
+                  >
+                    {t('drawer.scopeCommunity')}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={scope === 'mine'}
+                    className={`drawer-scope-btn ${scope === 'mine' ? 'active' : ''}`}
+                    onClick={() => setScope('mine')}
+                  >
+                    {t('drawer.scopeMine')}
+                  </button>
+                </div>
+              )}
             </div>
             <button
               type="button"
@@ -336,24 +382,46 @@ export const SwapAssetDrawer: React.FC<SwapAssetDrawerProps> = ({
             </span>
           </div>
 
-          {scope === 'community' && (
+          {mode === 'pose' ? (
             <div className="drawer-subtabs">
-              {Array.from(
-                new Set([
-                  ...(mode === 'outfit' ? OUTFIT_SUBS : mode === 'hair' ? HAIR_SUBS : FACE_SUBS),
-                  ...(data?.subCategories || []).map((s) => s.label),
-                ])
-              ).map((s) => (
+              <button
+                type="button"
+                className={`drawer-pill ${subCategory === '' ? 'active' : ''}`}
+                onClick={() => setSubCategory('')}
+              >
+                全部 ({poseCatalog?.total ?? 0})
+              </button>
+              {(poseCatalog?.categories || []).map((c) => (
                 <button
-                  key={s || 'all'}
+                  key={c.id}
                   type="button"
-                  className={`drawer-pill ${subCategory === s ? 'active' : ''}`}
-                  onClick={() => setSubCategory(s)}
+                  className={`drawer-pill ${subCategory === c.id ? 'active' : ''}`}
+                  onClick={() => setSubCategory(c.id)}
                 >
-                  {formatCategory(s)}
+                  {c.label} ({c.count})
                 </button>
               ))}
             </div>
+          ) : (
+            scope === 'community' && (
+              <div className="drawer-subtabs">
+                {Array.from(
+                  new Set([
+                    ...(mode === 'outfit' ? OUTFIT_SUBS : mode === 'hair' ? HAIR_SUBS : FACE_SUBS),
+                    ...(data?.subCategories || []).map((s) => s.label),
+                  ])
+                ).map((s) => (
+                  <button
+                    key={s || 'all'}
+                    type="button"
+                    className={`drawer-pill ${subCategory === s ? 'active' : ''}`}
+                    onClick={() => setSubCategory(s)}
+                  >
+                    {formatCategory(s)}
+                  </button>
+                ))}
+              </div>
+            )
           )}
         </div>
 
