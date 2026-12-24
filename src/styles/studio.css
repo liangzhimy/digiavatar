@@ -351,7 +351,8 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px 16px;
+  flex-wrap: wrap;
   margin-bottom: 14px;
   flex-shrink: 0;
 }
@@ -359,8 +360,9 @@ button {
 .stage-heading {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   min-width: 0;
+  flex-wrap: wrap;
 }
 
 .stage-serif-title {
@@ -371,6 +373,8 @@ button {
   letter-spacing: -0.02em;
   line-height: 1.1;
   color: var(--ink-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .workspace-mode-tabs {
@@ -19022,7 +19026,7 @@ button {
   border: 1px solid var(--border-subtle);
   background: var(--bg-main-panel);
   color: var(--ink-muted);
-  min-width: 190px;
+  min-width: 224px;
 }
 
 .pose-picker-search {
@@ -19051,6 +19055,7 @@ button {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(142px, 1fr));
   gap: 12px;
+  align-items: stretch;
 }
 
 .pose-picker-card {
@@ -19063,6 +19068,8 @@ button {
   text-align: left;
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  height: 100%;
   transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
@@ -19083,6 +19090,7 @@ button {
   aspect-ratio: 3 / 4;
   background: #ffffff;
   overflow: hidden;
+  flex-shrink: 0;
 }
 
 .pose-picker-thumb-wrap img {
@@ -19257,4 +19265,30 @@ button {
   padding: 2px 7px;
   border-radius: 999px;
   flex-shrink: 0;
+}
+
+/* 定妆锚点 SwapAssetDrawer：内置姿势库纯白 3:4 卡片 */
+.pure-tile.is-pose-tile {
+  background: #ffffff;
+}
+
+.pure-tile.is-pose-tile img {
+  object-fit: contain;
+  padding-bottom: 24px;
+}
+
+.pose-tile-caption {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-primary);
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

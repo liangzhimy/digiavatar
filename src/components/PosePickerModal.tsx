@@ -186,7 +186,7 @@ export const PosePickerModal: React.FC<PosePickerModalProps> = ({
               className="pose-picker-search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜姿势，如 回眸、坐姿、叉腰…"
+              placeholder="搜姿势：回眸、坐姿、叉腰…"
             />
           </div>
         </div>

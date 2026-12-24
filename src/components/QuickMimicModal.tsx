@@ -116,6 +116,7 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
   const effectiveTargets = useMemo(() => targets.slice(0, 3), [targets]);
   const primaryTarget = effectiveTargets[0] || null;
   const isMoodboard = effectiveTargets.length >= 2;
+  const isPoseRef = Boolean(!isMoodboard && primaryTarget?.sourceType === 'pose');
   const targetsKey = effectiveTargets.map((t) => t.sourceUrl).join('|');
 
   const [tweakNote, setTweakNote] = useState('');
@@ -389,7 +390,10 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
               ))}
             </div>
           ) : (
-            <div className="ps-v3-mimic-img-frame">
+            <div
+              className="ps-v3-mimic-img-frame"
+              style={isPoseRef ? { background: '#ffffff', border: '1px solid var(--border-subtle)' } : undefined}
+            >
               <img src={primaryTarget.previewUrl} alt={primaryTarget.title || '参考图'} />
               <div className="ps-v3-mimic-img-actions">
                 <button
@@ -401,7 +405,7 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
                   <span>{isSaved ? '★' : '☆'}</span>
                   <span>{isSaved ? '已收藏灵感' : '收藏灵感'}</span>
                 </button>
-                {onFindSimilarByImage && (
+                {onFindSimilarByImage && !isPoseRef && (
                   <button
                     type="button"
                     className="ps-v3-mimic-action-pill"
@@ -426,12 +430,16 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
               <h2 className="ps-v3-mimic-title">
                 {isMoodboard
                   ? `融合这 ${effectiveTargets.length} 张氛围 · 换「${persona.name}」拍`
-                  : `换「${persona.name}」拍同款`}
+                  : isPoseRef
+                    ? `用「${primaryTarget.title}」姿势 · 换「${persona.name}」拍`
+                    : `换「${persona.name}」拍同款`}
               </h2>
               <p className="ps-v3-mimic-desc">
                 {isMoodboard
                   ? '有机提炼各张参考图最强的光影色温、穿搭松弛感与空间构图，换上你的数字人五官原创实拍'
-                  : '学习这张图的真实光影、镜头与氛围，换上你的数字人五官，原创生成多视角新照片'}
+                  : isPoseRef
+                    ? '仅借用白底人偶的肢体动作与镜头视角，绝不带入灰模质感或纯白背景；补充一句场景即可拍出真人感大片'
+                    : '学习这张图的真实光影、镜头与氛围，换上你的数字人五官，原创生成多视角新照片'}
               </p>
             </div>
             <button
@@ -449,7 +457,7 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
             {/* 1 个可选轻输入框 */}
             <div className="ps-v3-mimic-field">
               <label className="ps-v3-mimic-label" htmlFor="quick-mimic-tweak-input">
-                一句补充（可选，留空直接拍）
+                {isPoseRef ? '拍摄场景与穿搭（可选，留空智能搭配）' : '一句补充（可选，留空直接拍）'}
               </label>
               <input
                 id="quick-mimic-tweak-input"
@@ -468,7 +476,11 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
                     void handlePrimaryShoot();
                   }
                 }}
-                placeholder="如：换成米色风衣、拿一杯热美式"
+                placeholder={
+                  isPoseRef
+                    ? '如：午后阳光咖啡馆靠窗、穿米白色针织开衫'
+                    : '如：换成米色风衣、拿一杯热美式'
+                }
               />
             </div>
 
@@ -671,6 +683,7 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
                   <div className="ps-v3-more-section">
                     <div className="ps-v3-more-section-head">
                       <span>光影与镜头基因</span>
+                    {!isPoseRef && (
                       <button
                         type="button"
                         className="wizard-link-btn"
@@ -679,6 +692,7 @@ export const QuickMimicModal: React.FC<QuickMimicModalProps> = ({
                       >
                         {analyzingDna ? '解析中…' : dna ? '重新解析' : '查看光影基因 (0耗)'}
                       </button>
+                    )}
                     </div>
                     {dna && (
                       <div className="ps-v3-dna-box">

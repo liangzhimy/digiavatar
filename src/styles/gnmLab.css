@@ -378,6 +378,19 @@
   background: #141414;
 }
 
+.gnm-media-card.is-pose-preview {
+  background: #ffffff;
+}
+
+.gnm-media-card.is-pose-preview img {
+  background: #ffffff;
+  object-fit: contain;
+}
+
+.gnm-media-card.is-pose-preview .gnm-media-caption {
+  color: #3a3632;
+}
+
 .gnm-media-caption {
   font-size: 12px;
   color: var(--ink-secondary);
