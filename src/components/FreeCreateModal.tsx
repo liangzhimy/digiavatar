@@ -7,9 +7,11 @@ import type {
   PhotoCampaignShotDraft,
   PhotoSceneCategory,
   PhotoSceneTemplatePublic,
+  PoseLibraryItemPublic,
 } from '../types.js';
 import { resolveCampaignShootAspectRatio } from '../utils/photoShootRatio.js';
 import { IconCheck, IconClose, IconFilm, IconPlus, IconSparkles } from './Icons.js';
+import { PosePickerModal } from './PosePickerModal.js';
 
 const CATEGORY_TABS: Array<{ id: 'all' | PhotoSceneCategory; label: string }> = [
   { id: 'all', label: '全部' },
@@ -64,6 +66,7 @@ export interface FreeCreateModalProps {
   ideaBrief: string;
   ideaShotCount: 2 | 4 | 6;
   selectedSceneId: string;
+  selectedPose: PoseLibraryItemPublic | null;
   candidStoryMode: boolean;
   previewSummary: string;
   previewShots: PhotoCampaignShotDraft[];
@@ -84,6 +87,7 @@ export interface FreeCreateModalProps {
   onIdeaBriefChange: (v: string) => void;
   onIdeaShotCountChange: (n: 2 | 4 | 6) => void;
   onSelectedSceneIdChange: (id: string) => void;
+  onSelectedPoseChange: (pose: PoseLibraryItemPublic | null) => void;
   onToggleCandidStoryMode: () => void;
   onPreviewShotsChange: (shots: PhotoCampaignShotDraft[]) => void;
   onClearPreviewShots: () => void;
@@ -121,6 +125,7 @@ export const FreeCreateModal: React.FC<FreeCreateModalProps> = ({
   ideaBrief,
   ideaShotCount,
   selectedSceneId,
+  selectedPose,
   candidStoryMode,
   previewSummary,
   previewShots,
@@ -139,6 +144,7 @@ export const FreeCreateModal: React.FC<FreeCreateModalProps> = ({
   onIdeaBriefChange,
   onIdeaShotCountChange,
   onSelectedSceneIdChange,
+  onSelectedPoseChange,
   onToggleCandidStoryMode,
   onPreviewShotsChange,
   onClearPreviewShots,
@@ -163,6 +169,7 @@ export const FreeCreateModal: React.FC<FreeCreateModalProps> = ({
   const [tab, setTab] = useState<FreeCreateTab>(initialTab);
   const [classicSeedOpen, setClassicSeedOpen] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<'all' | PhotoSceneCategory>('all');
+  const [posePickerOpen, setPosePickerOpen] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -275,6 +282,45 @@ export const FreeCreateModal: React.FC<FreeCreateModalProps> = ({
                       {st.label}
                     </button>
                   ))}
+                </div>
+
+                {/* 可选：指定姿势参考（默认不选走自动，点开从姿势库挑一张） */}
+                <div className={`ps-pose-chip-row ${selectedPose ? 'has-pose' : ''}`}>
+                  <div className="ps-pose-chip-left">
+                    {selectedPose && (
+                      <img
+                        src={selectedPose.imageUrl}
+                        alt={selectedPose.title}
+                        className="ps-pose-chip-thumb"
+                      />
+                    )}
+                    <span className="ps-pose-chip-text">
+                      {selectedPose
+                        ? `已选姿势参考：${selectedPose.title}（仅控姿态，不干扰场景与服装）`
+                        : '姿势参考：自动安排（可选从姿势库锁定肢体姿态）'}
+                    </span>
+                  </div>
+                  <div className="ps-pose-chip-actions">
+                    <button
+                      type="button"
+                      className="btn-flat"
+                      style={{ height: 28, fontSize: 12 }}
+                      data-testid="free-create-pick-pose-btn"
+                      onClick={() => setPosePickerOpen(true)}
+                    >
+                      {selectedPose ? '更换姿势' : '+ 指定姿势'}
+                    </button>
+                    {selectedPose && (
+                      <button
+                        type="button"
+                        className="icon-pill-btn"
+                        aria-label="清除已选姿势"
+                        onClick={() => onSelectedPoseChange(null)}
+                      >
+                        <IconClose size={12} />
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -834,6 +880,15 @@ export const FreeCreateModal: React.FC<FreeCreateModalProps> = ({
           )}
         </footer>
       </div>
+      <PosePickerModal
+        open={posePickerOpen}
+        scope="photo-shoot"
+        title="为本次写真指定姿势"
+        selectedPoseId={selectedPose?.id}
+        onSelect={(pose) => onSelectedPoseChange(pose)}
+        onClear={() => onSelectedPoseChange(null)}
+        onClose={() => setPosePickerOpen(false)}
+      />
     </div>
   );
 };

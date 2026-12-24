@@ -5,6 +5,8 @@ import type {
   PersonaEntity,
   PhotoChannelPublic,
   PhotoReferenceItem,
+  PoseLibraryCatalogResponse,
+  PoseLibraryCategory,
   RealPhotoFeedItem,
 } from '../types.js';
 import {
@@ -19,6 +21,7 @@ import {
 import type { MimicTargetPhoto } from './QuickMimicModal.js';
 
 const COLLECTION_CHANNEL_ID = '__collection__';
+const POSE_CHANNEL_ID = '__poses__';
 const PAGE_LIMIT = 24;
 const MAX_MOODBOARD_ITEMS = 3;
 
@@ -208,6 +211,11 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [failedIds, setFailedIds] = useState<Set<string>>(() => new Set());
+
+  // 姿势库频道状态（懒加载，零首屏开销）
+  const [poseCatalog, setPoseCatalog] = useState<PoseLibraryCatalogResponse | null>(null);
+  const [poseLoading, setPoseLoading] = useState(false);
+  const [poseCatFilter, setPoseCatFilter] = useState<'all' | PoseLibraryCategory>('all');
 
   // 传图 / ⌘V / 贴网址轻气泡
   const [uploadPopoverOpen, setUploadPopoverOpen] = useState(false);
@@ -457,11 +465,41 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
   const isCollectionTab =
     activeChannelId === COLLECTION_CHANNEL_ID && !submittedQuery && !similarState;
 
+  const isPoseTab =
+    activeChannelId === POSE_CHANNEL_ID && !submittedQuery && !similarState;
+
+  useEffect(() => {
+    if (!isPoseTab || poseCatalog || poseLoading) return;
+    let cancelled = false;
+    setPoseLoading(true);
+    void api
+      .listPoses({ scope: 'photo-shoot' })
+      .then((res) => {
+        if (!cancelled) setPoseCatalog(res);
+      })
+      .catch(() => {
+        if (!cancelled) setPoseCatalog({ items: [], categories: [], total: 0 });
+      })
+      .finally(() => {
+        if (!cancelled) setPoseLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isPoseTab, poseCatalog, poseLoading]);
+
+  const filteredPoseItems = useMemo(() => {
+    const list = poseCatalog?.items || [];
+    if (poseCatFilter === 'all') return list;
+    return list.filter((p) => p.category === poseCatFilter);
+  }, [poseCatalog, poseCatFilter]);
+
   const showDailyPicks =
     activeChannelId === 'for-you' &&
     !submittedQuery &&
     !similarState &&
     !isCollectionTab &&
+    !isPoseTab &&
     dailyPicks.length > 0;
 
   const savedSourceUrls = useMemo(() => {
@@ -567,7 +605,7 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
     onClearSimilarSearchRequest?.();
     setActiveChannelId(chId);
     scrollFeedToTop();
-    if (chId === COLLECTION_CHANNEL_ID) {
+    if (chId === COLLECTION_CHANNEL_ID || chId === POSE_CHANNEL_ID) {
       setActiveTopicId('');
       return;
     }
@@ -872,6 +910,16 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
           <button
             type="button"
             role="tab"
+            aria-selected={isPoseTab}
+            className={`ps-feed-channel-tab ${isPoseTab ? 'active' : ''}`}
+            data-testid="feed-pose-channel-tab"
+            onClick={() => handleSelectChannel(POSE_CHANNEL_ID)}
+          >
+            姿势库{poseCatalog ? ` (${poseCatalog.total})` : ''}
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={isCollectionTab}
             className={`ps-feed-channel-tab ${isCollectionTab ? 'active' : ''}`}
             onClick={() => handleSelectChannel(COLLECTION_CHANNEL_ID)}
@@ -941,6 +989,28 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
               <IconRefresh size={12} />
               <span>换一批</span>
             </button>
+          </div>
+        ) : isPoseTab ? (
+          <div className="ps-feed-topics-bar">
+            <div className="ps-feed-topic-pills">
+              <button
+                type="button"
+                className={`ps-feed-topic-pill ${poseCatFilter === 'all' ? 'active' : ''}`}
+                onClick={() => setPoseCatFilter('all')}
+              >
+                全部姿势 ({poseCatalog?.total ?? 0})
+              </button>
+              {(poseCatalog?.categories || []).map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  className={`ps-feed-topic-pill ${poseCatFilter === cat.id ? 'active' : ''}`}
+                  onClick={() => setPoseCatFilter(cat.id)}
+                >
+                  {cat.label} ({cat.count})
+                </button>
+              ))}
+            </div>
           </div>
         ) : (
           !isCollectionTab &&
@@ -1019,7 +1089,57 @@ export const RealPhotoFeedView: React.FC<RealPhotoFeedViewProps> = ({
           </div>
         )}
 
-        {isCollectionTab ? (
+        {isPoseTab ? (
+          poseLoading ? (
+            <div className="ps-feed-empty-box">
+              <p className="ps-feed-empty-title">正在加载版权自有姿势库…</p>
+            </div>
+          ) : filteredPoseItems.length === 0 ? (
+            <div className="ps-feed-empty-box">
+              <p className="ps-feed-empty-title">该分类下暂无姿势参考</p>
+            </div>
+          ) : (
+            <div className="ps-feed-pose-grid" data-testid="feed-pose-grid">
+              {filteredPoseItems.map((pose) => {
+                const targetObj: MimicTargetPhoto = {
+                  previewUrl: pose.imageUrl,
+                  sourceUrl: pose.imageUrl,
+                  isExternalRemote: false,
+                  title: pose.title,
+                  sourceType: 'pose',
+                  category: pose.category,
+                  tags: pose.tags,
+                  topicLabel: pose.categoryLabel,
+                  initialTweakNote: '',
+                };
+                return (
+                  <article
+                    key={pose.id}
+                    className="ps-feed-pose-card"
+                    role="button"
+                    tabIndex={0}
+                    title={pose.description}
+                    onClick={() => onSelectPhoto(targetObj)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectPhoto(targetObj);
+                      }
+                    }}
+                  >
+                    <div className="ps-feed-pose-img-box">
+                      <img src={pose.imageUrl} alt={pose.title} loading="lazy" decoding="async" />
+                    </div>
+                    <div className="ps-feed-pose-footer">
+                      <span className="ps-feed-pose-title">{pose.title}</span>
+                      <span className="ps-feed-pose-cta">用此姿势拍</span>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )
+        ) : isCollectionTab ? (
           references.length === 0 ? (
             <div className="ps-feed-empty-box">
               <p className="ps-feed-empty-title">我的灵感夹还是空的</p>

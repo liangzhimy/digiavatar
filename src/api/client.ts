@@ -92,6 +92,7 @@ import type {
   PhotoReferenceItem,
   PhotoReferenceSourceType,
   PhotoSceneTemplatePublic,
+  PoseLibraryCatalogResponse,
   PromoConfig,
   RealPhotoFeedSearchResult,
   SimilarPhotoFeedResult,
@@ -166,6 +167,21 @@ export const api = {
         ? `/api/photo-lookbook?category=${encodeURIComponent(category)}`
         : '/api/photo-lookbook'
     ),
+
+  listPoses: (params?: {
+    category?: string;
+    framing?: string;
+    scope?: string;
+    q?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.category && params.category !== 'all') qs.set('category', params.category);
+    if (params?.framing && params.framing !== 'all') qs.set('framing', params.framing);
+    if (params?.scope && params.scope !== 'all') qs.set('scope', params.scope);
+    if (params?.q && params.q.trim()) qs.set('q', params.q.trim());
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson<PoseLibraryCatalogResponse>(`/api/poses${suffix}`);
+  },
 
   searchWebLookbook: (query: string, limit?: number) => {
     const qs = new URLSearchParams();
@@ -324,6 +340,8 @@ export const api = {
     outfitNote?: string;
     shotCount?: number;
     realismSkillId?: string;
+    poseRefId?: string;
+    poseRefImageUrl?: string;
     styleReferenceImageUrl?: string;
     styleReferenceFallbackUrl?: string;
     styleReferenceFallbackUrls?: string[];
@@ -351,6 +369,8 @@ export const api = {
     outfitVariantId?: string;
     productImageUrl?: string;
     productName?: string;
+    poseRefId?: string;
+    poseRefImageUrl?: string;
     styleReferenceImageUrl?: string;
     styleReferenceMode?: PhotoReferenceFusionMode;
     realismSkillId?: string;
@@ -403,6 +423,8 @@ export const api = {
     plannedShots?: PhotoCampaignShotDraft[];
     productImageUrl?: string;
     productName?: string;
+    poseRefId?: string;
+    poseRefImageUrl?: string;
     styleReferenceImageUrl?: string;
     styleReferenceFallbackUrl?: string;
     styleReferenceFallbackUrls?: string[];

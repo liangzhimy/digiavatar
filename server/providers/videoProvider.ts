@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import { MEDIA_DIR, PROJECT_ROOT, YOLIOKU_MEDIA_DIR } from '../paths.js';
-import { resolveLookbookImagePath } from './imageProvider.js';
+import { resolveLookbookImagePath, resolvePoseImagePath } from './imageProvider.js';
 import type {
   ProviderSettings,
   VideoAspectRatio,
@@ -173,7 +173,8 @@ async function resolveImageToUriOrDataUri(rawUrl?: string): Promise<string | und
   if (
     clean.startsWith('/media/') ||
     clean.startsWith('/yolioku-media/') ||
-    clean.startsWith('/lookbook/')
+    clean.startsWith('/lookbook/') ||
+    clean.startsWith('/poses/')
   ) {
     const publicBase = resolvePublicMediaBaseUrl();
     if (publicBase && clean.startsWith('/media/')) {
@@ -181,10 +182,12 @@ async function resolveImageToUriOrDataUri(rawUrl?: string): Promise<string | und
     }
     const fp = clean.startsWith('/lookbook/')
       ? resolveLookbookImagePath(clean)
-      : path.join(
-          clean.startsWith('/yolioku-media/') ? YOLIOKU_MEDIA_DIR : MEDIA_DIR,
-          path.basename(clean.split('?')[0]!)
-        );
+      : clean.startsWith('/poses/')
+        ? resolvePoseImagePath(clean)
+        : path.join(
+            clean.startsWith('/yolioku-media/') ? YOLIOKU_MEDIA_DIR : MEDIA_DIR,
+            path.basename(clean.split('?')[0]!)
+          );
     if (!fp) return undefined;
     try {
       const rawBuf = await fs.readFile(fp);

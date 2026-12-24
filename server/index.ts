@@ -4,7 +4,13 @@ import path from 'node:path';
 import cors from 'cors';
 import express from 'express';
 import { loadEnvFile } from './env.js';
-import { LOOKBOOK_PUBLIC_DIR, MEDIA_DIR, PROJECT_ROOT, YOLIOKU_MEDIA_DIR } from './paths.js';
+import {
+  LOOKBOOK_PUBLIC_DIR,
+  MEDIA_DIR,
+  POSES_PUBLIC_DIR,
+  PROJECT_ROOT,
+  YOLIOKU_MEDIA_DIR,
+} from './paths.js';
 import {
   createPersonaEntity,
   getEffectiveSettings,
@@ -22,6 +28,7 @@ import {
 } from './skills/characterStandard.js';
 import {
   getPhotoLookbookCatalogForClient,
+  getPoseLibraryCatalogForClient,
   getVisualStyleOverlayById,
   listPublicIpPlatformCards,
   listPublicPhotoRealismSkills,
@@ -249,6 +256,7 @@ function requireAdmin(req: express.Request, res: express.Response, next: express
 app.use('/media', express.static(MEDIA_DIR, { maxAge: '7d' }));
 app.use('/yolioku-media', express.static(YOLIOKU_MEDIA_DIR, { maxAge: '30d' }));
 app.use('/lookbook', express.static(LOOKBOOK_PUBLIC_DIR, { maxAge: '30d' }));
+app.use('/poses', express.static(POSES_PUBLIC_DIR, { maxAge: '30d' }));
 
 /**
  * 面向前端用户的严格脱敏投影：
@@ -437,6 +445,9 @@ export function sanitizePhotoShootForClient(shoot: IpPhotoShootEntity) {
     customPromptNote: shoot.customPromptNote,
     productImageUrl: shoot.productImageUrl,
     productName: shoot.productName,
+    poseRefId: shoot.poseRefId,
+    poseRefImageUrl: shoot.poseRefImageUrl,
+    poseRefTitle: shoot.poseRefTitle,
     styleReferenceImageUrl: shoot.styleReferenceImageUrl,
     extraStyleReferenceUrls: shoot.extraStyleReferenceUrls,
     styleReferenceMode: shoot.styleReferenceMode,
@@ -688,6 +699,15 @@ app.get('/api/photo-lookbook', (req, res) => {
   res.json({
     items: getPhotoLookbookCatalogForClient({ category }),
   });
+});
+
+// ==================== 版权自有热插拔姿势库 API ====================
+app.get('/api/poses', (req, res) => {
+  const category = typeof req.query.category === 'string' ? req.query.category : undefined;
+  const framing = typeof req.query.framing === 'string' ? req.query.framing : undefined;
+  const scope = typeof req.query.scope === 'string' ? req.query.scope : undefined;
+  const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+  res.json(getPoseLibraryCatalogForClient({ category, framing, scope, q }));
 });
 
 app.get('/api/photo-lookbook/web-search', async (req, res) => {
@@ -975,6 +995,8 @@ app.post('/api/photo-shoots/preview-idea', async (req, res) => {
       outfitNote: typeof body.outfitNote === 'string' ? body.outfitNote : undefined,
       shotCount: typeof body.shotCount === 'number' ? body.shotCount : 4,
       realismSkillId: typeof body.realismSkillId === 'string' ? body.realismSkillId : undefined,
+      poseRefId: typeof body.poseRefId === 'string' ? body.poseRefId : undefined,
+      poseRefImageUrl: typeof body.poseRefImageUrl === 'string' ? body.poseRefImageUrl : undefined,
       styleReferenceImageUrl:
         typeof body.styleReferenceImageUrl === 'string' ? body.styleReferenceImageUrl : undefined,
       styleReferenceFallbackUrl:
@@ -1190,6 +1212,8 @@ app.post('/api/photo-shoots', async (req, res) => {
       plannedShots,
       productImageUrl: typeof body.productImageUrl === 'string' ? body.productImageUrl : undefined,
       productName: typeof body.productName === 'string' ? body.productName : undefined,
+      poseRefId: typeof body.poseRefId === 'string' ? body.poseRefId : undefined,
+      poseRefImageUrl: typeof body.poseRefImageUrl === 'string' ? body.poseRefImageUrl : undefined,
       styleReferenceImageUrl:
         typeof body.styleReferenceImageUrl === 'string' ? body.styleReferenceImageUrl : undefined,
       styleReferenceFallbackUrl:
@@ -3456,6 +3480,7 @@ if (fs.existsSync(distDir)) {
       req.path.startsWith('/api/') ||
       req.path.startsWith('/media/') ||
       req.path.startsWith('/lookbook/') ||
+      req.path.startsWith('/poses/') ||
       req.path.startsWith('/gnm-lab-media/') ||
       req.path.startsWith('/yolioku-media/')
     ) {

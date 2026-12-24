@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
 import { GNM_LAB_DIR, MEDIA_DIR, OVERLAYS_DIR } from '../paths.js';
+import { loadPoseLibraryItems } from '../skills/skillRegistry.js';
 import { getEffectiveSettings, loadStore, mutateStore } from '../store.js';
 import {
   generateImageWithProvider,
@@ -2427,6 +2428,63 @@ export async function runGnmPoseStealShoot(
     throw new Error('请上传一张人像爆款参考图');
   }
 
+  const sceneNote =
+    (params.sceneNote || '').trim() ||
+    '午后自然光电影感生活抓拍，温柔浅景深与真实肤质质感';
+  const aspectRatio: AspectRatio = params.aspectRatio || '3:4';
+
+  // 若用户直选本地白底无脸姿势库（/poses/*.webp），走纯姿态直通生图模板，避免无脸灰模送入人脸追踪器报错
+  if (savedRefUrl.startsWith('/poses/')) {
+    const cleanPoseUrl = savedRefUrl.split('?')[0] || savedRefUrl;
+    const poseItem = loadPoseLibraryItems().find((item) => item.imageUrl === cleanPoseUrl);
+    const poseTitle = poseItem?.title || '标准姿态参考';
+    const poseDesc = poseItem?.promptSpec || poseItem?.description || poseTitle;
+
+    const prompt = renderGnmLabPromptFromDisk({
+      templateName: 'gnm-pose-library-shoot',
+      slots: {
+        POSE_TITLE: poseTitle,
+        POSE_DESC: poseDesc,
+        SCENE_NOTE: sceneNote,
+      },
+      overlayDir,
+    });
+
+    const genRes = await genImage({
+      prompt,
+      aspectRatio,
+      referenceUrls: [profile.sourceImageUrl, cleanPoseUrl],
+      requireAllReferences: true,
+      inputFidelity: 'high',
+      preferInputFidelitySupport: true,
+      settings,
+    });
+
+    const record: GnmPoseStealRecord = {
+      id,
+      personaId: profile.personaId,
+      personaName: profile.personaName,
+      personaSourceUrl: profile.sourceImageUrl,
+      referenceImageUrl: cleanPoseUrl,
+      sceneNote,
+      aspectRatio,
+      stolenPoseDeg: { yaw: 0, pitch: 0, roll: 0 },
+      stolenTags: [poseTitle, ...(poseItem?.tags.slice(0, 2) || ['姿势库'])],
+      clayUrl: cleanPoseUrl,
+      depthUrl: cleanPoseUrl,
+      resultImageUrl: genRes.imageUrl,
+      modelLabel: genRes.modelLabel,
+      timingSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
+      createdAt: new Date().toISOString(),
+    };
+
+    const state = loadProductsState(labDir);
+    state.poseSteals.unshift(record);
+    state.poseSteals = state.poseSteals.slice(0, 16);
+    saveProductsState(labDir, state);
+    return record;
+  }
+
   const transferred = await callGnmTransferPose(
     {
       referenceImageBase64: await compactToJpegB64(refBuf, 896),
@@ -2442,11 +2500,6 @@ export async function runGnmPoseStealShoot(
   const depthBuf = Buffer.from(transferred.depthPngBase64, 'base64');
   const clayUrl = saveLabFile(labDir, 'pose-steals', `${id}-clay.jpg`, clayBuf);
   const depthUrl = saveLabFile(labDir, 'pose-steals', `${id}-depth.png`, depthBuf);
-
-  const sceneNote =
-    (params.sceneNote || '').trim() ||
-    '午后自然光电影感生活抓拍，温柔浅景深与真实肤质质感';
-  const aspectRatio: AspectRatio = params.aspectRatio || '3:4';
 
   const prompt = renderGnmLabPromptFromDisk({
     templateName: 'gnm-pose-steal-shoot',

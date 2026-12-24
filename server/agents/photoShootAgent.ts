@@ -58,6 +58,7 @@ export interface PhotoShootReferenceSlot {
     | 'face_lock'
     | 'face_angle_ref'
     | 'gnm_pose_prior'
+    | 'pose_ref'
     | 'style_ref'
     | 'moodboard_ref'
     | 'outfit_look'
@@ -72,6 +73,7 @@ export const MAX_PHOTO_SHOOT_REFERENCE_SLOTS = 6;
 const SLOT_PRIORITY: Record<PhotoShootReferenceSlot['kind'], number> = {
   face_lock: 100,
   product: 90,
+  pose_ref: 85,
   style_ref: 80,
   moodboard_ref: 78,
   outfit_look: 70,
@@ -332,6 +334,7 @@ const shotPlanRefSchema = z.object({
     'face_lock',
     'face_angle_ref',
     'gnm_pose_prior',
+    'pose_ref',
     'style_ref',
     'moodboard_ref',
     'outfit_look',
@@ -523,6 +526,9 @@ function coerceAspectRatio(raw: unknown, fallback: AspectRatio = '9:16'): Aspect
  */
 export function buildPhotoShootReferenceSlots(params: {
   persona: PersonaEntity;
+  poseRefImageUrl?: string;
+  poseRefTitle?: string;
+  poseRefDescription?: string;
   styleReferenceImageUrl?: string;
   extraStyleReferenceUrls?: string[];
   styleReferenceMode?: PhotoReferenceFusionMode;
@@ -552,6 +558,19 @@ export function buildPhotoShootReferenceSlots(params: {
       label: `${params.persona.name} 锁脸母版（唯一面部骨相与身份锚点）`,
       imageUrl: faceUrl,
       cropRightFace: Boolean(faceVariant && !faceVariant.isFaceLockMaster),
+    });
+  }
+
+  const cleanPoseRefUrl = (params.poseRefImageUrl || '').trim();
+  if (cleanPoseRefUrl && !seenUrls.has(cleanPoseRefUrl)) {
+    seenUrls.add(cleanPoseRefUrl);
+    const titlePart = params.poseRefTitle ? `「${params.poseRefTitle}」` : '';
+    const descPart = params.poseRefDescription ? `：${params.poseRefDescription.slice(0, 120)}` : '';
+    slots.push({
+      index: slots.length + 1,
+      kind: 'pose_ref',
+      label: `白底无脸姿势参考图${titlePart}（仅严格复刻肢体骨架、四肢角度、手势落点与机位视角，严禁保留灰模质感、无脸特征或纯白背景${descPart}）`,
+      imageUrl: cleanPoseRefUrl,
     });
   }
 
@@ -661,12 +680,14 @@ export function buildPhotoShootDirectorContext(params: {
   directorStrategy: PhotoShootDirectorStrategy;
 } {
   const hasMoodboardRefs = params.slots.some((s) => s.kind === 'moodboard_ref');
+  const hasPoseRef = params.slots.some((s) => s.kind === 'pose_ref');
   const hasStyleRef = params.slots.some((s) => s.kind === 'style_ref') || hasMoodboardRefs;
   const hasGnmSlots = params.slots.some(
     (s) => s.kind === 'face_angle_ref' || s.kind === 'gnm_pose_prior'
   );
   const directorStrategy = resolvePhotoShootDirectorStrategy(params.directorStrategy);
   const scopes = ['generation'];
+  if (hasPoseRef) scopes.push('pose-guidance');
   if (hasStyleRef) scopes.push('reference-fusion');
   if (hasMoodboardRefs) scopes.push('moodboard');
   if (params.storylineMode) scopes.push('storyline');
@@ -1215,12 +1236,14 @@ export function buildMultiShotPhotoDirectorContext(params: {
   directorStrategy: PhotoShootDirectorStrategy;
 } {
   const hasMoodboardRefs = params.slots.some((s) => s.kind === 'moodboard_ref');
+  const hasPoseRef = params.slots.some((s) => s.kind === 'pose_ref');
   const hasStyleRef = params.slots.some((s) => s.kind === 'style_ref') || hasMoodboardRefs;
   const hasGnmSlots = params.slots.some(
     (s) => s.kind === 'face_angle_ref' || s.kind === 'gnm_pose_prior'
   );
   const directorStrategy = resolvePhotoShootDirectorStrategy(params.directorStrategy);
   const scopes = ['multishot'];
+  if (hasPoseRef) scopes.push('pose-guidance');
   if (hasStyleRef) scopes.push('reference-fusion');
   if (hasMoodboardRefs) scopes.push('moodboard');
   if (params.storylineMode) scopes.push('storyline');

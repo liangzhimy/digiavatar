@@ -103,6 +103,7 @@ const STAGED_INTENT_KEYS: Array<{ id: StagedRefIntent; key: string }> = [
   { id: 'head', key: 'dock.head' },
   { id: 'hair', key: 'dock.hair' },
   { id: 'outfit', key: 'dock.outfit' },
+  { id: 'pose', key: 'dock.pose' },
   { id: 'body', key: 'dock.body' },
 ];
 
@@ -776,6 +777,7 @@ const StudioWorkspace: React.FC = () => {
       outfit: imgUrl
         ? `换衣服：严格锁死人物五官骨相与发型不变，将全身上下装穿搭与鞋履替换为参考图「${item.title}」`
         : `换衣服：替换为「${item.title}」`,
+      pose: `换姿势：严格锁死人物五官骨相、发型与当前整套穿搭不变，仅将人物身体姿态与拍摄视角切换为白底无脸姿势参考图「${item.title}」，严禁保留灰模材质与纯白人偶质感`,
     };
 
     const labelMap: Record<SwapToolMode, string> = {
@@ -784,6 +786,7 @@ const StudioWorkspace: React.FC = () => {
       head: '正在换头…',
       hair: '正在换发型…',
       outfit: '正在换衣服…',
+      pose: '正在按姿势库换姿势…',
     };
 
     void runSwapOrRefine({
@@ -801,6 +804,7 @@ const StudioWorkspace: React.FC = () => {
       head: '换头：保持当前服装与身材比例不变，将人物整个头部替换为上传参考图的人物头部',
       hair: '换发型：保持人物面部五官与当前衣服不变，将发型替换为上传参考图中的发型',
       outfit: '换衣服：严格锁死人物面部五官与发型不变，将全身穿搭与鞋履替换为上传参考图中的服装',
+      pose: '换姿势：严格锁死人物面部五官、发型与当前穿搭不变，仅将人物身体姿态与镜头视角切换为上传姿势参考图的动作',
     };
     void runSwapOrRefine({
       label: mode === 'blend' ? '正在双脸融合全新重绘…' : '正在应用参考图…',
@@ -938,6 +942,7 @@ const StudioWorkspace: React.FC = () => {
       head: `换头：保持当前服装与身材比例不变，将人物整个头部替换为参考图的人物头部${extraClause}`,
       hair: `换发型：保持人物面部五官与当前衣服不变，将发型替换为参考图中的发型${extraClause}`,
       outfit: `换衣服：严格锁死人物面部五官与发型不变，将全身穿搭与鞋履替换为参考图中的服装${extraClause}`,
+      pose: `换姿势：严格锁死人物面部五官、发型与当前穿搭不变，仅将身体姿态与镜头视角切换为参考姿势图的动作${extraClause}`,
       body: `调整身材比例：严格锁死人物面部五官、发型与当前穿搭风格不变，参考附图的身高比例、骨架与胸腰臀曲线轮廓，同步重塑正/侧/背三视图身材体态${extraClause}`,
     };
     const modeLabels: Record<StagedRefIntent, string> = {
@@ -951,6 +956,7 @@ const StudioWorkspace: React.FC = () => {
       head: '正在换头…',
       hair: '正在换发型…',
       outfit: '正在换衣服…',
+      pose: '正在按参考姿势重绘…',
       body: '正在按参考身材重塑定妆照…',
     };
 
@@ -2279,6 +2285,14 @@ const StudioWorkspace: React.FC = () => {
                 onClick={() => setDrawerMode((m) => (m === 'outfit' ? null : 'outfit'))}
               >
                 <IconOutfit /> {t('dock.outfit')}
+              </button>
+              <button
+                type="button"
+                className={`dock-tool-btn ${drawerMode === 'pose' ? 'active' : ''}`}
+                data-testid="dock-pose-btn"
+                onClick={() => setDrawerMode((m) => (m === 'pose' ? null : 'pose'))}
+              >
+                <IconSparkles size={13} /> {t('dock.pose')}
               </button>
 
               <div className="dock-divider" />

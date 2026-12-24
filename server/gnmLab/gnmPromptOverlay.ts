@@ -9,6 +9,7 @@ export type GnmLabTemplateName =
   | 'gnm-blend-3d-portrait'
   | 'gnm-original-3d-portrait'
   | 'gnm-pose-steal-shoot'
+  | 'gnm-pose-library-shoot'
   | 'gnm-multiview-realistic'
   | 'gnm-sticker-realistic'
   | 'gnm-sticker-film-anime'

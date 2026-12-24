@@ -57,6 +57,7 @@ const VALID_SOURCE_TYPES = new Set<PhotoReferenceSourceType>([
   'url',
   'web',
   'lookbook',
+  'pose',
 ]);
 
 export interface PhotoReferenceServiceDeps {
@@ -659,11 +660,13 @@ export async function savePhotoReference(
   const sourceType: PhotoReferenceSourceType =
     input.sourceType && VALID_SOURCE_TYPES.has(input.sourceType)
       ? input.sourceType
-      : normalizedUrl.startsWith('/lookbook/')
-        ? 'lookbook'
-        : effectiveSourceUrl
-          ? 'web'
-          : 'upload';
+      : normalizedUrl.startsWith('/poses/')
+        ? 'pose'
+        : normalizedUrl.startsWith('/lookbook/')
+          ? 'lookbook'
+          : effectiveSourceUrl
+            ? 'web'
+            : 'upload';
   const cleanTags = Array.isArray(input.tags)
     ? Array.from(
         new Set(
